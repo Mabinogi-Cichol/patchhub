@@ -142,7 +142,7 @@ class MaintenanceTests(unittest.IsolatedAsyncioTestCase):
         self.plugin.sources.start_update_source('patchmoe')
         await asyncio.wait_for(started.wait(), 5)
         await self.plugin.start_app_update('v0.5.4')
-        with self.assertRaisesRegex(RuntimeError, '取消收尾失败'):
+        with self.assertRaisesRegex(RuntimeError, 'cancellation cleanup failed'):
             await self.plugin.prepare_app_update()
         self.plugin.bridge.recover.assert_not_awaited()
         self.assertFalse(self.plugin.sources._closed)
@@ -150,7 +150,7 @@ class MaintenanceTests(unittest.IsolatedAsyncioTestCase):
     async def test_unresolved_recovery_blocks_replacement(self):
         self.plugin.bridge.recover.return_value = [{'state': 'needs_recovery'}]
         await self.plugin.start_app_update('v0.5.4')
-        with self.assertRaisesRegex(RuntimeError, '恢复尚未完成'):
+        with self.assertRaisesRegex(RuntimeError, 'recovery is not finished'):
             await self.plugin.prepare_app_update()
 
 
@@ -166,7 +166,7 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
             service.snapshot = lambda: {'execution': json.loads((service.worker_dir / 'result.json').read_text())} if (service.worker_dir / 'result.json').exists() else {}
             with patch('app_update.shutil.which', return_value='python3'), patch('app_update.subprocess.Popen', return_value=Mock(pid=123)):
                 self.assertEqual(service.start(recover=True)['execution'], {'state': 'applying', 'stage': 'recovering'})
-            with self.assertRaisesRegex(RuntimeError, '正在替换或恢复'):
+            with self.assertRaisesRegex(RuntimeError, 'being replaced or restored'):
                 service.cancel()
 
     async def test_worker_completion_during_process_check_is_preserved(self):
