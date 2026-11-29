@@ -17,6 +17,7 @@ from state_host import prepare_host_state
 from tasks import TaskManager
 from app_update import AppUpdate
 from remote_server import RemoteServer
+from i18n import t, set_ui_language as select_ui_language
 
 # Runtime-only automatic update check. The core persists intervals and derives
 # next_due_at; the host never stores its own timers (p1-contract §10).
@@ -24,6 +25,10 @@ SCHEDULER_INTERVAL_SECONDS = 60
 
 
 class Plugin:
+    async def set_ui_language(self, language):
+        """Set display language without waiting for Core startup or update recovery."""
+        return {'language': select_ui_language(language)}
+
     async def _main(self):
         self._startup_ready = asyncio.Event()
         self._startup_error = None
@@ -287,7 +292,7 @@ class Plugin:
                 outcomes = await asyncio.gather(drain, return_exceptions=True)
                 if isinstance(outcomes[0], BaseException):
                     status = {**status, 'execution': {**execution, 'state': 'failed',
-                        'error': f"{execution.get('error', '')}；取消收尾失败：{outcomes[0]}"}}
+                        'error': f"{execution.get('error', '')}{t('；取消收尾失败：', '; cancellation cleanup failed: ')}{outcomes[0]}"}}
             self._resume_app_work()
         return status
 
@@ -335,15 +340,15 @@ class Plugin:
             *calls, *(task for task in background if task is not None), return_exceptions=True)
         for result in results:
             if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError) and str(result) != 'app_update_cancelled':
-                raise RuntimeError(f'更新前取消收尾失败：{result}') from result
+                raise RuntimeError(f"{t('更新前取消收尾失败：', 'Task cancellation cleanup failed before updating: ')}{result}") from result
         for task in patch_tasks:
             value = task.snapshot()
             if value['state'] not in ('completed', 'cancelled') or ((value.get('result') or {}).get('recovery') or {}).get('required'):
-                raise RuntimeError(f"补丁任务取消收尾失败：{value.get('error_detail') or value.get('error')}")
+                raise RuntimeError(f"{t('补丁任务取消收尾失败：', 'Patch task cancellation cleanup failed: ')}{value.get('error_detail') or value.get('error')}")
 
         recovered = await self.bridge.recover()
         if any(item['state'] == 'needs_recovery' for item in recovered):
-            raise RuntimeError('业务事务恢复尚未完成，不能替换插件')
+            raise RuntimeError(t('业务事务恢复尚未完成，不能替换插件', 'Task recovery is not finished; the plugin cannot be replaced yet'))
         logging.getLogger(__name__).info('app_update_cancel_completed')
 
     async def prepare_app_update(self):
@@ -354,7 +359,7 @@ class Plugin:
 
     async def finish_app_update(self):
         if (Path(decky.DECKY_USER_HOME) / '.cache/patchhub-decky-install/journal.json').exists():
-            raise RuntimeError('更新事务尚未完成')
+            raise RuntimeError(t('更新事务尚未完成', 'The update transaction is not finished'))
         await self.bridge.recover()
         self._resume_app_work()
         return {'ready': True}
@@ -502,5 +507,5 @@ def _await_startup(method):
 
 # Loader schedules _main asynchronously; frontend RPCs must not race migration.
 for _name, _method in list(vars(Plugin).items()):
-    if not _name.startswith("_") and asyncio.iscoroutinefunction(_method):
+    if not _name.startswith("_") and _name != "set_ui_language" and asyncio.iscoroutinefunction(_method):
         setattr(Plugin, _name, _await_startup(_method))
