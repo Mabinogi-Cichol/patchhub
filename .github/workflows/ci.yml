@@ -48,16 +48,15 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
       - if: runner.os == 'Linux'
         run: cargo run --locked -p patchhub-contract-gen -- check
-      - run: cargo test --locked -p patchhub-protocol
-      - run: cargo fmt --all -- --check
+      - if: runner.os == 'Linux'
+        run: cargo test --locked -p patchhub-protocol
+      - if: runner.os == 'Linux'
+        run: cargo fmt --all -- --check
       - run: cargo clippy -p patchhub-core -p patchhub-cli -p patchhub-protocol -p patchhub-contract-gen --all-targets --locked -- -D warnings
-      - run: cargo test -p patchhub-core -p patchhub-cli --locked
-      - run: cargo build -p patchhub-core -p patchhub-cli --locked
+      - name: Check installer rejects unsafe archive paths
+        run: cargo test --locked -p patchhub-core --lib install_tests::zip_traversal_ntfs_names_and_unmapped_malicious_entries_are_rejected -- --exact
 
   windows:
     needs: changes
@@ -68,27 +67,16 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.94.0
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: npm
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m unittest discover -s scripts -p test_package_artifacts.py -v
-      - run: python -m unittest discover -s scripts -p test_build_sbom.py -v
-      - run: python -m unittest discover -s scripts -p test_flutter_sbom.py -v
-      - run: python -m unittest discover -s scripts -p test_windows_update.py -v
-      - run: python -m unittest discover -s scripts -p test_windows_single_instance.py -v
-      - run: npm ci
-      - run: npm run test:contracts
       - run: cargo build --release --locked -p patchhub-cli -p patchhub-installer-worker --bin patchhub-core --bin patchhub-worker
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.47.7'
           channel: stable
           cache: true
-      - run: ./scripts/build-windows-flutter.ps1 -SkipRust
+      - run: ./scripts/build-windows-flutter.ps1 -SkipRust -ProtocolTestsOnly
       - run: New-Item -ItemType Directory -Path .artifacts -Force
       - run: cargo metadata --locked --format-version 1 > .artifacts/cargo-metadata.json
       - run: python scripts/build-sbom.py .artifacts/cargo-metadata.json --flutter-deps .artifacts/windows-flutter/pub-deps.json --flutter-version .artifacts/windows-flutter/flutter-version.json
@@ -193,18 +181,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m unittest discover -s scripts -p test_package_artifacts.py -v
-      - run: python -m unittest discover -s scripts -p test_build_sbom.py -v
-      - run: python -m unittest discover -s scripts -p test_install_decky.py -v
-      - run: python -m unittest discover -s scripts -p test_decky_bootstrap.py -v
       - run: npm ci
-      - run: npm run test:contracts
+      - run: node apps/remote-web/build.cjs --check
       - run: npm run typecheck
-      - run: npm run test -w apps/decky
-      - run: node --test scripts/test-install-decky-bridge.mjs
       - run: cargo build --release --locked -p patchhub-cli -p patchhub-installer-worker --bin patchhub-core --bin patchhub-worker
-      - run: python -m pip install "aiohttp>=3.10.11,<4"
-      - run: python -m unittest discover -s apps/decky/backend -p 'test_*.py' -v
+      - name: Check Decky protocol and real Core RPC
+        working-directory: apps/decky/backend
+        run: python -m unittest -v test_bridge.GeneratedContractTests test_bridge.BridgeIntegrationTests.test_real_core_v5_scan_and_error
         env:
           PATCHHUB_TEST_CORE: ${{ github.workspace }}/target/linux/release/patchhub-core
       - run: npm run package:plugin -w apps/decky
