@@ -4,7 +4,7 @@
 
 ## 触发范围
 
-- 完整对齐只在发布版本前执行：打 tag、创建或核验发行附件之前，用来确认发行输入与当前 workflow 一致。日常功能开发、修复和文档改动不跑本指南的完整清单，避免拖慢开发。
+- 发布前按改动范围核对发行输入。GitHub Actions 完成双端构建、打包与必跑检查。本地完整对齐按需执行。
 - 日常开发按改动范围做定向验证：受影响包的单元/集成测试；改动 Rust 代码执行 `cargo fmt --all -- --check` 与受影响包的 Clippy（保留 `-D warnings`）；改动共享契约、锁文件或生成物时核对生成结果。
 - 排查线上 CI 失败时只重跑失败 job 的失败步骤及其必要前置，不扩成三 job 全矩阵；失败原因确实需要跨平台确认时再补对应平台，并写明理由。
 - 用户明确要求完整对齐时按其指示执行。
@@ -18,20 +18,20 @@
 
 ## 平台与步骤对应
 
-下表是完整对齐时的覆盖范围，只在发布前（或用户明确要求时）执行：
+下表列出完整对齐时的覆盖范围。
 
 | CI job | 本地环境 | 必须逐步骤覆盖 |
 | --- | --- | --- |
 | changes | Python 3.12 | project_version 检查、版本单测、`.github/ci` 单测、实际变更路径选择结果 |
-| core / Windows | 原生 Windows，Rust 1.94.0 + rustfmt/clippy，Python 3.12 | 协议测试、fmt、四包 all-targets Clippy、Core/CLI 测试与 build、sf95 audit/worker 单测 |
-| core / Linux | WSL Linux，同版 Rust 与 Python | Linux 专属 contract-gen check，以及 Windows Core 相同的全部后续步骤 |
-| windows | 原生 Windows，Node 22、Flutter 3.47.7、NSIS、CI 同版 Rust/Python | 六组 Python 单测、npm ci、契约、release core/worker、完整 Flutter 脚本、Cargo metadata、含 Flutter 信息的 SBOM、便携包、NSIS 安装包、锁文件/生成物差异检查 |
-| decky | WSL Linux，Node 22、CI 同版 Rust/Python | 四组 Python 单测、npm ci、契约、typecheck、Decky 前端测试、bridge 测试、Linux release core/worker、使用真实 core 的全部后端测试、plugin 打包、metadata/SBOM、发行 ZIP、锁文件/生成物差异检查 |
+| core / Windows | 原生 Windows，Rust 1.94.0 + Clippy | 四包 all-targets Clippy、安装器归档路径拒绝测试 |
+| core / Linux | WSL Linux，Rust 1.94.0 + rustfmt/Clippy | contract-gen check、Rust 协议测试、fmt，以及 Windows Core 对应的 Clippy 和安装器测试 |
+| windows | 原生 Windows，Flutter 3.47.7、NSIS、CI 同版 Rust/Python | Release Core/worker、Flutter analyze、wire 契约测试和构建、Cargo metadata、含 Flutter 信息的 SBOM、便携包、NSIS 安装包、锁文件与生成物差异检查 |
+| decky | WSL Linux，Node 22、CI 同版 Rust/Python | npm ci、Remote Web 生成物检查、typecheck、Release Core/worker、Python 协议测试和真实 Core RPC、插件打包、metadata/SBOM、发行 ZIP、锁文件与生成物差异检查 |
 | ci | 本地验收记录 | 每个选中 job 的每个平台、每个检查均有结果；失败/未执行不能写为通过 |
 | artifact upload | 本地产物核验，上传由线上完成 | 核对 workflow 的全部 path、必需文件、包内容、平台及哈希；不能只确认命令退出成功 |
 | release | 仅在用户授权发布时 | 按发布技能执行；普通本地验证不创建 Release、不替换附件 |
 
-`scripts/run-windows-check.ps1` 是真实 EXE 样本专项验收，Clippy 仍是可选且包集合不同，不能代替本表中的 Core job。Flutter 脚本正常入口含 analyze/test/build，不传跳过检查参数替代完整 Windows job。
+完整对齐 Windows job 时使用 `scripts/build-windows-flutter.ps1 -SkipRust -ProtocolTestsOnly`。日常定向验证可直接执行相关 Flutter、Rust、Decky 前后端或打包脚本测试。`scripts/run-windows-check.ps1` 用于真实 EXE 样本专项验收。
 
 ## WSL 入口
 
@@ -59,7 +59,7 @@ Decky 的 npm 安装、构建在独立 Linux 工作副本中执行，避免复�
 
 ## 执行与记录
 
-以下执行与记录要求针对触发完整对齐的场合（发布前，或用户明确要求）：
+以下执行与记录要求适用于完整对齐。
 
 - 从仓库根目录按 workflow 顺序执行，首个失败步骤停止；日志保存到 `.artifacts/`，命令成功不反复读取完整日志。
 - `--locked`、包集合、`--all-targets`、`-D warnings`、环境变量和平台条件全部保留；代码/测试的新改动同样必须经过 fmt 和 Clippy。
