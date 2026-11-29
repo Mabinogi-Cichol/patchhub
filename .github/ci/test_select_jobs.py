@@ -28,6 +28,7 @@ class SelectionTests(unittest.TestCase):
             ("install.sh", ("decky",)),
             ("scripts/test-install-decky-bridge.mjs", ("decky",)),
             ("crates/core/src/lib.rs", JOBS),
+            ("crates/core/resources/ai-source-prompt.md", JOBS),
             ("crates/contract-gen/src/main.rs", JOBS),
             ("crates/protocol/src/fixtures.rs", JOBS),
             ("crates/installer-worker/src/main.rs", JOBS),

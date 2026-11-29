@@ -112,7 +112,7 @@ pub fn success_result(method: Method) -> Value {
             json!({"source_id":"fixture","name":"Fixture","rule":rule(),"api_version":1,"code":"return {}","sha256":"a".repeat(64)})
         }
         Method::GetScriptSourcePrompt => {
-            json!({"prompt":patchhub_core::sources::script::AI_SOURCE_PROMPT})
+            json!({"prompt":"请编写订阅源脚本。\n使用 Lua 5.4。"})
         }
         Method::SetSourceUpdateInterval => {
             json!({"settings_revision":1,"source_id":"fixture","interval_hours":24})
