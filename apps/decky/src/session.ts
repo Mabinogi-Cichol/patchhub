@@ -1,3 +1,4 @@
+import { t } from "@patchhub/ui";
 import { reason, type GameMatch, type Install, type MatchGamesResult, type ProjectInstancesResult, type ScanResult, type SourceSubscription, type SourceUpdateResult, type Transaction } from "@patchhub/ui";
 import type { SourceTaskApi, SourceTaskSnapshot } from "./source-tasks";
 
@@ -94,7 +95,7 @@ export function createManagerSession(readSnapshot: () => Promise<Snapshot>, sour
   }
   function refresh() {
     if (state.busy) return Promise.resolve();
-    return work("正在扫描…", readSnapshot, acceptSnapshot);
+    return work(t("正在扫描…", "Scanning…"), readSnapshot, acceptSnapshot);
   }
   function commitSources(sources: SourceSubscription[]) {
     if (state.report) update({ report: { ...state.report, sources } });
@@ -230,7 +231,7 @@ export function createManagerSession(readSnapshot: () => Promise<Snapshot>, sour
         await updateSource(source.id, true);
       }
     } catch (error) {
-      setFeedback({ error: `检查未更新订阅源失败：${reason(String(error))}` });
+      setFeedback({ error: t("检查未更新订阅源失败：{0}", "Could not check sources that need updating: {0}", reason(String(error))) });
     }
   }
   async function beginSourceTask(scope: string | null, action: () => Promise<SourceTaskSnapshot>) {
