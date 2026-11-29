@@ -23,7 +23,7 @@ for (const file of ["main.py", "plugin.json", "package.json", "README.md"]) copy
 copyFileSync(join(root, "LICENSE"), join(output, "LICENSE"));
 // An explicit production allowlist prevents developer Python oracles from
 // becoming a second installation engine in the deployed plugin.
-for (const file of ["bridge.py", "source_service.py", "source_browser.py", "tasks.py", "plugin_settings.py", "state_host.py", "protocol_validation.py", "app_update.py", "remote_server.py"])
+for (const file of ["bridge.py", "source_service.py", "source_browser.py", "tasks.py", "plugin_settings.py", "state_host.py", "protocol_validation.py", "app_update.py", "remote_server.py", "i18n.py"])
   copyFileSync(join(app, "backend", file), join(output, "backend", file));
 copyFileSync(join(root, 'scripts/install-decky.py'), join(output, 'backend/install-decky.py'));
 copyFileSync(join(root, "packages/contracts/generated/protocol.py"), join(output, "backend/protocol.py"));
