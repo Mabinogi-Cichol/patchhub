@@ -2,6 +2,18 @@
 
 [设计](design.md)
 
+## 2026-11-29 协议夹具与 CI 必跑检查精简
+
+- `v0.7.3` 和 `v0.7.4` 的 Core 契约检查均因提示词全文进入协议夹具而失败。协议成功样例已改用固定的多行中文字符串。提示词资源现在按编译输入选择 Core、Windows 和 Decky，并补充了路径选择回归。
+- CI 保留版本与协议一致性、两端构建打包、静态检查、归档路径拒绝测试和 Decky 真实 Core RPC 冒烟。Windows Flutter 在 CI 仅运行 wire 契约测试，常规本地构建脚本仍支持原来的完整测试。共享 Remote Web 生成物检查集中在 Decky job。其余功能、更新与打包脚本测试保留在仓库，按改动定向运行。
+- Windows 上的 `contract-gen generate/check`、Rust 协议测试 5 项、归档路径拒绝测试、`cargo fmt --all -- --check` 和四包 all-targets Clippy 均通过。确认 `cases.json` 仅改动提示词成功响应。从本轮源码构建 Release Core/worker 后，`build-windows-flutter.ps1 -SkipRust -ProtocolTestsOnly` 通过 analyze、134 项 wire 契约测试及 Release 构建。
+- `actionlint`、版本检查及 14 项版本测试、9 项 CI 选择器测试、Remote Web `build.cjs --check`、Decky `npm run typecheck` 和 `git diff --check` 均通过。
+- WSL 隔离副本的生成契约检查、Rust 协议测试 5 项、归档路径拒绝测试及四包 all-targets Clippy 已通过。本地保留的 `npm run test:contracts` 及 Decky 两项提示词调用测试也通过。
+- WSL 使用 Node 22 执行 `npm ci --offline`、Remote Web 生成物检查及 Decky 类型检查，均通过。Linux Release Core/worker 从本轮源码构建成功，CI 指定的 Decky 协议与真实 RPC 测试共 4 项通过，实际使用本轮 Linux Core。
+- Windows 隔离副本的 `build-sbom.py`、`package-artifacts.py --platform windows` 和 `build-windows-installer.ps1` 均通过，生成便携 ZIP 与 NSIS 安装包。
+- WSL 隔离副本的 `npm run package:plugin -w apps/decky`、`build-sbom.py` 和 `package-artifacts.py --platform decky` 均通过。Decky ZIP 的 SHA-256 与打包报告一致。构建前后核对锁文件及契约产物，仓库内的生成物变更仅有本轮更新的提示词夹具。
+- 本地验证完成，GitHub Actions 待推送后验证。
+
 ## 2026-11-03：本地验证与 CI 对齐
 
 状态：已实现，本地三个 job 逐步骤通过；Tag `v0.5.3` 的线上 CI 七个任务全部成功，修复已随 [Release v0.5.3](../../releases/release-checklist.md#v053-发布记录2026-11-03) 发布；Steam Deck 实机待验证。代码 `880518f`、文档 `a0d0128`、记录更新 `ce5f047`，合并提交 `31f8b35`、`260656a`，发布提交 `d41fa74`。

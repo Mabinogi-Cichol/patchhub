@@ -2,6 +2,7 @@
 param(
     [string]$Flutter = '',
     [switch]$SkipRust,
+    [switch]$ProtocolTestsOnly,
     [switch]$Preview
 )
 $ErrorActionPreference = 'Stop'
@@ -49,7 +50,11 @@ try {
     Invoke-Checked $Flutter @('pub','get','--enforce-lockfile')
     if (-not $Preview) {
         Invoke-Checked $Flutter @('analyze','--no-pub')
-        Invoke-Checked $Flutter @('test','--no-pub')
+        if ($ProtocolTestsOnly) {
+            Invoke-Checked $Flutter @('test','--no-pub','test/wire_contract_test.dart')
+        } else {
+            Invoke-Checked $Flutter @('test','--no-pub')
+        }
     }
     # Flutter 3.47.7 can reuse a font subset after app.dill changes because the
     # Windows asset target does not list app.dill as an input. Rebuild assets so

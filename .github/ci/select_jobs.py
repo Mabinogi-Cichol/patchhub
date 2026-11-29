@@ -45,8 +45,10 @@ RULES = (
 def select_jobs(paths):
     selected = set()
     for path in paths:
-        # These two documents are shipped inside the Windows archives/installers.
-        if path.endswith(".md") and path not in ("docs/client-guide.md", "docs/privacy.md"):
+        # These Markdown files are embedded in or shipped with the application.
+        if path.endswith(".md") and path not in (
+            "crates/core/resources/ai-source-prompt.md", "docs/client-guide.md", "docs/privacy.md",
+        ):
             continue
         for jobs, patterns in RULES:
             if any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns):
