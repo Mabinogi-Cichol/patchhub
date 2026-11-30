@@ -1,9 +1,12 @@
-"""Session-scoped LAN source management, backed by the plugin's existing RPCs."""
+"""Session-scoped LAN source management and patch installation."""
 import asyncio
 import errno
 import hmac
 import ipaddress
 import json
+import logging
+import os
+import uuid
 from pathlib import Path
 import secrets
 import socket
@@ -11,6 +14,7 @@ import struct
 
 from bridge import CoreError
 from source_service import TERMINAL
+from state_host import clean_orphan_uploads
 
 PREFERRED_PORT = 47625
 
@@ -43,10 +47,21 @@ class RemoteServer:
         self._last_pin = None
         self._lifecycle = asyncio.Lock()
         self._tasks = set()
+        self._install_tasks = set()
+        self._games = {}
+        self._installation = None
+        self._receiving = None
+        self._stale_uploads_checked = False
 
     def status(self):
         return {"enabled": self._runner is not None, "addresses": local_ipv4_addresses(),
                 "url": self._url, "access_key": self._key}
+
+    def recover_uploads(self):
+        try:
+            self._stale_uploads_checked = clean_orphan_uploads(self.plugin.bridge.state_dir)
+        except (OSError, ValueError):
+            logging.getLogger(__name__).exception("remote_upload_recovery_failed")
 
     async def start(self, address):
         from aiohttp import web
@@ -85,13 +100,22 @@ class RemoteServer:
             self._runner = runner
             return self.status()
 
+    def abort_receive(self):
+        if self._receiving is not None:
+            self._receiving.cancel()
+        return self._receiving
+
     async def stop(self):
         async with self._lifecycle:
             runner = self._runner
             self._runner = self._url = self._key = None
+            self.abort_receive()
             if runner is not None:
                 await runner.cleanup()
             self._tasks.clear()
+            self._install_tasks.clear()
+            self._games.clear()
+            self._installation = None
             return self.status()
 
     async def _handle(self, request):
@@ -116,6 +140,10 @@ class RemoteServer:
         if request.method not in ("GET", "HEAD") and request.headers.get("Origin") != self._url:
             return error(403, "invalid_origin")
         try:
+            parts = request.path.split("/")
+            if request.method == "POST" and len(parts) == 5 and parts[2] == "games" and parts[4] == "installations":
+                result = await self._upload(request, parts[3])
+                return web.json_response(result, status=202, headers=headers)
             data = {}
             if request.method in ("POST", "PUT") and request.can_read_body:
                 if request.content_type != "application/json":
@@ -130,12 +158,119 @@ class RemoteServer:
             return error(400, failure.code, failure.detail)
         except (ValueError, RuntimeError) as failure:
             code, separator, detail = str(failure).partition(": ")
-            status = 404 if code in ("not_found", "task_not_found") else 409 if code in (
-                "installer_busy", "plugin_update_in_progress", "source_task_running") else 400
+            status = 404 if code in ("not_found", "task_not_found", "game_not_found") else 409 if code in (
+                "installer_busy", "app_closing", "plugin_update_in_progress", "source_task_running", "remote_closed") else 400
             return error(status, code, detail if separator else None)
         except OSError as failure:
-            return error(500, "storage_error", str(failure))
+            return error(507 if failure.errno == errno.ENOSPC else 500,
+                         "upload_storage_full" if failure.errno == errno.ENOSPC else "storage_error", str(failure))
         return web.json_response(result, headers=headers)
+
+    def _check_install_available(self):
+        if getattr(self.plugin, "_closing", False):
+            raise RuntimeError("app_closing")
+        if getattr(self.plugin, "_app_update_gate", False):
+            raise RuntimeError("plugin_update_in_progress")
+        if self.plugin.tasks.busy():
+            raise RuntimeError("installer_busy")
+
+    async def _upload(self, request, game_id):
+        if game_id not in self._games:
+            raise ValueError("game_not_found")
+        fmt = request.headers.get("X-Patch-Format")
+        submission = request.headers.get("X-Submission-Id", "")
+        try:
+            valid_submission = str(uuid.UUID(submission, version=4)) == submission
+        except ValueError:
+            valid_submission = False
+        if request.content_type != "application/octet-stream" or fmt not in ("exe", "zip") or not valid_submission:
+            raise ValueError("invalid_request")
+        if self._receiving is not None:
+            raise RuntimeError("installer_busy")
+        self._check_install_available()
+        self._receiving = asyncio.current_task()
+        session = self._key
+        game, instance = self._games[game_id]
+        record = {"submission_id": submission, "game": game, "format": fmt, "state": "receiving"}
+        self._installation = record
+        upload_id = str(uuid.uuid4())
+        directory = self.plugin.bridge.state_dir / "host-v3/remote-uploads"
+        partial = directory / (upload_id + ".partial")
+        final = directory / (upload_id + "." + fmt)
+        accepted = False
+        try:
+            from aiohttp import ClientPayloadError
+            if not self._stale_uploads_checked:
+                self._stale_uploads_checked = clean_orphan_uploads(self.plugin.bridge.state_dir)
+            with partial.open("xb") as output:
+                identity = self.plugin.bridge.process_identity
+                if identity:
+                    os.fchown(output.fileno(), identity["user"], identity["group"])
+                received = 0
+                try:
+                    async for chunk in request.content.iter_chunked(256 * 1024):
+                        output.write(chunk)
+                        received += len(chunk)
+                except ClientPayloadError as failure:
+                    raise ValueError("upload_incomplete") from failure
+            if received == 0 or (request.content_length is not None and received != request.content_length):
+                raise ValueError("upload_incomplete")
+            if self._key != session or self._runner is None:
+                raise ValueError("upload_incomplete")
+            self._check_install_available()
+            partial.rename(final)
+            receipt = self.plugin._start_remote_install(instance, upload_id, fmt, final)
+            self._install_tasks.intersection_update(self.plugin.tasks.tasks)
+            self._install_tasks.add(receipt["task_id"])
+            record.update(state="started", task_id=receipt["task_id"])
+            accepted = True
+            return receipt
+        except BaseException as failure:
+            code = str(failure).split(": ", 1)[0] if isinstance(failure, (ValueError, RuntimeError)) else "upload_incomplete"
+            if isinstance(failure, OSError):
+                code = "upload_storage_full" if failure.errno == errno.ENOSPC else "storage_error"
+            record.update(state="upload_failed", error={"code": code, "detail": code})
+            raise
+        finally:
+            try:
+                if not accepted:
+                    partial.unlink(missing_ok=True)
+                    final.unlink(missing_ok=True)
+            except OSError:
+                logging.getLogger(__name__).exception("remote_upload_cleanup_failed")
+            finally:
+                self._receiving = None
+
+    async def _list_games(self):
+        session = self._key
+        report = await self.plugin.bridge.scan()
+        if self._key != session or self._runner is None:
+            raise RuntimeError("remote_closed")
+        rows = [row["game"] for row in report["installs"] if row["game"]["availability"] == "installed"]
+        counts = {}
+        for game in rows:
+            counts[game["appid"]] = counts.get(game["appid"], 0) + 1
+        existing = {instance: key for key, (_, instance) in self._games.items()}
+        games = {}
+        for game in rows:
+            instance = game["instance_id"]
+            game_id = existing.get(instance) or str(uuid.uuid4())
+            item = {"game_id": game_id, "appid": game["appid"],
+                    "name": (game.get("localized_name") or "").strip() or game["name"]}
+            if counts[game["appid"]] > 1:
+                item["library"] = game["library_path"]
+            games[game_id] = (item, instance)
+        self._games = games
+        return {"games": [item for item, _ in games.values()]}
+
+    @staticmethod
+    def _install_snapshot(task):
+        return {"task_id": task["task_id"], "running": task["state"] not in TERMINAL,
+                "cancel_requested": task["state"] in ("cancelling", "cancelled"),
+                "progress": {key: task[key] for key in ("stage", "bytes_done", "total_bytes", "files_done", "total_files")},
+                "result": task["result"],
+                "error": {"code": task["error"], "detail": task.get("error_detail") or task["error"]} if task["error"] else None,
+                "control_error": None}
 
     def _remember_task(self, task):
         # Retain only ids still owned by the existing bounded task registry.
@@ -167,6 +302,10 @@ class RemoteServer:
     async def _dispatch(self, method, path, data):
         plugin = self.plugin
         parts = path.split("/")[2:]
+        if parts == ["games"] and method == "GET":
+            return await self._list_games()
+        if parts == ["games", "installations", "current"] and method == "GET":
+            return {"installation": self._installation}
         if parts == ["sources"]:
             if method == "GET":
                 sources = await plugin.list_sources()
@@ -210,6 +349,11 @@ class RemoteServer:
                 return {"task_id": self._remember_task(await plugin.update_source(source_id, data.get("force", False)))}
         if len(parts) in (2, 3) and parts[0] == "tasks":
             task_id = parts[1]
+            if task_id in self._install_tasks:
+                if len(parts) == 2 and method == "GET":
+                    return self._install_snapshot(await plugin.task_status(task_id))
+                if len(parts) == 3 and parts[2] == "cancel" and method == "POST" and not data:
+                    return self._install_snapshot(await plugin.cancel_task(task_id))
             if task_id not in self._tasks:
                 raise ValueError("task_not_found")
             if len(parts) == 2 and method == "GET":

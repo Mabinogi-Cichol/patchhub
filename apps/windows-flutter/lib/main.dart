@@ -119,6 +119,7 @@ Future<void> main(List<String> arguments) async {
     tasks: tasks,
     onReturnToApp: model?.refresh,
     beforeClose: model?.remote.stop,
+    afterTasksClosed: model?.remote.waitForInstallCleanup,
   );
   await lifecycle.initialize();
   final metadataFile = File('${directory.path}/app-version.json');

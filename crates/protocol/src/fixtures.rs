@@ -720,6 +720,86 @@ pub fn cases() -> Value {
     let mut invalid = manual.clone();
     invalid["params"]["manual_download"]["url"] = json!("file:///patch.zip");
     requests.push(json!({"name":"manual-download-non-network","request":invalid,"task_channel":true,"error":"invalid_download_url"}));
+    let mut local = request(Method::InstallPatch);
+    local["params"]
+        .as_object_mut()
+        .unwrap()
+        .remove("selection_id");
+    local["params"]["local_archive"] =
+        json!({"upload_id":"12345678-1234-4234-8234-123456789abc", "format":"zip"});
+    for format in ["exe", "zip"] {
+        local["params"]["local_archive"]["format"] = json!(format);
+        requests.push(json!({"name":format!("local-archive-{format}"),"request":local.clone(),"task_channel":true}));
+    }
+    for (name, field, value, error) in [
+        ("path", "upload_id", json!("../patch"), "invalid_upload_id"),
+        (
+            "uppercase",
+            "upload_id",
+            json!("12345678-1234-4234-8234-123456789ABC"),
+            "invalid_upload_id",
+        ),
+        (
+            "uuid-newline",
+            "upload_id",
+            json!("12345678-1234-4234-8234-123456789abc\n"),
+            "invalid_upload_id",
+        ),
+        (
+            "uuid-version",
+            "upload_id",
+            json!("12345678-1234-1234-8234-123456789abc"),
+            "invalid_upload_id",
+        ),
+        (
+            "uuid-variant",
+            "upload_id",
+            json!("12345678-1234-4234-1234-123456789abc"),
+            "invalid_upload_id",
+        ),
+        (
+            "uuid-compact",
+            "upload_id",
+            json!("12345678123442348234123456789abc"),
+            "invalid_upload_id",
+        ),
+        ("format", "format", json!("rar"), "invalid_request"),
+        (
+            "arbitrary-path",
+            "path",
+            json!("/tmp/patch.zip"),
+            "invalid_request",
+        ),
+    ] {
+        let mut invalid = local.clone();
+        invalid["params"]["local_archive"][field] = value;
+        requests.push(json!({"name":format!("local-archive-{name}"),"request":invalid,"task_channel":true,"error":error}));
+    }
+    for (field, value) in [
+        (
+            "selection_id",
+            json!("zip-selection-0123456789abcdef01234567-42"),
+        ),
+        (
+            "manual_download",
+            manual["params"]["manual_download"].clone(),
+        ),
+    ] {
+        let mut invalid = local.clone();
+        invalid["params"][field] = value;
+        requests.push(json!({"name":format!("local-archive-conflict-{field}"),"request":invalid,"task_channel":true,"error":"invalid_request"}));
+    }
+    let mut preview = local.clone();
+    preview["method"] = json!("preview");
+    preview["params"]
+        .as_object_mut()
+        .unwrap()
+        .remove("operation");
+    preview["params"]
+        .as_object_mut()
+        .unwrap()
+        .remove("cleanup_policy");
+    requests.push(json!({"name":"local-archive-preview-rejected","request":preview,"task_channel":false,"error":"invalid_request"}));
     let mut e1 = install_event();
     e1["sequence"] = json!(1);
     let mut e2 = install_event();

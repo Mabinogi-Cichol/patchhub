@@ -115,8 +115,14 @@ class CoreBridge:
 
     async def install_patch(self, instance_id, selection_id=None,
                             operation=None, request_id=None,
-                            cleanup_policy="disabled", manual_download=None):
-        params = self.selection(instance_id, selection_id, manual_download)
+                            cleanup_policy="disabled", manual_download=None, local_archive=None):
+        if local_archive is not None:
+            if selection_id is not None or manual_download is not None:
+                raise ValueError("invalid_request")
+            params = {"instance_id": validate_id(instance_id, MAX_INSTANCE_ID_BYTES),
+                      "local_archive": local_archive}
+        else:
+            params = self.selection(instance_id, selection_id, manual_download)
         if operation not in ("install", "reinstall", "overwrite"):
             raise ValueError("invalid_operation")
         if cleanup_policy not in ("disabled", "after_commit"):

@@ -77,3 +77,7 @@
   from { transform: translateX(100%); }
 }
 [hidden] { display: none !important; }
+.games-list { display: grid; gap: .5rem; max-height: min(45vh, 23rem); overflow-y: auto; }
+.game-choice { min-height: 44px; text-align: start; overflow-wrap: anywhere; }
+#games-page .nav-link, #games-page .btn { min-height: 44px; }
+#install-detail, #selected-game, #file-summary { overflow-wrap: anywhere; }

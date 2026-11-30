@@ -30,7 +30,7 @@
 
 旧 `refresh_sources`/`scan_sources`/`discover_game` 已删除，调用返回 `unsupported_method`；更早的 `plan_install` 等已删除方法同样如此。
 
-`get_capabilities` 是唯一能力协商入口，返回 installer、sources 与 methods。contracts 版本为 projection=3、actions=2、outcome=1、request_validation=3；混装旧核心在写入前拒绝。install_patch 为唯一安装入口（仅 serve-task），业务输入为 instance_id、selection_id 或 manual_download、operation、cleanup_policy；幂等 ID 仅使用外层 request_id。selection_id 与 manual_download 互斥，皆缺返回 selection_required。preview 只接受 instance_id 与 selection_id。release_id 仍是结果和历史事务身份，不能用作安装输入。PatchActions 仅包含 automatic/reinstall/overwrite/primary，不再提供静态目录的 local_archive 入口。
+`get_capabilities` 是唯一能力协商入口，返回 installer、sources 与 methods。contracts 版本为 projection=3、actions=2、outcome=1、request_validation=3。唯一安装入口为任务通道的 `install_patch`。业务参数包括 `instance_id`、`operation`、`cleanup_policy`，以及 `selection_id`、`manual_download`、`local_archive` 中的一项。缺少安装项返回 `selection_required`。幂等 ID 使用外层 `request_id`。`preview` 接受 `instance_id` 与 `selection_id`。`release_id` 作为结果和历史事务身份。`PatchActions` 包含 automatic、reinstall、overwrite 和 primary。
 
 来源面参数与结果：
 
@@ -42,7 +42,7 @@
 - `GameMatch{appid, instance_id?, status, candidates, diagnostics, source_revisions}`，status 六态：`pending|publisher_match|fallback_match|no_match|incomplete|failed`。
 - `list_sources` 的 `SourceSummary` 新增 `revision`、`complete`、`interval_hours`、`next_due_at?`；到期时间只由 `checked_at + interval_hours*3600` 派生，不单独持久化。
 
-`scan.result` 每行含 `game`、`match_status`、`patches`、`discovery`，`patches[].actions` 是必需动作 DTO，包含 automatic/local_archive/reinstall/overwrite 的可用性与结构化阻断、primary 的 operation/label/input；双端直接消费，不保留 download_available 或 UI 派生权限字段。`scan` 仍是整库只读投影；`discovery` 来自持久化匹配记录（无记录=`pending` 空候选），本调用不联网、不逐游戏发现。`preview.result` 只读，`executable` 恒为 `false`。
+`scan.result` 每行含 `game`、`match_status`、`patches`、`discovery`。`patches[].actions` 是必需动作 DTO，包含 automatic、reinstall、overwrite 的可用性与结构化阻断，以及 primary 的 operation、label、input。`scan` 是整库只读投影，`discovery` 来自持久化匹配记录。无记录时为 `pending` 且候选为空。`preview.result` 只读，`executable` 恒为 `false`。
 
 ## 事件
 
@@ -68,6 +68,6 @@
 
 ## 动态来源与本地事务
 
-客户端只内置来源规则和解析脚本。HostInputs 不接受 catalog、signed_catalog、trust_keys；scan 不再返回 catalog_revision/catalog_trust/catalog_error。预览与安装使用 selection_id，既有 manual_download 用于来源候选的显式下载直链；release_id/archive 不再是公开请求字段。未知旧字段明确拒绝，不设双读或空目录兜底。
+客户端只内置来源规则和解析脚本。`selection_id` 标识已选来源补丁，`manual_download` 提供来源候选的显式下载直链。`local_archive: { upload_id, format }` 指向宿主暂存文件，`upload_id` 为小写标准 UUID v4，`format` 为 `exe` 或 `zip`。核心从状态目录的 `host-v3/remote-uploads/` 读取文件，要求 `operation: overwrite` 和 `cleanup_policy: disabled`。本地包的进度和结果中 `selection_id` 为 `null`。
 
 历史事务及本地 InstallPlan 的 release_id、catalog_revision 等已存储字段保留原序列化契约并只读展示。生产 recover 仅将已中断的 direct 记录标为未完成；不恢复或删除 legacy 文件/备份，也不改写其历史状态。新安装只校验实际输入、目标目录与文件写入，不依赖游戏事实、行为报告或旧计划授权。详见[单一纯解压设计](../../docs/features/generic-exe-installation/design.md)；[静态目录退役设计](../../docs/features/remove-static-catalog/design.md)保留原阶段范围。

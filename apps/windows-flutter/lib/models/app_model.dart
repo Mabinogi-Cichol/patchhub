@@ -116,6 +116,7 @@ class AppModel extends ChangeNotifier {
   Future<void> initialize() async {
     if (_initialized) return;
     _initialized = true;
+    await remote.recoverUploads();
     await refresh();
     _startScheduler();
   }

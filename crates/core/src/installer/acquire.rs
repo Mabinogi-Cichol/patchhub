@@ -42,6 +42,8 @@ pub enum Acquisition {
     Cached,
     /// Freshly downloaded in this call.
     Downloaded,
+    /// Received by a trusted host upload endpoint.
+    Local,
 }
 
 /// A verified, content-addressed dynamic archive.
@@ -470,13 +472,7 @@ fn copy_verified(
             return Err(invalid("download_size_mismatch"));
         }
     }
-    let detected = if magic_len == 4 && (magic == ZIP_MAGIC_LOCAL || magic == ZIP_MAGIC_EMPTY) {
-        Some(ArchiveKind::Zip)
-    } else if magic_len >= 2 && &magic[..2] == b"MZ" {
-        Some(ArchiveKind::Exe)
-    } else {
-        None
-    };
+    let detected = detect_archive(&magic[..magic_len]);
     let valid = match expected.kind {
         ArchiveKind::Zip => {
             magic_len == 4 && (magic == ZIP_MAGIC_LOCAL || magic == ZIP_MAGIC_EMPTY)
@@ -497,6 +493,39 @@ fn copy_verified(
         }
     }
     Ok((digest, total, detected.unwrap()))
+}
+
+fn detect_archive(magic: &[u8]) -> Option<ArchiveKind> {
+    if magic == ZIP_MAGIC_LOCAL || magic == ZIP_MAGIC_EMPTY {
+        Some(ArchiveKind::Zip)
+    } else if magic.starts_with(b"MZ") {
+        Some(ArchiveKind::Exe)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn local_archive(
+    path: &Path,
+    format: &str,
+    cancel: &AtomicBool,
+) -> Result<AcquiredArchive> {
+    let digest = super::facts::digest_file(path, cancel)?;
+    let mut file = super::facts::open_nofollow(path)?;
+    let mut magic = [0; 4];
+    let count = file.read(&mut magic)?;
+    if detect_archive(&magic[..count]).map(ArchiveKind::extension) != Some(format) {
+        return Err(invalid("local_archive_format_mismatch"));
+    }
+    Ok(AcquiredArchive {
+        path: path.to_owned(),
+        format: format.to_owned(),
+        sha256: digest.sha256,
+        size: digest.size,
+        final_url: String::new(),
+        source: Acquisition::Local,
+        warnings: Vec::new(),
+    })
 }
 
 /// Content-addressed download manifest (one per `<sha256>.zip`).

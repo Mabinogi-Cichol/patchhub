@@ -58,6 +58,7 @@ class Plugin:
         self.settings = Settings(state_dir)
         self.sources = await SourceService(self.bridge, state_dir).initialize()
         self.remote = RemoteServer(self, root / "remote")
+        self.remote.recover_uploads()
         self._scan_generation = 0
         self._cache_result = None
         # Patch extraction never resumes or restores files at startup. Old
@@ -311,9 +312,12 @@ class Plugin:
 
     def _begin_app_update(self):
         self._app_update_gate = True
+        receiving = self.remote.abort_receive() if hasattr(self, 'remote') else None
         # Background scans/scheduling must not enqueue new matching work after
         # the UI switches to updating. Writers use the existing cancel channel.
         calls = dict(getattr(self, '_business_calls', {}))
+        if receiving is not None:
+            calls[receiving] = 'remote_receive'
         background = [getattr(self, name, None) for name in ('_startup_check', '_scheduler')]
         reads = {'scan', 'preview', 'project_instances', 'list_sources', 'list_transactions',
                  'get_script_source', 'cache_status', 'game_cache_status', 'backup_status', 'get_settings'}
@@ -429,6 +433,24 @@ class Plugin:
             selection_id=selection_id, operation=operation, request_id=request_id,
             manual_download=manual_download)
 
+    def _start_remote_install(self, instance_id, upload_id, archive_format, path):
+        if getattr(self, '_app_update_gate', False):
+            raise RuntimeError('plugin_update_in_progress')
+        if getattr(self, '_closing', False):
+            raise RuntimeError('app_closing')
+        request_id = str(uuid.uuid4())
+
+        async def work(task):
+            return await self.bridge.install_patch(
+                instance_id, operation="overwrite", request_id=request_id,
+                local_archive={"upload_id": upload_id, "format": archive_format})
+
+        receipt = self.tasks.start("install", work, instance_id=instance_id,
+                                   operation="overwrite", request_id=request_id)
+        self.tasks.get(receipt["task_id"]).worker.add_done_callback(
+            lambda _: path.unlink(missing_ok=True))
+        return receipt
+
     async def start_install(self, instance_id, selection_id=None,
                             operation=None, request_id=None, manual_download=None):
         return await self.start_patch_install_task(instance_id, selection_id,
@@ -446,6 +468,7 @@ class Plugin:
         return [task.snapshot() for task in self.tasks.tasks.values()]
 
     async def _unload(self):
+        self._closing = True
         if hasattr(self, "remote"):
             await self.remote.stop()
         drain = getattr(self, '_app_update_drain', None)

@@ -68,31 +68,53 @@ pub(crate) fn execute_exe_acquired(
     deps: ExeInstallDeps<'_>,
     acquired: Option<acquire::AcquiredArchive>,
 ) -> Result<super::InstallExecution> {
-    let mut warnings = Vec::new();
-    let _claim = common::claim_request(deps.paths, inputs.request_id, &mut warnings)?;
-    let binding = common::request_binding(
-        &inputs.game.instance_id,
-        Some(&inputs.selection.selection_id),
-        None,
+    execute_exe_archive(
+        inputs.game,
+        Some(inputs.selection),
         inputs.operation,
+        inputs.request_id,
+        deps,
+        acquired,
+    )
+}
+
+pub(crate) fn execute_exe_archive(
+    game: &GameInstall,
+    selection: Option<&exe_resolve::ResolvedExeCandidate>,
+    operation: InstallOperation,
+    request_id: &str,
+    deps: ExeInstallDeps<'_>,
+    acquired: Option<acquire::AcquiredArchive>,
+) -> Result<super::InstallExecution> {
+    let mut warnings = Vec::new();
+    let _claim = common::claim_request(deps.paths, request_id, &mut warnings)?;
+    let binding = common::request_binding(
+        &game.instance_id,
+        selection.map(|s| s.selection_id.as_str()),
+        acquired
+            .as_ref()
+            .filter(|_| selection.is_none())
+            .map(|a| a.sha256.as_str()),
+        operation,
         None,
     );
     if let Some(transaction) =
-        common::begin_extraction_request(deps.paths, inputs.request_id, &binding, &mut warnings)?
+        common::begin_extraction_request(deps.paths, request_id, &binding, &mut warnings)?
     {
         return Ok(super::InstallExecution::replay(transaction));
     }
     boundary(&deps)?;
-    operation::stage("connecting", None, None);
-    let request = acquire::DownloadRequest {
-        url: &inputs.selection.download_url,
-        download_hosts: &inputs.selection.rule.download_hosts,
-        expected_sha256: None,
-        expected_size: None,
-    };
     let acquired = match acquired {
         Some(archive) => archive,
         None => {
+            let selection = selection.expect("source archive acquisition requires selection");
+            operation::stage("connecting", None, None);
+            let request = acquire::DownloadRequest {
+                url: &selection.download_url,
+                download_hosts: &selection.rule.download_hosts,
+                expected_sha256: None,
+                expected_size: None,
+            };
             acquire::acquire_exe_with(deps.transport, &request, deps.paths, deps.cancel, |_, _| {})
                 .map_err(common::map_download_error)?
         }
@@ -136,11 +158,11 @@ pub(crate) fn execute_exe_acquired(
     boundary(&deps)?;
     let mut plan = install::begin_direct_at(
         deps.paths.root(),
-        inputs.game,
+        game,
         &content,
-        Some(&inputs.selection.selection_id),
+        selection.map(|s| s.selection_id.as_str()),
         Some(&content),
-        inputs.operation,
+        operation,
         &files,
         None,
     )
@@ -148,13 +170,9 @@ pub(crate) fn execute_exe_acquired(
     for warning in warnings {
         plan.warning(warning);
     }
-    if let Err(error) = common::record_plan(
-        deps.paths,
-        inputs.request_id,
-        &binding,
-        &plan.plan_id,
-        &content,
-    ) {
+    if let Err(error) =
+        common::record_plan(deps.paths, request_id, &binding, &plan.plan_id, &content)
+    {
         plan.warning(format!("request_history_failed: {error}"));
     }
     let mut writer = super::direct::DirectWriter::new(&members, &plan.targets);
@@ -198,7 +216,7 @@ pub(crate) fn execute_exe_acquired(
     operation::stage("cleanup", None, None);
     common::record_extraction_terminal(
         deps.paths,
-        inputs.request_id,
+        request_id,
         &binding,
         &content,
         &mut transaction,
