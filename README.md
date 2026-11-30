@@ -17,6 +17,10 @@
 
 ### Steam Deck
 
+界面语言在插件启动时跟随 Steam：中文语言使用中文，其他语言或无法识别的语言使用英文。游戏名称、补丁标题、来源名称与用户内容保持原文。
+
+The Decky interface follows the Steam language at plugin startup: Chinese locales use Chinese; all other or unknown locales use English. Game names, patch titles, source names and user content are preserved.
+
 > [!IMPORTANT]
 > 两种 Steam Deck 安装方式都需要先安装并启用 [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader)。
 

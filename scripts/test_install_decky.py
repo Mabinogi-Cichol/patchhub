@@ -40,7 +40,7 @@ class UiReloadTests(unittest.TestCase):
                 self.assertEqual(saved['percent'], 100)
                 self.assertEqual(saved['restart_context'], 123)
                 self.assertEqual(op, 'reload_ui')
-                raise m.InstallError('CEF 连接已断开')
+                raise m.InstallError('CEF connection disconnected')
             loader.call.side_effect = reload_ui
             m.reload_client_ui(loader, {'status': str(status), 'client_context': 123}, 'v0.5.4')
             self.assertEqual(m.json_read(status)['restart'], 'requested')
@@ -262,14 +262,14 @@ class InstallerTests(unittest.TestCase):
     def test_install_and_reload_failures_restore_old_and_cleanup(self):
         self.old()
         self.loader.fail_install = "after"
-        with self.assertRaisesRegex(m.InstallError, "已恢复"):
+        with self.assertRaisesRegex(m.InstallError, "restored"):
             self.installer.install(self.package, yes=True)
         self.assert_original()
 
     def test_install_rejection_before_uninstall_restores_and_cleans(self):
         self.old()
         self.loader.fail_install = "before"
-        with self.assertRaisesRegex(m.InstallError, "已恢复"):
+        with self.assertRaisesRegex(m.InstallError, "restored"):
             self.installer.install(self.package, yes=True)
         self.assert_original()
 
@@ -282,14 +282,14 @@ class InstallerTests(unittest.TestCase):
                 (self.loader.plugin / "main.py").write_text("corrupt")
             return result
         with patch.object(self.loader, "call", side_effect=corrupt):
-            with self.assertRaisesRegex(m.InstallError, "已恢复"):
+            with self.assertRaisesRegex(m.InstallError, "restored"):
                 self.installer.install(self.package, yes=True)
         self.assert_original()
 
     def test_runtime_failure_restores_old_and_cleanup(self):
         self.old()
         self.loader.fail_verify = True
-        with self.assertRaisesRegex(m.InstallError, "已恢复"):
+        with self.assertRaisesRegex(m.InstallError, "restored"):
             self.installer.install(self.package, yes=True)
         self.assert_original()
 
@@ -302,14 +302,14 @@ class InstallerTests(unittest.TestCase):
                 raise m.InstallError("plugin_startup_failed")
             return actual(op, **args)
         with patch.object(self.loader, "call", side_effect=broken_rpc):
-            with self.assertRaisesRegex(m.InstallError, "已恢复"):
+            with self.assertRaisesRegex(m.InstallError, "restored"):
                 self.installer.install(self.package, yes=True)
         self.assert_original()
         self.assertIsNone(self.loader.guard_id)
 
     def test_first_install_runtime_failure_returns_to_absent(self):
         self.loader.fail_verify = True
-        with self.assertRaisesRegex(m.InstallError, "已恢复"):
+        with self.assertRaisesRegex(m.InstallError, "restored"):
             self.installer.install(self.package, yes=True)
         self.assertFalse(self.loader.plugin.exists())
         self.assertFalse(self.work.exists())
@@ -318,14 +318,14 @@ class InstallerTests(unittest.TestCase):
     def test_cancellation_restores_and_cleans(self):
         self.old()
         self.loader.fail_install = "cancel"
-        with self.assertRaisesRegex(m.InstallError, "已恢复"):
+        with self.assertRaisesRegex(m.InstallError, "restored"):
             self.installer.install(self.package, yes=True)
         self.assert_original()
 
     def test_unknown_active_write_never_rolls_back_or_deletes_backup(self):
         self.old()
         self.loader.fail_install = "lost"
-        with self.assertRaisesRegex(m.InstallError, "无法确认"):
+        with self.assertRaisesRegex(m.InstallError, "Could not confirm"):
             self.installer.install(self.package, yes=True)
         self.assertTrue((self.work / "rollback.zip").is_file())
         self.assertTrue((self.work / "package.zip").is_file())
@@ -340,7 +340,7 @@ class InstallerTests(unittest.TestCase):
         with self.assertRaises(m.InstallError):
             self.installer.install(self.package, yes=True)
         self.loader.busy = False
-        with self.assertRaisesRegex(m.InstallError, "无法确认"):
+        with self.assertRaisesRegex(m.InstallError, "Could not confirm"):
             self.installer.recover()
         self.assertTrue((self.work / "rollback.zip").exists())
         self.loader.boot = "loader-2"
@@ -370,7 +370,7 @@ class InstallerTests(unittest.TestCase):
     def test_cleanup_failure_keeps_complete_phase_and_retries_without_rollback(self):
         self.old()
         with patch.object(m, "cleanup", side_effect=PermissionError("cleanup_failed")):
-            with self.assertRaisesRegex(m.InstallError, "新版已验证"):
+            with self.assertRaisesRegex(m.InstallError, "The new version has been verified"):
                 self.installer.install(self.package, yes=True)
         self.assertEqual(m.json_read(self.work / "journal.json")["phase"], "complete")
         installs = len([1 for op, args in self.loader.calls if op == "launch" and args["kind"] == "install"])
@@ -385,12 +385,12 @@ class InstallerTests(unittest.TestCase):
             self.installer.install(self.package, yes=True)
         self.loader.active = False
         self.loader.settings["disabled_plugins"] = [m.NAME]
-        with self.assertRaisesRegex(m.InstallError, "已禁用"):
+        with self.assertRaisesRegex(m.InstallError, "disabled"):
             self.installer.install(self.package, yes=True)
         self.assertFalse(any(op == "launch" for op, _ in self.loader.calls))
 
     def test_decline_does_not_mutate_or_create_recovery_record(self):
-        with self.assertRaisesRegex(m.InstallError, "已取消"):
+        with self.assertRaisesRegex(m.InstallError, "Canceled"):
             self.installer.install(self.package, confirm=lambda _: "n")
         self.assertFalse((self.work / "journal.json").exists())
         self.assertFalse(any(op == "launch" for op, _ in self.loader.calls))
@@ -401,7 +401,7 @@ class InstallerTests(unittest.TestCase):
         with self.assertRaises(m.InstallError):
             self.installer.install(self.package, yes=True)
         with patch.object(self.loader, "root", return_value=self.root / "different"):
-            with self.assertRaisesRegex(m.InstallError, "根目录"):
+            with self.assertRaisesRegex(m.InstallError, "root"):
                 self.installer.recover()
         self.assertTrue((self.work / "rollback.zip").exists())
 
@@ -424,7 +424,7 @@ class InstallerTests(unittest.TestCase):
     def test_workspace_lock_leaves_no_lockfile_and_rejects_second_installer(self):
         cache = self.root / "cache"
         with m.workspace_lock(cache):
-            with self.assertRaisesRegex(m.InstallError, "另一个"):
+            with self.assertRaisesRegex(m.InstallError, "Another"):
                 with m.workspace_lock(cache):
                     self.fail("second lock acquired")
         self.assertEqual(list(cache.iterdir()), [])
@@ -434,7 +434,7 @@ class InstallerTests(unittest.TestCase):
         outside = self.root / "outside"
         outside.write_text("keep")
         (self.work / "rollback.zip").symlink_to(outside)
-        with self.assertRaisesRegex(m.InstallError, "符号链接"):
+        with self.assertRaisesRegex(m.InstallError, "Symbolic link"):
             m.cleanup(self.work)
         self.assertEqual(outside.read_text(), "keep")
 
@@ -456,7 +456,7 @@ class InstallerTests(unittest.TestCase):
             (self.loader.plugin / obsolete).unlink()
         self.original_files = m.tree_manifest(self.loader.plugin)
         self.loader.fail_verify = True
-        with self.assertRaisesRegex(m.InstallError, "已恢复"):
+        with self.assertRaisesRegex(m.InstallError, "restored"):
             self.installer.install(self.package, yes=True)
         self.assert_original()
 
@@ -486,7 +486,7 @@ class PackageTests(unittest.TestCase):
         create_package(self.zip)
         with zipfile.ZipFile(self.zip, "a") as bundle:
             bundle.writestr("patchhub/MAIN.PY", "bad")
-        with self.assertRaisesRegex(m.InstallError, "重复"):
+        with self.assertRaisesRegex(m.InstallError, "duplicate"):
             m.validate_package(self.zip)
 
     def test_rejects_wrong_version_runtime_and_identity(self):
@@ -538,7 +538,7 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(original["version"], "0.6.2")
         self.assertNotIn("dependencies.cdx.json", original["files"])
         self.assertEqual(m.validate_backup(rollback_zip, "0.6.2")["files"], original["files"])
-        with self.assertRaisesRegex(m.InstallError, "旧插件版本不一致"):
+        with self.assertRaisesRegex(m.InstallError, "existing plugin version"):
             m.validate_backup(rollback_zip, "0.6.3")
 
     def test_runtime_must_be_executable_linux_x86_64(self):
@@ -550,7 +550,7 @@ class PackageTests(unittest.TestCase):
                 if item.filename.endswith("/bin/patchhub-core"):
                     item.external_attr = 0o100644 << 16
                 bundle.writestr(item, data)
-        with self.assertRaisesRegex(m.InstallError, "runtime"):
+        with self.assertRaisesRegex(m.InstallError, "Runtime"):
             m.validate_package(self.zip)
 
     def test_release_freezes_latest_and_matches_tag_hash(self):
@@ -570,7 +570,7 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(result["name"], m.validate_package(self.root / "package.zip")["name"])
         self.assertTrue(all("/v0.2.0/" in url for url in calls[1:]))
         release["tag_name"] = "v0.3.0"
-        with self.assertRaisesRegex(m.InstallError, "Tag"):
+        with self.assertRaisesRegex(m.InstallError, "tag"):
             m.release_package(self.root, "v0.2.0", download)
 
     def test_bad_hash_and_download_interrupt_leave_only_owned_temporary_files(self):

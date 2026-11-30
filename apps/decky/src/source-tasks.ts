@@ -1,3 +1,4 @@
+import { t } from "@patchhub/ui";
 import { sourcePhaseLabel, sourceRefreshFailed } from "@patchhub/ui";
 import type { MatchGamesResult, MatchUpdateEvent, ProjectInstancesResult, SourceSubscription, SourceUpdateResult } from "@patchhub/ui";
 
@@ -60,14 +61,14 @@ export function sourceTaskPercent(task: SourceTaskSnapshot): number | null {
 }
 
 export function sourceTaskLabel(task: SourceTaskSnapshot): string {
-  if (task.kind === "update_source") return `更新来源 ${task.key}`;
-  if (task.kind === "match_games") return "匹配游戏补丁";
-  return "重新匹配此游戏";
+  if (task.kind === "update_source") return t("更新来源 {0}", "Update source {0}", task.key);
+  if (task.kind === "match_games") return t("匹配游戏补丁", "Match game patches");
+  return t("重新匹配此游戏", "Match this game again");
 }
 
 export function sourceTaskStatusText(task: SourceTaskSnapshot): string {
   const percent = sourceTaskPercent(task);
-  const phase = task.progress?.phase ? sourcePhaseLabel(task.progress.phase) : "准备中";
+  const phase = task.progress?.phase ? sourcePhaseLabel(task.progress.phase) : t("准备中", "Preparing");
   const counts = task.progress?.total != null
     ? ` ${task.progress.completed ?? 0}/${task.progress.total}` : "";
   return `${sourceTaskLabel(task)} · ${phase}${counts}${percent != null ? ` · ${Math.round(percent)}%` : ""}`;
@@ -86,10 +87,10 @@ export function sourceTaskTargets(task: SourceTaskSnapshot, instanceId: string, 
 /** Summary stays visible when a source card's controls are collapsed. */
 export function sourceCardSummary(source: Pick<SourceSubscription, "role" | "status">, task?: SourceTaskSnapshot): { text: string; warning: boolean } | null {
   if (task && !sourceTaskTerminal(task.state)) {
-    return { text: task.state === "cancelling" ? "正在取消更新…" : sourceTaskStatusText(task), warning: false };
+    return { text: task.state === "cancelling" ? t("正在取消更新…", "Canceling update…") : sourceTaskStatusText(task), warning: false };
   }
   if (sourceRefreshFailed(source.status)) {
-    return { text: source.role === "fallback_indexer" ? "最近补查失败" : "最近更新失败", warning: true };
+    return { text: source.role === "fallback_indexer" ? t("最近补查失败", "Last on-demand search failed") : t("最近更新失败", "Last update failed"), warning: true };
   }
   return null;
 }

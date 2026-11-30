@@ -5,6 +5,7 @@ methods, keeps a display snapshot of `SourceSummary`, and tracks one background
 task per source/match key so the frontend can poll progress without a scan.
 """
 import asyncio
+from i18n import t
 import copy
 import logging
 import re
@@ -104,7 +105,7 @@ class SourceService:
         await asyncio.gather(*(task['worker'] for task in tasks if task['worker'] is not None))
         for task in tasks:
             if task['state'] == 'failed' or (task['state'] == 'cancelled' and task.get('error') not in CANCELLED_CODES):
-                raise RuntimeError(f"来源任务取消收尾失败：{task.get('error_detail') or task.get('error')}")
+                raise RuntimeError(f"{t('来源任务取消收尾失败：', 'Source task cancellation cleanup failed: ')}{task.get('error_detail') or task.get('error')}")
 
     # -- snapshot bookkeeping ---------------------------------------------
     def _apply_summaries(self, summaries):

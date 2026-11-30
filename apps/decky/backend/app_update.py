@@ -14,6 +14,7 @@ import urllib.parse
 from pathlib import Path
 
 from plugin_settings import _write_json
+from i18n import t, get_ui_language
 
 REPOSITORY = "Mabinogi-Cichol/patchhub"
 API = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
@@ -24,12 +25,12 @@ INTERVAL = 24 * 60 * 60
 def version(value):
     match = re.fullmatch(r"v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?", value)
     if not match:
-        raise ValueError("无法识别版本")
+        raise ValueError(t('无法识别版本', 'Unrecognized version'))
     if '+' in value and any(not part for part in value.split('+', 1)[1].split('.')):
-        raise ValueError('无法识别版本')
+        raise ValueError(t('无法识别版本', 'Unrecognized version'))
     pre = match[4]
     if pre and any(not part or (part.isdigit() and len(part) > 1 and part[0] == '0') for part in pre.split('.')):
-        raise ValueError("无法识别版本")
+        raise ValueError(t('无法识别版本', 'Unrecognized version'))
     return tuple(int(match[i]) for i in (1, 2, 3)), pre
 
 
@@ -61,7 +62,7 @@ def debug_source(root):
     if (url.scheme != 'http' or url.hostname != '127.0.0.1' or not url.port
             or url.username or url.password or url.query or url.fragment
             or not re.fullmatch(r'/[a-zA-Z0-9-]+', url.path)):
-        raise ValueError('debug 更新源必须是设备 loopback 的独立会话 HTTP 地址')
+        raise ValueError(t('debug 更新源必须是设备 loopback 的独立会话 HTTP 地址', 'The debug update source must be an HTTP URL for a separate session on the device loopback address'))
     return base
 
 
@@ -70,7 +71,7 @@ def candidate(release, current, asset=ASSET, source=None):
     tag = release['tag_name']
     version(tag)
     if release.get('draft') or release.get('prerelease') or version(tag)[1] is not None:
-        raise ValueError("Release 不是正式版")
+        raise ValueError(t('Release 不是正式版', 'Release is not a stable version'))
     result = {'current': current, 'tag': tag, 'release_id': release['id'],
               'notes': release.get('body') or '', 'published_at': release.get('published_at'),
               'page': f"https://github.com/{REPOSITORY}/releases/tag/{tag}",
@@ -81,12 +82,12 @@ def candidate(release, current, asset=ASSET, source=None):
     for name in (asset, 'SHA256SUMS.txt'):
         matches = [a for a in release.get('assets', []) if a.get('name') == name]
         if len(matches) != 1:
-            return {**result, 'state': 'unavailable', 'error': '新版已发布，当前平台更新包尚不可用'}
+            return {**result, 'state': 'unavailable', 'error': t('新版已发布，当前平台更新包尚不可用', 'A new version is published, but an update package for this platform is not available yet')}
         item = matches[0]
         expected = (f"{source}/download/{tag}/{name}" if source else
                     f"https://github.com/{REPOSITORY}/releases/download/{tag}/{name}")
         if item.get('browser_download_url') != expected:
-            raise ValueError('附件不属于官方冻结版本')
+            raise ValueError(t('附件不属于官方冻结版本', 'Asset does not belong to the selected repository release'))
         selected[name] = item
     return {**result, 'state': 'available', 'asset': selected[asset], 'sums': selected['SHA256SUMS.txt']}
 
@@ -94,7 +95,7 @@ def candidate(release, current, asset=ASSET, source=None):
 class RateLimited(Exception):
     def __init__(self, until):
         self.until = until
-        super().__init__('GitHub 请求受限，请稍后重试')
+        super().__init__(t('GitHub 请求受限，请稍后重试', 'GitHub rate limit reached. Try again later'))
 
 
 def fetch_release(source=None):
@@ -127,13 +128,16 @@ class AppUpdate:
             if self.path.exists():
                 self.data = json.loads(self.path.read_text(encoding='utf-8'))
         except (OSError, ValueError) as error:
-            load_error = f'更新记录读取失败：{error}'
+            load_error = str(error)
         self.result = self.data.get('candidate', {'state': 'idle', 'current': self.current})
         if self.result.get('current') != self.current:
             self.data.pop('last_attempt_at', None)
             self.result = {'state': 'idle', 'current': self.current}
         if load_error:
-            self.result = {'state': 'failed', 'current': self.current, 'error': load_error}
+            self.result = {'state': 'failed', 'current': self.current}
+        # Steam can select the language after host construction. Keep the raw
+        # detail opaque and format this built-in prefix only when it is read.
+        self._initial_load_error = (self.result, load_error) if load_error else None
         self.pending = None
         self.worker_dir = Path.home() / '.cache' / ('patchhub-app-update-debug' if self.source else 'patchhub-app-update')
 
@@ -153,28 +157,31 @@ class AppUpdate:
                     execution = latest
                 elif execution.get('stage') == 'restarting':
                     execution = {**execution, 'state': 'completed', 'restart': 'failed',
-                        'restart_error': '重启执行进程已退出，客户端重启结果未确认'}
+                        'restart_error': t('重启执行进程已退出，客户端重启结果未确认', 'The restart worker exited; the client restart could not be confirmed')}
                     _write_json(worker, execution)
                 else:
-                    execution = {'state': 'failed', 'error': '更新进程已退出，请重试或恢复未完成的更新'}
+                    execution = {'state': 'failed', 'error': t('更新进程已退出，请重试或恢复未完成的更新', 'The update worker exited. Retry or recover the unfinished update')}
                     _write_json(worker, execution)
-        return {**self.result, 'execution': execution, 'skipped': bool(self.result.get('tag')) and self.data.get('skipped_tag') == self.result.get('tag'),
+        result = self.result
+        if self._initial_load_error and self.result is self._initial_load_error[0]:
+            result = {**result, 'error': t('更新记录读取失败：', 'Could not read update records: ') + self._initial_load_error[1]}
+        return {**result, 'execution': execution, 'skipped': bool(self.result.get('tag')) and self.data.get('skipped_tag') == self.result.get('tag'),
                 'retry_at': self.data.get('retry_at'),
                 'needs_recovery': (Path.home() / '.cache/patchhub-decky-install/journal.json').exists()}
 
     def start(self, tag=None, recover=False, restart_only=False, client_context=None):
         if not recover and not restart_only and (self.result.get('state') != 'available' or tag != self.result.get('tag')):
-            raise ValueError('更新候选已变化，请重新检查')
+            raise ValueError(t('更新候选已变化，请重新检查', 'The update candidate has changed. Check again'))
         self.worker_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         status = self.snapshot().get('execution') or {}
         if restart_only and (status.get('state') != 'completed' or status.get('restart') != 'failed'):
-            raise RuntimeError('没有需要重试的客户端重启')
+            raise RuntimeError(t('没有需要重试的客户端重启', 'There is no failed client restart to retry'))
         if status.get('state') in ('preparing', 'applying'):
-            raise RuntimeError('更新已在进行，请查看更新结果或完成恢复')
+            raise RuntimeError(t('更新已在进行，请查看更新结果或完成恢复', 'An update is already running. Check its result or complete recovery'))
         # This trusted script is copied outside the directory Loader will remove.
         python = shutil.which('python3')
         if not python:
-            raise RuntimeError('未找到 SteamOS Python 3，请使用终端安装入口检查运行环境')
+            raise RuntimeError(t('未找到 SteamOS Python 3，请使用终端安装入口检查运行环境', 'SteamOS Python 3 was not found. Check the Python installation in Desktop Mode'))
         shutil.copyfile(self.root / 'backend' / 'install-decky.py', self.worker_dir / 'install-decky.py')
         request = self.worker_dir / 'request.json'
         _write_json(request, {'candidate': {'tag': status['version']} if restart_only else self.result,
@@ -185,6 +192,7 @@ class AppUpdate:
             else {'state': 'applying', 'stage': 'recovering'} if recover else {'state': 'preparing', 'percent': 0})
         with (self.worker_dir / 'worker.log').open('wb') as log:
             environment = dict(os.environ)
+            environment['PATCHHUB_UI_LANGUAGE'] = get_ui_language()
             if 'LD_LIBRARY_PATH_ORIG' in environment:
                 environment['LD_LIBRARY_PATH'] = environment.pop('LD_LIBRARY_PATH_ORIG')
             else:
@@ -202,12 +210,12 @@ class AppUpdate:
     def cancel(self):
         state = self.snapshot().get('execution') or {}
         if state.get('state') != 'preparing':
-            raise RuntimeError('插件正在替换或恢复，请等待实际结果')
+            raise RuntimeError(t('插件正在替换或恢复，请等待实际结果', 'The plugin is being replaced or restored. Wait for the result'))
         identity = json.loads((self.worker_dir / 'worker.json').read_text(encoding='utf-8'))
         process = Path('/proc') / str(identity['pid'])
         command = (process / 'cmdline').read_bytes().split(b'\0')
         if os.fsencode(str(self.worker_dir / 'install-decky.py')) not in command:
-            raise RuntimeError('更新进程身份已变化，请检查更新状态')
+            raise RuntimeError(t('更新进程身份已变化，请检查更新状态', 'The update process identity has changed. Check update status'))
         os.kill(identity['pid'], signal.SIGTERM)
         return self.snapshot()
 
@@ -244,7 +252,7 @@ class AppUpdate:
 
     def skip(self, tag):
         if tag != self.result.get('tag'):
-            raise ValueError('更新候选已变化，请重新检查')
+            raise ValueError(t('更新候选已变化，请重新检查', 'The update candidate has changed. Check again'))
         self.data['skipped_tag'] = tag
         _write_json(self.path, self.data)
         return self.snapshot()

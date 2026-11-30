@@ -1,3 +1,7 @@
+import { t } from "@patchhub/ui";
+import { createLanguageInitialization, initializeConsoleLanguage } from "./localization";
+import { LanguageBoundary } from "./localization-view";
+import type { UiLanguage } from "@patchhub/ui";
 import { ScriptSourceEditor } from "./script-source-editor";
 import { scriptSourceError } from "./script-source-error";
 import type { AddSourceResult, ScriptSourceDocument, ScriptSourcePromptResult } from "../../../packages/contracts/generated/protocol";
@@ -22,6 +26,7 @@ import { TaskProgressView, TaskResultView } from "./task-progress-view";
 import { candidateConditions, candidateLanguage, candidateSource, safeSourceUrl } from "./discovery";
 
 const scan = callable<[], ScanResult>("scan");
+const setHostLanguage = callable<[UiLanguage], unknown>("set_ui_language");
 const previewRpc = callable<[string, string], Preview>("preview");
 const projectInstancesRpc = callable<[string[]], ProjectInstancesResult>("project_instances");
 const listSourcesRpc = callable<[], SourceSubscription[]>("list_sources");
@@ -76,8 +81,8 @@ const route = "/patchhub/:instance/:panel?";
 const sourceRoute = "sources";
 const panelKeys = ["patches", "records", "sources"] as const;
 const filterOptions: { data: Filter; label: string }[] = [
-  { data: "all", label: "全部" }, { data: "matched", label: "有补丁" },
-  { data: "installed", label: "已安装补丁" }, { data: "attention", label: "需要处理" },
+  { data: "all", get label() { return t("全部", "All"); } }, { data: "matched", get label() { return t("有补丁", "Patches available"); } },
+  { data: "installed", get label() { return t("已安装补丁", "Patch installed"); } }, { data: "attention", get label() { return t("需要处理", "Needs attention"); } },
 ];
 let listScroll = 0;
 let lastGame: string | null = null;
@@ -111,16 +116,16 @@ function PatchDetails({ children }: { children: ReactNode }) {
   const contentId = useId();
   return <PanelSection>
     <Row><DialogButton style={{ width: "100%" }} aria-expanded={expanded} aria-controls={contentId}
-      onClick={() => setExpanded(value => !value)}>补丁详情 <span aria-hidden="true">{expanded ? "▾" : "▸"}</span></DialogButton></Row>
+      onClick={() => setExpanded(value => !value)}>{t("补丁详情", "Patch details")} <span aria-hidden="true">{expanded ? "▾" : "▸"}</span></DialogButton></Row>
     <div id={contentId}>{expanded && children}</div>
   </PanelSection>;
 }
 function sourceInfo(patch: Patch, sources: SourceSubscription[] | null = []) {
   const subscription = sources?.find(source => source.id === patch.source_id);
-  return subscription?.name || "匹配源未知";
+  return subscription?.name || t("匹配源未知", "Unknown matching source");
 }
 function openSource(url: string) {
-  if (!safeSourceUrl(url)) { session.update({ error: "来源地址不是可用的公开 HTTPS 网页，已阻止打开。" }); return; }
+  if (!safeSourceUrl(url)) { session.update({ error: t("来源地址不是可用的公开 HTTPS 网页，已阻止打开。", "This source URL is not a valid public HTTPS page. Opening it was blocked.") }); return; }
   Navigation.NavigateToExternalWeb(url);
 }
 function record(tx: Transaction) {
@@ -202,18 +207,18 @@ function matchSummary(item: Install): string {
   return installSummary(item, matching);
 }
 function CandidateDetails({ candidate, game }: { candidate: SourceCandidate; game?: GameInstall }) {
-  const format = candidate.format_observed && candidate.format_observed !== "unknown" ? candidate.format_observed : candidate.format_reported && candidate.format_reported !== "unknown" ? candidate.format_reported : "待确认";
+  const format = candidate.format_observed && candidate.format_observed !== "unknown" ? candidate.format_observed : candidate.format_reported && candidate.format_reported !== "unknown" ? candidate.format_reported : t("待确认", "Unconfirmed");
   const conflict = !!candidate.format_reported && candidate.format_reported !== "unknown" && !!candidate.format_observed && candidate.format_observed !== "unknown" && candidate.format_reported !== candidate.format_observed;
   return <>
-    <InfoRow label="补丁">{candidate.patch_title}</InfoRow>
-    <InfoRow label="来源">{candidateSource(candidate)}</InfoRow>
-    <InfoRow label="补丁语言">{candidateLanguage(candidate)}</InfoRow>
-    <InfoRow label="补丁版本">{candidate.version_raw || "版本待确认"}</InfoRow>
-    <InfoRow label="适用条件" below>{candidateConditions(candidate, game)}</InfoRow>
-    <InfoRow label="文件格式">{format}{conflict ? `（页面标示 ${candidate.format_reported}，上游为 ${candidate.format_observed}）` : ""}</InfoRow>
-    {!!candidate.version_evidence?.length && candidate.warnings?.includes("version_conflict") && <InfoRow label="页面版本描述" below>{candidate.version_evidence.filter(value => typeof value === "string").join("、")}</InfoRow>}
-    <Row><Action onClick={() => openSource(candidate.source_page)}>{candidate.source_id === "hgamer" ? "打开补丁详情 ↗" : "打开补丁来源页 ↗"}</Action></Row>
-    {candidate.upstream_page && candidate.upstream_page !== candidate.source_page && <Row><Action onClick={() => openSource(candidate.upstream_page!)}>打开上游发布页 ↗</Action></Row>}
+    <InfoRow label={t("补丁", "Patch")}>{candidate.patch_title}</InfoRow>
+    <InfoRow label={t("来源", "Source")}>{candidateSource(candidate)}</InfoRow>
+    <InfoRow label={t("补丁语言", "Patch language")}>{candidateLanguage(candidate)}</InfoRow>
+    <InfoRow label={t("补丁版本", "Patch version")}>{candidate.version_raw || t("版本待确认", "Version unconfirmed")}</InfoRow>
+    <InfoRow label={t("适用条件", "Requirements")} below>{candidateConditions(candidate, game)}</InfoRow>
+    <InfoRow label={t("文件格式", "File format")}>{format}{conflict ? t("（页面标示 {0}，上游为 {1}）", " (page lists {0}; upstream: {1})", candidate.format_reported, candidate.format_observed) : ""}</InfoRow>
+    {!!candidate.version_evidence?.length && candidate.warnings?.includes("version_conflict") && <InfoRow label={t("页面版本描述", "Version description from source")} below>{candidate.version_evidence.filter(value => typeof value === "string").join(t("、", ", "))}</InfoRow>}
+    <Row><Action onClick={() => openSource(candidate.source_page)}>{candidate.source_id === "hgamer" ? t("打开补丁详情 ↗", "Open patch details ↗") : t("打开补丁来源页 ↗", "Open patch source ↗")}</Action></Row>
+    {candidate.upstream_page && candidate.upstream_page !== candidate.source_page && <Row><Action onClick={() => openSource(candidate.upstream_page!)}>{t("打开上游发布页 ↗", "Open upstream release ↗")}</Action></Row>}
   </>;
 }
 function GameButton({ item }: { item: Install }) {
@@ -229,7 +234,7 @@ function GameButton({ item }: { item: Install }) {
   }, [name]);
   const state = matchSummary(item);
   return <div className="patch-game" data-instance={item.game.instance_id}><Action onClick={() => { lastGame = item.game.instance_id; openManager(item.game.instance_id); }}>
-    <span className="patch-game-row" aria-label={`${name}，${state}`}>
+    <span className="patch-game-row" aria-label={t("{0}，{1}", "{0}, {1}", name, state)}>
       {icon && !badIcon ? <img className="patch-game-icon" src={icon} alt="" onError={() => setBadIcon(true)} />
         : <span className="patch-game-icon patch-game-fallback"><FaGamepad aria-hidden="true" /></span>}
       <span className="patch-game-text"><span className="patch-game-name" data-overflow={travel > 0} ref={nameRef}
@@ -262,23 +267,23 @@ function QuickAccess() {
   }, [shown]);
   return <div className="patch-qam"><style>{css}</style>
     <div className="patch-qam-controls"><PanelSection title="PatchHub">
-      <Row><TextField label="搜索游戏名称或编号" value={query} onChange={e => setListPreferences({ query: e.target.value })} /></Row>
-      <Row><DropdownItem label="筛选" layout="below" rgOptions={filterOptions} selectedOption={filter} onChange={option => setListPreferences({ filter: option.data })} /></Row>
+      <Row><TextField label={t("搜索游戏名称或编号", "Search by game name or ID")} value={query} onChange={e => setListPreferences({ query: e.target.value })} /></Row>
+      <Row><DropdownItem label={t("筛选", "Filter")} layout="below" rgOptions={filterOptions} selectedOption={filter} onChange={option => setListPreferences({ filter: option.data })} /></Row>
       {busy && <Row><Status>{busy}</Status></Row>}{error && <Row><Status warning>{error}</Status></Row>}
-      {running.map(task => <Row key={task.task_id}><QueryProgress task={task} /><Action onClick={() => void session.cancelSourceTask(task.task_id)}>取消</Action></Row>)}
+      {running.map(task => <Row key={task.task_id}><QueryProgress task={task} /><Action onClick={() => void session.cancelSourceTask(task.task_id)}>{t("取消", "Cancel")}</Action></Row>)}
       {note && <Row><Status>{note}</Status></Row>}
     </PanelSection></div>
     <div className="patch-qam-list" ref={listRef} onScroll={e => { listScroll = e.currentTarget.scrollTop; }}>
-      <PanelSection title={`游戏列表 · ${shown.length}`}>
+      <PanelSection title={t("游戏列表 · {0}", "Games · {0}", shown.length)}>
         {shown.map(item => <Row key={item.game.instance_id}><GameButton item={item} /></Row>)}
-        {report && report.installs.length > 0 && !shown.length && <Row><Status>没有符合条件的游戏。</Status><Action onClick={() => setListPreferences({ filter: "all", query: "" })}>清除筛选</Action></Row>}
-        {report && !report.installs.length && <Row><Status>未找到 Steam 游戏。请检查游戏库或 SD 卡。</Status></Row>}
+        {report && report.installs.length > 0 && !shown.length && <Row><Status>{t("没有符合条件的游戏。", "No games match your filters.")}</Status><Action onClick={() => setListPreferences({ filter: "all", query: "" })}>{t("清除筛选", "Clear filters")}</Action></Row>}
+        {report && !report.installs.length && <Row><Status>{t("未找到 Steam 游戏。请检查游戏库或 SD 卡。", "No Steam games found. Check your library or SD card.")}</Status></Row>}
         {report?.diagnostics.filter(d => d.code !== "library_unavailable" && !/^(source_|discovery_|invalid_source_)/.test(d.code)).map((d, i) => <Row key={i}><Status warning>{reason(d.code)}{d.path ? ` · ${d.path}` : ""}</Status></Row>)}
       </PanelSection>
     </div>
     <div className="patch-qam-controls"><PanelSection>
-      <Row><Action onClick={openSources}>全局设置 ›</Action></Row>
-      <Row><Action onClick={() => void session.refresh()} disabled={!!busy}>重新扫描</Action></Row>
+      <Row><Action onClick={openSources}>{t("全局设置 ›", "Settings ›")}</Action></Row>
+      <Row><Action onClick={() => void session.refresh()} disabled={!!busy}>{t("重新扫描", "Rescan")}</Action></Row>
     </PanelSection></div>
   </div>;
 }
@@ -312,7 +317,7 @@ function showTask(appid: number, game: string, patch: string, onTerminal: (task:
     // Programmatic replacement must not let an old modal cancel a new task.
     if (modalOwner !== owner) return;
     modalOwner = null; modal = null; tasks.dismount();
-  }} />, undefined, { strTitle: "补丁安装", bHideMainWindowForPopouts: false });
+  }} />, undefined, { strTitle: t("补丁安装", "Patch installation"), bHideMainWindowForPopouts: false });
 }
 
 function GameManager({ item, seg, panel }: { item: Install; seg: string; panel?: string }) {
@@ -362,7 +367,7 @@ function GameManager({ item, seg, panel }: { item: Install; seg: string; panel?:
       void tasks.resume().then(() => {
         const task = tasks.getSnapshot();
         if (!mounted.current || document.hidden || !task || task.instance_id !== item.game.instance_id) return;
-        const name = item.patches.find(p => p.selection_id ? p.selection_id === task.selection_id : p.release_id === task.release_id)?.name ?? task.selection_id ?? task.release_id ?? "补丁";
+        const name = item.patches.find(p => p.selection_id ? p.selection_id === task.selection_id : p.release_id === task.release_id)?.name ?? task.selection_id ?? task.release_id ?? t("补丁", "Patch");
         showTask(item.game.appid, game, name, finishTask);
       }).catch(() => {});
     };
@@ -389,12 +394,12 @@ function GameManager({ item, seg, panel }: { item: Install; seg: string; panel?:
   }
   function chooseRelease(next: string) { setSelectedKey(next); setSelectedDownload(""); setPreview(null); }
   function changeGameSource(sourceId: string, subscribed: boolean) {
-    void session.work("正在更新此游戏的订阅源…", async () => {
+    void session.work(t("正在更新此游戏的订阅源…", "Updating sources for this game…"), async () => {
       await setGameSource(item.game.appid, sourceId, subscribed);
       session.invalidateDiscovery(sourceId, item.game.appid);
       await session.refreshSources();
     }, () => {
-      session.setFeedback({ note: "此游戏的订阅源已更新。" }, item.game.instance_id);
+      session.setFeedback({ note: t("此游戏的订阅源已更新。", "Sources for this game have been updated.") }, item.game.instance_id);
     }, item.game.instance_id);
   }
   function finishTask(task: TaskSnapshot) {
@@ -402,22 +407,22 @@ function GameManager({ item, seg, panel }: { item: Install; seg: string; panel?:
     if (task.result?.state === "needs_recovery" || task.result?.recovery?.required) {
       if (task.result?.transaction_id) record(task.result);
       const diagnostic = task.result?.recovery?.code ?? task.result?.error ?? task.error ?? "needs_recovery";
-      refreshAfterMutation(undefined, `安装仍需恢复：${reason(diagnostic)}${task.result?.recovery?.detail ? ` · ${task.result.recovery.detail}` : ""}`, instance);
+      refreshAfterMutation(undefined, t("安装仍需恢复：{0}{1}", "Installation still needs recovery: {0}{1}", reason(diagnostic), task.result?.recovery?.detail ? ` · ${task.result.recovery.detail}` : ""), instance);
     } else if (task.state === "completed") {
       const tx = task.result;
       if (tx?.transaction_id) record(tx);
       const cleanup = task.result?.cleanup;
-      const message = [tx ? installationResult(tx) : "文件已解压到目标目录，正在刷新状态。",
+      const message = [tx ? installationResult(tx) : t("文件已解压到目标目录，正在刷新状态。", "Files were extracted to the destination. Refreshing status."),
         cleanup ? cacheClearNote(cleanup) : ""].filter(Boolean).join(" ");
       refreshAfterMutation(message, undefined, instance);
     } else if (task.state === "failed") {
       const error = task.result
         ? installationResult(task.result)
-        : `${reason(task.error ?? "任务失败，请检查操作记录。")}${task.error_detail ? ` · ${task.error_detail}` : ""}`;
+        : `${reason(task.error ?? t("任务失败，请检查操作记录。", "Task failed. Check the activity history."))}${task.error_detail ? ` · ${task.error_detail}` : ""}`;
       session.setFeedback({ error }, instance);
       refreshAfterMutation(undefined, error, instance);
     } else if (task.state === "cancelled") {
-      refreshAfterMutation("任务已安全取消。", undefined, instance);
+      refreshAfterMutation(t("任务已安全取消。", "Task canceled safely."), undefined, instance);
     }
   }
   async function beginInstall() {
@@ -438,7 +443,7 @@ function GameManager({ item, seg, panel }: { item: Install; seg: string; panel?:
   }
   async function copyPath(path: string) {
     try { await navigator.clipboard.writeText(path); }
-    catch (error) { session.setFeedback({ error: `复制失败：${String(error)}` }, item.game.instance_id); }
+    catch (error) { session.setFeedback({ error: t("复制失败：{0}", "Could not copy: {0}", String(error)) }, item.game.instance_id); }
   }
   async function beginManualInstall() {
     const input = manualDownloadInput(candidate, manualUrl);
@@ -457,7 +462,7 @@ function GameManager({ item, seg, panel }: { item: Install; seg: string; panel?:
   function viewPreview() {
     if (!patch || busy) return;
     setPreview(null);
-    void session.work("正在检查文件变更…", () => previewRpc(item.game.instance_id, patch.selection_id!), setPreview, item.game.instance_id);
+    void session.work(t("正在检查文件变更…", "Checking file changes…"), () => previewRpc(item.game.instance_id, patch.selection_id!), setPreview, item.game.instance_id);
   }
   const gameTask = Object.values(sourceTasks).find(task => !sourceTaskTerminal(task.state)
     && sourceTaskTargets(task, item.game.instance_id, item.game.appid));
@@ -468,107 +473,107 @@ function GameManager({ item, seg, panel }: { item: Install; seg: string; panel?:
   }
   const common = <>{busy && <Status>{busy}</Status>}{error && <Status warning>{error}</Status>}{note && <Status>{note}</Status>}
     </>;
-  const selection = entries.length > 1 ? <Row><DropdownItem label="选择补丁" layout="below"
-    rgOptions={entries.map(entry => ({ data: entry.key, label: entry.kind === "installable" ? entry.patch.name : `${entry.candidate.patch_title} · ${entry.candidate.version_raw || "版本待确认"} · ${candidateLanguage(entry.candidate)} · ${candidateSource(entry.candidate)}` }))}
+  const selection = entries.length > 1 ? <Row><DropdownItem label={t("选择补丁", "Choose a patch")} layout="below"
+    rgOptions={entries.map(entry => ({ data: entry.key, label: entry.kind === "installable" ? entry.patch.name : `${entry.candidate.patch_title} · ${entry.candidate.version_raw || t("版本待确认", "Version unconfirmed")} · ${candidateLanguage(entry.candidate)} · ${candidateSource(entry.candidate)}` }))}
     selectedOption={selectedKey} onChange={option => chooseRelease(option.data)} /></Row> : null;
   const patchCandidate = item.discovery?.candidates.find(value => value.candidate_id === patch?.candidate_id);
   const patches = <div className="patch-page" ref={activePanel === "patches" ? contentRef : undefined} onScroll={e => panelScroll.current.patches = e.currentTarget.scrollTop}>
     {common}
     <PanelSection>
       <Row><GameArtwork key={item.game.instance_id} appid={item.game.appid} /></Row>
-      {owned.some(needsRecovery) && <Row><Status warning>有未完成的操作需要处理。</Status><Action onClick={() => navigatePanel("records")}>查看操作记录</Action></Row>}
+      {owned.some(needsRecovery) && <Row><Status warning>{t("有未完成的操作需要处理。", "An unfinished operation needs your attention.")}</Status><Action onClick={() => navigatePanel("records")}>{t("查看操作记录", "View activity history")}</Action></Row>}
     </PanelSection>
     {selection && <PanelSection>{selection}</PanelSection>}
     {candidate ? <>
-      <PanelSection title="安装补丁">
-        <Row><Status>未找到下载链接</Status></Row>
-        <Row><Action onClick={() => setManualLinkExpanded(value => !value)}>手动输入下载链接{manualLinkExpanded ? " ▴" : " ▾"}</Action></Row>
+      <PanelSection title={t("安装补丁", "Install patch")}>
+        <Row><Status>{t("未找到下载链接", "No download link found")}</Status></Row>
+        <Row><Action onClick={() => setManualLinkExpanded(value => !value)}>{t("手动输入下载链接", "Enter a download link")}{manualLinkExpanded ? " ▴" : " ▾"}</Action></Row>
         {manualLinkExpanded && <>
-          <Row><TextField label="ZIP / EXE 下载直链" value={manualUrl} onChange={e => setManualUrl(e.target.value)} /></Row>
-          <Row><Status>请输入可直接下载 ZIP / EXE 文件的 HTTP 或 HTTPS 链接；不支持网盘分享页和提取码。安装时请关闭游戏并暂停 Steam 更新。</Status></Row>
-          <Row><Action disabled={!manualDownloadInput(candidate, manualUrl) || !!busy || tasks.isBusy()} onClick={() => void beginManualInstall()}>下载安装补丁</Action></Row>
+          <Row><TextField label={t("ZIP / EXE 下载直链", "Direct ZIP / EXE download link")} value={manualUrl} onChange={e => setManualUrl(e.target.value)} /></Row>
+          <Row><Status>{t("请输入可直接下载 ZIP / EXE 文件的 HTTP 或 HTTPS 链接；不支持网盘分享页和提取码。安装时请关闭游戏并暂停 Steam 更新。", "Enter an HTTP or HTTPS link that downloads a ZIP or EXE file directly. File-sharing pages and access codes are not supported. Close the game and pause Steam updates before installing.")}</Status></Row>
+          <Row><Action disabled={!manualDownloadInput(candidate, manualUrl) || !!busy || tasks.isBusy()} onClick={() => void beginManualInstall()}>{t("下载安装补丁", "Download and install patch")}</Action></Row>
         </>}
-      </PanelSection></> : !patch ? <PanelSection><Row><Status>暂无补丁结果</Status><Action onClick={() => navigatePanel("sources")}>游戏订阅</Action></Row></PanelSection> : <>
-      {selected?.kind === "installable" && selected.choices.length > 1 && <PanelSection title="下载文件与镜像"><Row><DropdownItem label="选择下载项" layout="below" selectedOption={patch.selection_id ?? patch.release_id} rgOptions={selected.choices.map(p => ({ data: p.selection_id ?? p.release_id, label: `${p.download_label || "来源下载"} · ${p.download_url ? downloadFileName(p.download_url) : p.name}` }))} onChange={option => { setSelectedDownload(option.data); setPreview(null); }} /></Row></PanelSection>}
-      <PanelSection title={installed ? "覆盖安装" : "安装补丁"}>
-        <Row><Status>安装时请关闭游戏并暂停 Steam 更新。</Status></Row>
+      </PanelSection></> : !patch ? <PanelSection><Row><Status>{t("暂无补丁结果", "No patch results yet")}</Status><Action onClick={() => navigatePanel("sources")}>{t("游戏订阅", "Game sources")}</Action></Row></PanelSection> : <>
+      {selected?.kind === "installable" && selected.choices.length > 1 && <PanelSection title={t("下载文件与镜像", "Downloads and mirrors")}><Row><DropdownItem label={t("选择下载项", "Choose a download")} layout="below" selectedOption={patch.selection_id ?? patch.release_id} rgOptions={selected.choices.map(p => ({ data: p.selection_id ?? p.release_id, label: `${p.download_label || t("来源下载", "Source download")} · ${p.download_url ? downloadFileName(p.download_url) : p.name}` }))} onChange={option => { setSelectedDownload(option.data); setPreview(null); }} /></Row></PanelSection>}
+      <PanelSection title={installed ? t("覆盖安装", "Overwrite installation") : t("安装补丁", "Install patch")}>
+        <Row><Status>{t("安装时请关闭游戏并暂停 Steam 更新。", "Close the game and pause Steam updates before installing.")}</Status></Row>
         {actionBlockers.map((blocker, i) => <Row key={`action-${blocker.code}-${i}`}><Status warning>{reason(blocker.code)}{blocker.detail ? ` · ${blocker.detail}` : ""}</Status></Row>)}
         {previewAvailable && <>
-          <Row><Action disabled={!!busy || tasks.isBusy()} onClick={viewPreview}>查看文件变更（只读）</Action></Row>
-          {preview && <Row><Status>{preview.changes.length ? preview.changes.map(change => `${change.action}：${change.path}`).join("；") : preview.blockers.length ? preview.blockers.map(reason).join("；") : "暂无文件变更。"}</Status></Row>}
+          <Row><Action disabled={!!busy || tasks.isBusy()} onClick={viewPreview}>{t("查看文件变更（只读）", "View file changes (read-only)")}</Action></Row>
+          {preview && <Row><Status>{preview.changes.length ? preview.changes.map(change => t("{0}：{1}", "{0}: {1}", change.action, change.path)).join(t("；", "; ")) : preview.blockers.length ? preview.blockers.map(reason).join(t("；", "; ")) : t("暂无文件变更。", "No file changes yet.")}</Status></Row>}
         </>}
-        <Row><Action disabled={!primaryAvailable || !!busy || tasks.isBusy()} onClick={() => void beginInstall()}>{primaryAction.label === "overwrite" ? "覆盖安装补丁" : "安装补丁"}</Action></Row>
-        {!patch.download_url && !primaryAvailable && <Row><Status>未找到下载链接</Status></Row>}
+        <Row><Action disabled={!primaryAvailable || !!busy || tasks.isBusy()} onClick={() => void beginInstall()}>{primaryAction.label === "overwrite" ? t("覆盖安装补丁", "Reinstall patch with overwrite") : t("安装补丁", "Install patch")}</Action></Row>
+        {!patch.download_url && !primaryAvailable && <Row><Status>{t("未找到下载链接", "No download link found")}</Status></Row>}
       </PanelSection>
     </>}
     {entries.length > 0 && <PatchDetails key={item.game.instance_id}>
       {candidate ? <CandidateDetails candidate={candidate} game={item.game} /> : patch && <>
-        <InfoRow label="补丁">{patch.name}</InfoRow>
-        <InfoRow label="匹配源">{sourceInfo(patch, report?.sources)}</InfoRow>
-        <InfoRow label="当前状态">{patchState(patch.detection.status)}</InfoRow>
-        <InfoRow label="兼容性">{workflowState(patch.compatibility)}</InfoRow>
-        <InfoRow label="安装方式">{workflowState(patch.support_level)}</InfoRow>
+        <InfoRow label={t("补丁", "Patch")}>{patch.name}</InfoRow>
+        <InfoRow label={t("匹配源", "Matching source")}>{sourceInfo(patch, report?.sources)}</InfoRow>
+        <InfoRow label={t("当前状态", "Current status")}>{patchState(patch.detection.status)}</InfoRow>
+        <InfoRow label={t("兼容性", "Compatibility")}>{workflowState(patch.compatibility)}</InfoRow>
+        <InfoRow label={t("安装方式", "Installation method")}>{workflowState(patch.support_level)}</InfoRow>
         {(patch.support_level === "publisher_exe" || patch.compatibility === "manual_selection_required") && patchCandidate && <>
-          <InfoRow label="补丁语言">{candidateLanguage(patchCandidate)}</InfoRow>
-          <InfoRow label="补丁版本">{patchCandidate.version_raw || "请核对来源说明"}</InfoRow>
-          <InfoRow label="适用条件" below>{candidateConditions(patchCandidate, item.game)}</InfoRow>
+          <InfoRow label={t("补丁语言", "Patch language")}>{candidateLanguage(patchCandidate)}</InfoRow>
+          <InfoRow label={t("补丁版本", "Patch version")}>{patchCandidate.version_raw || t("请核对来源说明", "Check the source instructions")}</InfoRow>
+          <InfoRow label={t("适用条件", "Requirements")} below>{candidateConditions(patchCandidate, item.game)}</InfoRow>
         </>}
         {patch.download_url && <>
-          <InfoRow label="下载文件" below>{downloadFileName(patch.download_url)}</InfoRow>
-          {patch.download_label && <InfoRow label="下载项">{patch.download_label}</InfoRow>}
-          <InfoRow label="下载地址" below>{patch.download_url}</InfoRow>
+          <InfoRow label={t("下载文件", "Download file")} below>{downloadFileName(patch.download_url)}</InfoRow>
+          {patch.download_label && <InfoRow label={t("下载项", "Download option")}>{patch.download_label}</InfoRow>}
+          <InfoRow label={t("下载地址", "Download URL")} below>{patch.download_url}</InfoRow>
         </>}
-        <Row><Action onClick={() => openSource(patch.source_page)}>打开来源网页 ↗</Action></Row>
+        <Row><Action onClick={() => openSource(patch.source_page)}>{t("打开来源网页 ↗", "Open source website ↗")}</Action></Row>
       </>}
     </PatchDetails>}
-    <PanelSection title="查找补丁">
-      {gameTask && <Row><QueryProgress task={gameTask} /><Action onClick={() => void session.cancelSourceTask(gameTask.task_id)}>取消查询</Action></Row>}
-      <Row><Action disabled={!!busy || !!gameTask} onClick={rematch}>重新查询</Action></Row>
+    <PanelSection title={t("查找补丁", "Find patches")}>
+      {gameTask && <Row><QueryProgress task={gameTask} /><Action onClick={() => void session.cancelSourceTask(gameTask.task_id)}>{t("取消查询", "Cancel search")}</Action></Row>}
+      <Row><Action disabled={!!busy || !!gameTask} onClick={rematch}>{t("重新查询", "Search again")}</Action></Row>
     </PanelSection>
-    <PanelSection title="游戏信息">
+    <PanelSection title={t("游戏信息", "Game information")}>
       <InfoRow label="AppID">{item.game.appid}</InfoRow>
-      <InfoRow label="Build">{item.game.buildid ?? "未知"}</InfoRow>
-      <Row><Action onClick={() => setPathsExpanded(value => !value)}>安装路径与游戏库{pathsExpanded ? " ▴" : " ▾"}</Action></Row>
+      <InfoRow label="Build">{item.game.buildid ?? t("未知", "Unknown")}</InfoRow>
+      <Row><Action onClick={() => setPathsExpanded(value => !value)}>{t("安装路径与游戏库", "Installation and library paths")}{pathsExpanded ? " ▴" : " ▾"}</Action></Row>
       {pathsExpanded && <>
-        <InfoRow label="安装路径" below>{item.game.install_path}</InfoRow>
-        <Row><Action onClick={() => void copyPath(item.game.install_path)}>复制安装路径</Action></Row>
-        <InfoRow label="游戏库" below>{item.game.library_path}</InfoRow>
-        <Row><Action onClick={() => void copyPath(item.game.library_path)}>复制游戏库路径</Action></Row>
+        <InfoRow label={t("安装路径", "Installation path")} below>{item.game.install_path}</InfoRow>
+        <Row><Action onClick={() => void copyPath(item.game.install_path)}>{t("复制安装路径", "Copy installation path")}</Action></Row>
+        <InfoRow label={t("游戏库", "Library")} below>{item.game.library_path}</InfoRow>
+        <Row><Action onClick={() => void copyPath(item.game.library_path)}>{t("复制游戏库路径", "Copy library path")}</Action></Row>
       </>}
     </PanelSection>
   </div>;
   const records = <div className="patch-page" ref={activePanel === "records" ? contentRef : undefined} onScroll={e => panelScroll.current.records = e.currentTarget.scrollTop}>
     {common}
-    {unfinished.length > 0 && <PanelSection title="未完成的操作"><Row><Status warning>以下解压记录已中断；整理记录不会恢复或删除游戏文件，历史记录保持只读。</Status></Row>
+    {unfinished.length > 0 && <PanelSection title={t("未完成的操作", "Unfinished operations")}><Row><Status warning>{t("以下解压记录已中断；整理记录不会恢复或删除游戏文件，历史记录保持只读。", "These extraction records were interrupted. Resolving the records will not restore or delete game files. History remains read-only.")}</Status></Row>
       {unfinished.map(tx => <Row key={tx.transaction_id}><Status>{transactionGameName(report?.installs ?? [], tx.instance_id)} · {workflowState(tx.state)}</Status></Row>)}
-      <Row><Action disabled={!!busy} onClick={() => void session.work("正在整理中断记录…", recover, values => {
-        values.forEach(record); refreshAfterMutation("中断记录已整理，请检查结果；已写入文件保持原样。", undefined, item.game.instance_id);
-      }, item.game.instance_id)}>整理中断记录</Action></Row>
+      <Row><Action disabled={!!busy} onClick={() => void session.work(t("正在整理中断记录…", "Resolving interrupted records…"), recover, values => {
+        values.forEach(record); refreshAfterMutation(t("中断记录已整理，请检查结果；已写入文件保持原样。", "Interrupted records have been resolved. Check the results; files already written are unchanged."), undefined, item.game.instance_id);
+      }, item.game.instance_id)}>{t("整理中断记录", "Resolve interrupted records")}</Action></Row>
     </PanelSection>}
-    <PanelSection title="当前游戏记录">{owned.length ? owned.map(tx => <Row key={tx.transaction_id}><Status>{tx.selection_id ?? tx.release_id ?? tx.content_id ?? tx.transaction_id} · {workflowState(tx.state)}{tx.direct ? "" : " · 历史记录（只读）"}{tx.error ? ` · ${reason(tx.error)}` : ""}</Status>
+    <PanelSection title={t("当前游戏记录", "This game's history")}>{owned.length ? owned.map(tx => <Row key={tx.transaction_id}><Status>{tx.selection_id ?? tx.release_id ?? tx.content_id ?? tx.transaction_id} · {workflowState(tx.state)}{tx.direct ? "" : t(" · 历史记录（只读）", " · Archived history (read-only)")}{tx.error ? ` · ${reason(tx.error)}` : ""}</Status>
       </Row>)
-      : <Row><Status>没有本工具的操作记录。</Status></Row>}</PanelSection>
+      : <Row><Status>{t("没有本工具的操作记录。", "PatchHub has no activity history for this game.")}</Status></Row>}</PanelSection>
   </div>;
   const sources = <div className="patch-page" ref={activePanel === "sources" ? contentRef : undefined} onScroll={e => { panelScroll.current.sources = e.currentTarget.scrollTop; }}>
     {common}
-    <Status>选择用于此游戏的订阅源。关闭后不再从该源匹配补丁；选择按游戏编号保存。</Status>
-    {matchStatus === "fallback_match" && <Row><Status>索引源未命中，补丁由 HGamer 补查得到。</Status></Row>}
-    {matchStatus === "no_match" && <Row><Status>已启用来源中未找到补丁。</Status></Row>}
+    <Status>{t("选择用于此游戏的订阅源。关闭后不再从该源匹配补丁；选择按游戏编号保存。", "Choose the sources to use for this game. Disabled sources will not be searched for patches. Your choices are saved by game ID.")}</Status>
+    {matchStatus === "fallback_match" && <Row><Status>{t("索引源未命中，补丁由 HGamer 补查得到。", "No indexed source matched. HGamer found this patch through an on-demand search.")}</Status></Row>}
+    {matchStatus === "no_match" && <Row><Status>{t("已启用来源中未找到补丁。", "No patches found in the enabled sources.")}</Status></Row>}
     {item.sources?.length ? item.sources.map(source => <PanelSection key={source.id} title={report?.sources?.find(current => current.id === source.id)?.name ?? source.name}>
-      <Row><ToggleField label="用于此游戏" checked={source.subscribed} disabled={!!busy}
+      <Row><ToggleField label={t("用于此游戏", "Use for this game")} checked={source.subscribed} disabled={!!busy}
         onChange={subscribed => changeGameSource(source.id, subscribed)} /></Row>
-      <InfoRow label="游戏匹配">{source.matched || item.discovery?.candidates.some(candidate => candidate.source_id === source.id && candidateMatched(candidate))
-        ? "已找到此游戏的补丁"
-        : source.role === "fallback_indexer" ? "本次未在此来源找到候选" : "未在此来源找到候选"}</InfoRow>
-      {source.role === "fallback_indexer" && <Row><Status>补查源：仅在重新匹配时按游戏查询，不参与自动更新。</Status></Row>}
-      {!source.enabled && <Row><Status warning>此源已在全局设置中停用，当前不会参与匹配。</Status></Row>}
-      <Row><Action onClick={() => openSource(source.pages[0])}>打开来源网页 ↗</Action></Row>
-    </PanelSection>) : <PanelSection><Row><Status>尚未配置订阅源，请从主面板的全局设置添加。</Status></Row></PanelSection>}
+      <InfoRow label={t("游戏匹配", "Game match")}>{source.matched || item.discovery?.candidates.some(candidate => candidate.source_id === source.id && candidateMatched(candidate))
+        ? t("已找到此游戏的补丁", "A patch was found for this game")
+        : source.role === "fallback_indexer" ? t("本次未在此来源找到候选", "No candidate found in this source during this search") : t("未在此来源找到候选", "No candidate found in this source")}</InfoRow>
+      {source.role === "fallback_indexer" && <Row><Status>{t("补查源：仅在重新匹配时按游戏查询，不参与自动更新。", "On-demand source: searched for individual games when matching again; excluded from automatic updates.")}</Status></Row>}
+      {!source.enabled && <Row><Status warning>{t("此源已在全局设置中停用，当前不会参与匹配。", "This source is disabled in Settings and will not be searched.")}</Status></Row>}
+      <Row><Action onClick={() => openSource(source.pages[0])}>{t("打开来源网页 ↗", "Open source website ↗")}</Action></Row>
+    </PanelSection>) : <PanelSection><Row><Status>{t("尚未配置订阅源，请从主面板的全局设置添加。", "No sources configured. Add one in Settings from the main panel.")}</Status></Row></PanelSection>}
   </div>;
   const navPages: ComponentProps<typeof SidebarNavigation>["pages"] = [
-    { identifier: `${base}/patches`, route: `${base}/patches`, title: "补丁管理", hideTitle: true, visible: true, content: patches },
-    { identifier: `${base}/records`, route: `${base}/records`, title: "操作记录", hideTitle: true, visible: true, content: records },
-    "separator", { identifier: `${base}/sources`, route: `${base}/sources`, title: "游戏订阅", hideTitle: true, visible: true, content: sources },
+    { identifier: `${base}/patches`, route: `${base}/patches`, title: t("补丁管理", "Patch management"), hideTitle: true, visible: true, content: patches },
+    { identifier: `${base}/records`, route: `${base}/records`, title: t("操作记录", "Activity history"), hideTitle: true, visible: true, content: records },
+    "separator", { identifier: `${base}/sources`, route: `${base}/sources`, title: t("游戏订阅", "Game sources"), hideTitle: true, visible: true, content: sources },
   ];
   // The decky SidebarNavigation resolves the visible page from page.route
   // against the URL and switches by replacing the URL. `fnSetNavigateToPage`
@@ -604,52 +609,52 @@ function SourceCard({ source, busy, expanded, onToggle, task, changeSources, onU
       <Button className="patch-source-heading" aria-expanded={expanded} aria-controls={contentId} onClick={onToggle}>
         <span className="patch-source-heading-main"><span className="patch-source-heading-name">{source.name}</span>
           <span className="patch-source-heading-arrow" aria-hidden="true">{expanded ? "▾" : "▸"}</span></span>
-        <span className="patch-source-heading-state">{source.enabled ? "已启用" : "已停用"}</span>
+        <span className="patch-source-heading-state">{source.enabled ? t("已启用", "Enabled") : t("已停用", "Disabled")}</span>
         {summary && <span className={`patch-source-heading-task${summary.warning ? " patch-warning" : ""}`}>{summary.text}</span>}
       </Button>
-      {publisher && <Button className="patch-source-refresh" aria-label={`更新 ${source.name}`} disabled={busy || updating}
+      {publisher && <Button className="patch-source-refresh" aria-label={t("更新 {0}", "Update {0}", source.name)} disabled={busy || updating}
         onClick={() => onUpdateSource(source.id, false)}><span aria-hidden="true">↻</span></Button>}
     </Focusable>
     {expanded && <div id={contentId} className="patch-source-body" role="group" aria-label={source.name}>
-      <Row><TextField label="来源名称" value={name} disabled={busy} onChange={e => setName(e.target.value)} /></Row>
+      <Row><TextField label={t("来源名称", "Source name")} value={name} disabled={busy} onChange={e => setName(e.target.value)} /></Row>
       <Row><Action disabled={busy || !name.trim() || name.trim() === source.name}
-        onClick={() => changeSources(() => setSourceName(source.id, name), false)}>保存名称</Action></Row>
+        onClick={() => changeSources(() => setSourceName(source.id, name), false)}>{t("保存名称", "Save name")}</Action></Row>
       {source.script && <>
         {builtin
           ? <>
-            <Row><Status>内置来源随版本更新，脚本只读。</Status></Row>
-            <Row><Action disabled={busy} onClick={() => onEditScript(source.id, true)}>查看脚本</Action></Row>
+            <Row><Status>{t("内置来源随版本更新，脚本只读。", "Built-in sources are updated with the app. Their scripts are read-only.")}</Status></Row>
+            <Row><Action disabled={busy} onClick={() => onEditScript(source.id, true)}>{t("查看脚本", "View script")}</Action></Row>
           </>
           : <>
-            <Row><Action disabled={busy} onClick={() => onEditScript(source.id)}>编辑脚本</Action></Row>
+            <Row><Action disabled={busy} onClick={() => onEditScript(source.id)}>{t("编辑脚本", "Edit script")}</Action></Row>
             {confirming
               ? <Row>
-                <Status>删除后该来源不再参与更新和匹配；本机缓存文件保留但不再生效。</Status>
-                <Action disabled={busy} onClick={() => { setConfirming(false); onRemoveSource(source.id); }}>确认删除</Action>
-                <Action disabled={busy} onClick={() => setConfirming(false)}>取消</Action>
+                <Status>{t("删除后该来源不再参与更新和匹配；本机缓存文件保留但不再生效。", "Deleting this source removes it from updates and matching. Its local cache files will remain but will no longer be used.")}</Status>
+                <Action disabled={busy} onClick={() => { setConfirming(false); onRemoveSource(source.id); }}>{t("确认删除", "Confirm deletion")}</Action>
+                <Action disabled={busy} onClick={() => setConfirming(false)}>{t("取消", "Cancel")}</Action>
               </Row>
-              : <Row><Action disabled={busy} onClick={() => setConfirming(true)}>删除来源</Action></Row>}
+              : <Row><Action disabled={busy} onClick={() => setConfirming(true)}>{t("删除来源", "Delete source")}</Action></Row>}
           </>}
       </>}
-      <InfoRow label="站点" below>{source.pages.join(" · ")}</InfoRow>
-      <InfoRow label="访问域名" below>{source.page_hosts?.length ? source.page_hosts.join(" · ") : "无"}</InfoRow>
-      <InfoRow label="下载域名" below>{source.download_hosts?.length ? source.download_hosts.join(" · ") : "无"}</InfoRow>
+      <InfoRow label={t("站点", "Website")} below>{source.pages.join(" · ")}</InfoRow>
+      <InfoRow label={t("访问域名", "Allowed request domains")} below>{source.page_hosts?.length ? source.page_hosts.join(" · ") : t("无", "None")}</InfoRow>
+      <InfoRow label={t("下载域名", "Allowed download domains")} below>{source.download_hosts?.length ? source.download_hosts.join(" · ") : t("无", "None")}</InfoRow>
       {publisher && <>
-        <InfoRow label="索引条目">{source.entry_count} 条 · 修订 {source.revision}</InfoRow>
-        <InfoRow label="索引覆盖">{sourceCoverageText(source)}</InfoRow>
-        <InfoRow label="最近成功">{sourceLastSuccessText(source)}</InfoRow>
-        <InfoRow label="自动更新">{sourceNextDueText(source)}</InfoRow>
+        <InfoRow label={t("索引条目", "Index entries")}>{source.entry_count} {t("条 · 修订", "entries · Revision")} {source.revision}</InfoRow>
+        <InfoRow label={t("索引覆盖", "Index coverage")}>{sourceCoverageText(source)}</InfoRow>
+        <InfoRow label={t("最近成功", "Last successful update")}>{sourceLastSuccessText(source)}</InfoRow>
+        <InfoRow label={t("自动更新", "Automatic updates")}>{sourceNextDueText(source)}</InfoRow>
       </>}
-      <InfoRow label="最近尝试">{sourceLastAttemptText(source)}</InfoRow>
-      <Row><ToggleField label={`启用 ${source.name}`} checked={source.enabled} disabled={busy}
+      <InfoRow label={t("最近尝试", "Last attempt")}>{sourceLastAttemptText(source)}</InfoRow>
+      <Row><ToggleField label={t("启用 {0}", "Enable {0}", source.name)} checked={source.enabled} disabled={busy}
         onChange={enabled => changeSources(() => setSourceEnabled(source.id, enabled))} /></Row>
       {publisher ? <>
-        <Row><DropdownItem label="自动更新间隔" layout="below" rgOptions={sourceIntervalOptions()}
+        <Row><DropdownItem label={t("自动更新间隔", "Automatic update interval")} layout="below" rgOptions={sourceIntervalOptions()}
           selectedOption={source.interval_hours} onChange={option => onInterval(source.id, option.data)} /></Row>
         {task && !sourceTaskTerminal(task.state)
-          ? <Row><Status>{sourceTaskStatusText(task)}</Status><Action onClick={() => onCancelTask(task.task_id)}>取消更新</Action></Row>
-          : <Row><Action disabled={busy} onClick={() => onUpdateSource(source.id, false)}>手动更新</Action></Row>}
-      </> : <Row><Status>补查源：仅对单个游戏查询，不参与定时更新，也没有更新间隔。</Status></Row>}
+          ? <Row><Status>{sourceTaskStatusText(task)}</Status><Action onClick={() => onCancelTask(task.task_id)}>{t("取消更新", "Cancel update")}</Action></Row>
+          : <Row><Action disabled={busy} onClick={() => onUpdateSource(source.id, false)}>{t("手动更新", "Update now")}</Action></Row>}
+      </> : <Row><Status>{t("补查源：仅对单个游戏查询，不参与定时更新，也没有更新间隔。", "On-demand sources are searched for individual games. They do not use scheduled updates or an update interval.")}</Status></Row>}
     </div>}
   </div>;
 }
@@ -671,27 +676,27 @@ function SourcesPage({ report, busy, tasks, expandedSources, onToggleSource, cha
   const taskFor = (sourceId: string) => tasks.find(task => task.kind === "update_source" && task.key === sourceId);
   const pendingPublisherIds = publishers.filter(source => source.enabled && !taskFor(source.id)).map(source => source.id);
   return <div className="patch-page">
-    <Status>全局设置，对所有游戏生效。索引源按间隔抓取目录并建立本地索引；补查源（包括 HGamer 与脚本来源）按游戏实时查询，不参与索引定时更新。</Status>
-    <PanelSection title="匹配游戏"><Row><Action disabled={busy} onClick={onMatchGames}>匹配全部游戏</Action></Row>
-      <Row><Status>来源更新后使用已更新的索引增量匹配当前游戏库；单个游戏可在游戏详情重新匹配。</Status></Row></PanelSection>
-    {!!tasks.length && <PanelSection title="来源任务">{tasks.map(task => <Row key={task.task_id}>
-      <Status>{sourceTaskStatusText(task)}</Status><Action onClick={() => onCancelTask(task.task_id)}>取消</Action>
+    <Status>{t("全局设置，对所有游戏生效。索引源按间隔抓取目录并建立本地索引；补查源（包括 HGamer 与脚本来源）按游戏实时查询，不参与索引定时更新。", "These settings apply to every game. Indexed sources periodically fetch catalogs to build a local index. On-demand sources, including HGamer and script sources, search for individual games as needed and are excluded from scheduled index updates.")}</Status>
+    <PanelSection title={t("匹配游戏", "Match games")}><Row><Action disabled={busy} onClick={onMatchGames}>{t("匹配全部游戏", "Match all games")}</Action></Row>
+      <Row><Status>{t("来源更新后使用已更新的索引增量匹配当前游戏库；单个游戏可在游戏详情重新匹配。", "After updating a source, its refreshed index is used to update matches for your current library. You can also match one game again from its details page.")}</Status></Row></PanelSection>
+    {!!tasks.length && <PanelSection title={t("来源任务", "Source tasks")}>{tasks.map(task => <Row key={task.task_id}>
+      <Status>{sourceTaskStatusText(task)}</Status><Action onClick={() => onCancelTask(task.task_id)}>{t("取消", "Cancel")}</Action>
     </Row>)}</PanelSection>}
-    <PanelSection title="索引源">
+    <PanelSection title={t("索引源", "Indexed sources")}>
       {!!publishers.length && <Row><Action disabled={busy || !pendingPublisherIds.length}
-        onClick={() => pendingPublisherIds.forEach(id => onUpdateSource(id, false))}>全部更新</Action></Row>}
+        onClick={() => pendingPublisherIds.forEach(id => onUpdateSource(id, false))}>{t("全部更新", "Update all")}</Action></Row>}
       {publishers.map(source => <SourceCard key={source.id} source={source} busy={busy}
         expanded={expandedSources[source.id] === true} onToggle={() => onToggleSource(source.id)} task={taskFor(source.id)}
         changeSources={changeSources} onUpdateSource={onUpdateSource} onCancelTask={onCancelTask} onInterval={onInterval} onEditScript={onEditScript} onRemoveSource={onRemoveSource} />)}
-      {!publishers.length && <Row><Status>尚未配置索引源。</Status></Row>}
+      {!publishers.length && <Row><Status>{t("尚未配置索引源。", "No indexed sources configured.")}</Status></Row>}
     </PanelSection>
-    <PanelSection title="补查源">
+    <PanelSection title={t("补查源", "On-demand sources")}>
       {fallbacks.map(source => <SourceCard key={source.id} source={source} busy={busy}
         expanded={expandedSources[source.id] === true} onToggle={() => onToggleSource(source.id)}
         changeSources={changeSources} onUpdateSource={onUpdateSource} onCancelTask={onCancelTask} onInterval={onInterval} onEditScript={onEditScript} onRemoveSource={onRemoveSource} />)}
-      {!fallbacks.length && <Row><Status>尚未配置补查源。</Status></Row>}
+      {!fallbacks.length && <Row><Status>{t("尚未配置补查源。", "No on-demand sources configured.")}</Status></Row>}
     </PanelSection>
-    <PanelSection title="脚本来源"><Row><Action disabled={busy} onClick={() => onEditScript()}>导入脚本来源</Action></Row></PanelSection>
+    <PanelSection title={t("脚本来源", "Script sources")}><Row><Action disabled={busy} onClick={() => onEditScript()}>{t("导入脚本来源", "Import script source")}</Action></Row></PanelSection>
   </div>;
 }
 
@@ -711,29 +716,29 @@ function GlobalCache() {
   useEffect(() => {
     let live = true;
     getSettings().then(value => { if (live) setSettings(value); }).catch(() => { if (live) setFailed(true); });
-    cacheStatus().then(value => { if (live) setCache(value); }).catch(() => { if (live) setCacheError("读取下载缓存占用失败。"); });
-    gameCacheStatus().then(value => { if (live) setGameCache(value); }).catch(() => { if (live) setGameCacheError("读取本地游戏数据缓存占用失败。"); });
-    backupStatus().then(value => { if (live) setBackups(value); }).catch(() => { if (live) setBackupError("读取安装备份占用失败。"); });
+    cacheStatus().then(value => { if (live) setCache(value); }).catch(() => { if (live) setCacheError(t("读取下载缓存占用失败。", "Could not read download cache usage.")); });
+    gameCacheStatus().then(value => { if (live) setGameCache(value); }).catch(() => { if (live) setGameCacheError(t("读取本地游戏数据缓存占用失败。", "Could not read local game data cache usage.")); });
+    backupStatus().then(value => { if (live) setBackups(value); }).catch(() => { if (live) setBackupError(t("读取安装备份占用失败。", "Could not read installation backup usage.")); });
     return () => { live = false; };
   }, []);
-  const toggle = (enabled: boolean) => void session.work(enabled ? "正在开启自动清理…" : "正在关闭自动清理…",
+  const toggle = (enabled: boolean) => void session.work(enabled ? t("正在开启自动清理…", "Enabling automatic cleanup…") : t("正在关闭自动清理…", "Disabling automatic cleanup…"),
     () => setAutoCleanup(enabled),
     value => { setSettings(value); session.update({ note: autoCleanupNote(value.auto_cleanup) }); });
   const clean = () => {
-    void session.work("正在清理下载缓存…", async () => {
+    void session.work(t("正在清理下载缓存…", "Clearing download cache…"), async () => {
       const result = await clearCache();
       try { setCache(await cacheStatus()); setCacheError(""); }
-      catch { setCache(null); setCacheError("清理已返回，但刷新下载缓存占用失败，请重开页面查看。"); }
+      catch { setCache(null); setCacheError(t("清理已返回，但刷新下载缓存占用失败，请重开页面查看。", "Cleanup returned, but download cache usage could not refresh. Reopen this page to check it.")); }
       return result;
     }, value => {
         session.update({ note: cacheClearNote(value) });
       });
   };
   const cleanGameCache = () => {
-    void session.work("正在清理本地游戏数据缓存…", async () => {
+    void session.work(t("正在清理本地游戏数据缓存…", "Clearing local game data cache…"), async () => {
       const result = await cleanupGameCache();
       try { setGameCache(await gameCacheStatus()); setGameCacheError(""); }
-      catch { setGameCache(null); setGameCacheError("清理已返回，但刷新本地游戏数据缓存占用失败，请重开页面查看。"); }
+      catch { setGameCache(null); setGameCacheError(t("清理已返回，但刷新本地游戏数据缓存占用失败，请重开页面查看。", "Cleanup returned, but local game data cache usage could not refresh. Reopen this page to check it.")); }
       try { await session.refreshSources(); } catch { /* 刷新失败不覆盖清理结果 */ }
       try { await session.refresh(); } catch { /* 刷新失败不覆盖清理结果 */ }
       return result;
@@ -741,43 +746,43 @@ function GlobalCache() {
       session.update({ note: gameCacheClearNote(value) });
     });
   };
-  const cleanBackups = () => void session.work("正在清理全部安装备份…", async () => {
+  const cleanBackups = () => void session.work(t("正在清理全部安装备份…", "Clearing all installation backups…"), async () => {
     const result = await cleanupBackups();
     try { setBackups(await backupStatus()); setBackupError(""); }
-    catch { setBackups(null); setBackupError("清理已返回，但刷新备份占用失败，请重开页面查看。"); }
+    catch { setBackups(null); setBackupError(t("清理已返回，但刷新备份占用失败，请重开页面查看。", "Cleanup returned, but backup usage could not refresh. Reopen this page to check it.")); }
     return result;
   }, value => session.update({ note: backupClearNote(value) }));
   return <div className="patch-page">
     <div>{busy && <Status>{busy}</Status>}{error && <Status warning>{error}</Status>}{note && <Status>{note}</Status>}</div>
-    <Status>全局设置，对所有游戏生效。</Status>
-    <PanelSection title="下载缓存">
+    <Status>{t("全局设置，对所有游戏生效。", "These settings apply to every game.")}</Status>
+    <PanelSection title={t("下载缓存", "Download cache")}>
       {settings ? <>
-        <Row><ToggleField label="安装成功后自动删除下载缓存" checked={settings.auto_cleanup} disabled={!!busy} onChange={toggle} /></Row>
-        <InfoRow label="当前占用">{cache ? cacheSummary(cache) : cacheError || "正在统计下载缓存…"}</InfoRow>
-        <Row><Status>{settings.auto_cleanup ? "安装成功后删除本次下载的补丁包。" : "缓存将保留直至手动清理。"}</Status></Row>
+        <Row><ToggleField label={t("安装成功后自动删除下载缓存", "Clear download cache after successful installation")} checked={settings.auto_cleanup} disabled={!!busy} onChange={toggle} /></Row>
+        <InfoRow label={t("当前占用", "Current usage")}>{cache ? cacheSummary(cache) : cacheError || t("正在统计下载缓存…", "Measuring download cache…")}</InfoRow>
+        <Row><Status>{settings.auto_cleanup ? t("安装成功后删除本次下载的补丁包。", "The downloaded patch archive will be deleted after a successful installation.") : t("缓存将保留直至手动清理。", "Cached files will remain until you clear them manually.")}</Status></Row>
         {cache?.diagnostics.map((failure, index) => <Row key={index}><Status warning>{failure.detail || failure.code}</Status></Row>)}
-        <Row><Action disabled={!!busy} onClick={clean}>清理下载缓存</Action></Row>
-      </> : <Row><Status warning={failed}>{failed ? "读取缓存设置失败。" : "正在读取缓存设置…"}</Status></Row>}
+        <Row><Action disabled={!!busy} onClick={clean}>{t("清理下载缓存", "Clear download cache")}</Action></Row>
+      </> : <Row><Status warning={failed}>{failed ? t("读取缓存设置失败。", "Could not load cache settings.") : t("正在读取缓存设置…", "Loading cache settings…")}</Status></Row>}
     </PanelSection>
-    <PanelSection title="本地游戏数据缓存">
-      <InfoRow label="当前占用">{gameCache ? cacheSummary(gameCache) : gameCacheError || "正在统计本地游戏数据缓存…"}</InfoRow>
-      <Row><Status>清理本地缓存的订阅源索引、游戏详情、匹配结果和更新状态记录；清理后需要重新刷新订阅源或匹配游戏。游戏文件、已安装补丁、订阅配置及自定义导入脚本会保留。</Status></Row>
-      {sourceBusy && <Row><Status warning>有订阅源更新或游戏匹配任务正在进行，请任务结束后重试。</Status></Row>}
+    <PanelSection title={t("本地游戏数据缓存", "Local game data cache")}>
+      <InfoRow label={t("当前占用", "Current usage")}>{gameCache ? cacheSummary(gameCache) : gameCacheError || t("正在统计本地游戏数据缓存…", "Measuring local game data cache…")}</InfoRow>
+      <Row><Status>{t("清理本地缓存的订阅源索引、游戏详情、匹配结果和更新状态记录；清理后需要重新刷新订阅源或匹配游戏。游戏文件、已安装补丁、订阅配置及自定义导入脚本会保留。", "Clear cached source indexes, game details, matches and update status records. You will need to refresh sources or match games again. Game files, installed patches, source settings and imported scripts will be kept.")}</Status></Row>
+      {sourceBusy && <Row><Status warning>{t("有订阅源更新或游戏匹配任务正在进行，请任务结束后重试。", "A source update or game matching task is running. Try again when it finishes.")}</Status></Row>}
       {gameCache?.diagnostics.map((failure, index) => <Row key={index}><Status warning>{failure.detail || failure.code}</Status></Row>)}
-      <Row><Action disabled={!!busy || sourceBusy} onClick={cleanGameCache}>清理游戏缓存</Action></Row>
+      <Row><Action disabled={!!busy || sourceBusy} onClick={cleanGameCache}>{t("清理游戏缓存", "Clear game cache")}</Action></Row>
     </PanelSection>
-    <PanelSection title="安装备份">
-      <InfoRow label="当前占用">{backups ? backupSummary(backups) : backupError || "正在统计安装备份…"}</InfoRow>
-      <Row><Status>删除所有安装备份，包括中断任务留下的备份；清理后无法用这些备份恢复原文件。</Status></Row>
+    <PanelSection title={t("安装备份", "Installation backups")}>
+      <InfoRow label={t("当前占用", "Current usage")}>{backups ? backupSummary(backups) : backupError || t("正在统计安装备份…", "Measuring installation backups…")}</InfoRow>
+      <Row><Status>{t("删除所有安装备份，包括中断任务留下的备份；清理后无法用这些备份恢复原文件。", "Delete all installation backups, including those left by interrupted tasks. You will no longer be able to restore original files from these backups.")}</Status></Row>
       {backups?.failures.map((failure, index) => <Row key={index}><Status warning>{failure.detail || failure.code}</Status></Row>)}
-      <Row><Action disabled={!!busy} onClick={cleanBackups}>清理全部安装备份</Action></Row>
+      <Row><Action disabled={!!busy} onClick={cleanBackups}>{t("清理全部安装备份", "Clear all installation backups")}</Action></Row>
     </PanelSection>
   </div>;
 }
 
 function GlobalAbout() {
   return <div className="patch-page">
-    <Status>全局设置，对所有游戏生效。</Status>
+    <Status>{t("全局设置，对所有游戏生效。", "These settings apply to every game.")}</Status>
     <AppUpdatePanel />
   </div>;
 }
@@ -800,7 +805,7 @@ function GlobalRemote() {
       setAddress(previous => value.enabled && value.url ? new URL(value.url).hostname
         : value.addresses.includes(previous) ? previous : value.addresses[0] ?? "");
     } catch (failure) {
-      if (live.current) setError(`读取 Remote 状态失败：${String(failure)}`);
+      if (live.current) setError(t("读取 Remote 状态失败：{0}", "Could not load Remote status: {0}", String(failure)));
     } finally { if (live.current) setBusy(false); }
   };
   useEffect(() => {
@@ -815,7 +820,7 @@ function GlobalRemote() {
       const value = await (enabled ? startRemote(address) : stopRemote());
       if (live.current) setStatus(value);
     } catch (failure) {
-      if (live.current) setError(`Remote ${enabled ? "启动" : "关闭"}失败：${String(failure)}`);
+      if (live.current) setError(t("Remote {0}失败：{1}", "Remote {0} failed: {1}", enabled ? t("启动", "Start") : t("关闭", "Close"), String(failure)));
     } finally { if (live.current) setBusy(false); }
   }
   function openRemote(url: string) {
@@ -823,42 +828,42 @@ function GlobalRemote() {
     try {
       SteamClient.System.OpenInSystemBrowser(url);
     } catch (failure) {
-      setError(`无法打开 Remote 网页：${String(failure)}`);
+      setError(t("无法打开 Remote 网页：{0}", "Could not open the Remote webpage: {0}", String(failure)));
     }
   }
   async function copyKey(key: string) {
     setError("");
     try {
       await navigator.clipboard.writeText(key);
-      toaster.toast({ title: "PatchHub Remote", body: "已复制密钥" });
+      toaster.toast({ title: "PatchHub Remote", body: t("已复制密钥", "Access key copied") });
     } catch (failure) {
-      if (live.current) setError(`复制密钥失败：${String(failure)}`);
+      if (live.current) setError(t("复制密钥失败：{0}", "Could not copy access key: {0}", String(failure)));
     }
   }
   return <div className="patch-page">
-    <Status>在可信局域网中的电脑或手机打开访问地址，输入访问密钥即可管理这台设备的全局来源。HTTP 连接以明文传输。</Status>
+    <Status>{t("在可信局域网中的电脑或手机打开访问地址，输入访问密钥即可管理这台设备的全局来源。HTTP 连接以明文传输。", "Open this address on a computer or phone on your trusted local network, then enter the access key to manage this device's global sources. The HTTP connection is unencrypted.")}</Status>
     {error && <Status warning>{error}</Status>}
     <PanelSection title="Remote">
-      <Row><Action disabled={busy} onClick={read}>刷新状态与网络地址</Action></Row>
+      <Row><Action disabled={busy} onClick={read}>{t("刷新状态与网络地址", "Refresh status and network addresses")}</Action></Row>
       {status && <>
-        {!!status.addresses.length && <Row><DropdownItem label="局域网 IPv4 地址" layout="below"
+        {!!status.addresses.length && <Row><DropdownItem label={t("局域网 IPv4 地址", "Local network IPv4 address")} layout="below"
           disabled={busy || status.enabled} rgOptions={status.addresses.map(value => ({ data: value, label: value }))}
           selectedOption={address} onChange={option => setAddress(option.data)} /></Row>}
-        {!status.addresses.length && <Row><Status>未找到可用的局域网 IPv4 地址。</Status></Row>}
-        <Row><ToggleField label="启用 Remote" checked={status.enabled}
+        {!status.addresses.length && <Row><Status>{t("未找到可用的局域网 IPv4 地址。", "No usable local network IPv4 address found.")}</Status></Row>}
+        <Row><ToggleField label={t("启用 Remote", "Enable Remote")} checked={status.enabled}
           disabled={busy || (!status.enabled && !address)} onChange={enabled => void toggle(enabled)} /></Row>
         {status.enabled && url && key && <>
-          <section className="patch-remote-connection" aria-label="Remote 连接信息">
+          <section className="patch-remote-connection" aria-label={t("Remote 连接信息", "Remote connection details")}>
             <dl>
-              <dt>访问地址</dt><dd className="patch-kv-value">{url}</dd>
-              <dt>本次访问密钥</dt><dd className="patch-remote-pin">{key}</dd>
+              <dt>{t("访问地址", "Access URL")}</dt><dd className="patch-kv-value">{url}</dd>
+              <dt>{t("本次访问密钥", "Current access key")}</dt><dd className="patch-remote-pin">{key}</dd>
             </dl>
             <Focusable className="patch-actions" flow-children="right">
-              <Button disabled={busy} onClick={() => openRemote(url)}>打开网页</Button>
-              <Button disabled={busy} onClick={() => copyKey(key)}>复制密钥</Button>
+              <Button disabled={busy} onClick={() => openRemote(url)}>{t("打开网页", "Open webpage")}</Button>
+              <Button disabled={busy} onClick={() => copyKey(key)}>{t("复制密钥", "Copy access key")}</Button>
             </Focusable>
           </section>
-          <Row><Status>关闭设置页后仍可访问；停用或插件卸载后停止监听，再次启用将更换密钥。</Status></Row>
+          <Row><Status>{t("关闭设置页后仍可访问；停用或插件卸载后停止监听，再次启用将更换密钥。", "Remote stays accessible after you close Settings. Disabling it or unloading the plugin stops the server. Enabling it again creates a new key.")}</Status></Row>
         </>}
       </>}
     </PanelSection>
@@ -875,15 +880,15 @@ function Manager() {
   const target = instance === sourceRoute ? instance : decodeInstance(instance ?? "");
   const item = report?.installs.find(i => i.game.instance_id === target);
   return <Focusable className="patch-full" onCancel={() => Navigation.NavigateBack()}><style>{css}</style>
-    {instance === sourceRoute ? <SidebarNavigation showTitle disableRouteReporting title={<div className="patch-nav-header"><span className="patch-nav-tool">PatchHub</span><span className="patch-nav-game">全局设置</span></div>} page={settingsPage(panel)} pages={[
-      { identifier: settingsRoutes.sources, route: settingsRoutes.sources, title: "全局来源", hideTitle: true, visible: true, content: <GlobalSources /> },
+    {instance === sourceRoute ? <SidebarNavigation showTitle disableRouteReporting title={<div className="patch-nav-header"><span className="patch-nav-tool">PatchHub</span><span className="patch-nav-game">{t("全局设置", "Settings")}</span></div>} page={settingsPage(panel)} pages={[
+      { identifier: settingsRoutes.sources, route: settingsRoutes.sources, title: t("全局来源", "Global sources"), hideTitle: true, visible: true, content: <GlobalSources /> },
       "separator",
-      { identifier: settingsRoutes.cache, route: settingsRoutes.cache, title: "缓存管理", hideTitle: true, visible: true, content: <GlobalCache /> },
+      { identifier: settingsRoutes.cache, route: settingsRoutes.cache, title: t("缓存管理", "Cache management"), hideTitle: true, visible: true, content: <GlobalCache /> },
       { identifier: settingsRoutes.remote, route: settingsRoutes.remote, title: "Remote", hideTitle: true, visible: true, content: <GlobalRemote /> },
-      { identifier: settingsRoutes.about, route: settingsRoutes.about, title: "关于", hideTitle: true, visible: true, content: <GlobalAbout /> },
+      { identifier: settingsRoutes.about, route: settingsRoutes.about, title: t("关于", "About"), hideTitle: true, visible: true, content: <GlobalAbout /> },
     ]} />
       : item ? <GameManager key={instance} item={item} seg={instance!} panel={panel} />
-        : <div className="patch-page"><h2>PatchHub</h2><Status>{report ? "游戏已不在当前扫描结果中。" : "正在加载游戏列表…"}</Status><Action onClick={() => Navigation.NavigateBack()}>返回游戏列表</Action></div>}
+        : <div className="patch-page"><h2>PatchHub</h2><Status>{report ? t("游戏已不在当前扫描结果中。", "This game is no longer in the current scan results.") : t("正在加载游戏列表…", "Loading games…")}</Status><Action onClick={() => Navigation.NavigateBack()}>{t("返回游戏列表", "Back to games")}</Action></div>}
   </Focusable>;
 }
 function GlobalSources() {
@@ -893,7 +898,7 @@ function GlobalSources() {
   const [editor, setEditor] = useState<{ document?: ScriptSourceDocument; readOnly?: boolean } | null>(null);
   const editorSection = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    void session.refreshSources().catch(failure => session.setFeedback({ error: `刷新来源失败：${String(failure)}`, note: null }));
+    void session.refreshSources().catch(failure => session.setFeedback({ error: t("刷新来源失败：{0}", "Could not refresh sources: {0}", String(failure)), note: null }));
   }, []);
   useLayoutEffect(() => {
     if (editor) editorSection.current?.scrollIntoView({ block: "start" });
@@ -901,14 +906,14 @@ function GlobalSources() {
   async function editScript(sourceId?: string, readOnly = false) {
     if (session.getSnapshot().busy) return;
     if (!sourceId) { setEditor({}); return; }
-    session.update({ busy: "正在读取脚本…", busySince: Date.now() });
+    session.update({ busy: t("正在读取脚本…", "Loading script…"), busySince: Date.now() });
     try { setEditor({ document: await getScriptSource(sourceId), readOnly }); }
-    catch (failure) { session.setFeedback({ error: `读取脚本失败：${scriptSourceError(failure)}`, note: null }); }
+    catch (failure) { session.setFeedback({ error: t("读取脚本失败：{0}", "Could not load script: {0}", scriptSourceError(failure)), note: null }); }
     finally { session.update({ busy: null, busySince: null }); }
   }
   async function saveScript(code: string, sourceId: string | null, apiVersion: number) {
-    if (session.getSnapshot().busy) throw Error("其他操作正在进行，请稍后保存");
-    session.update({ busy: "正在保存脚本…", busySince: Date.now() });
+    if (session.getSnapshot().busy) throw Error(t("其他操作正在进行，请稍后保存", "Another operation is running. Try saving again later."));
+    session.update({ busy: t("正在保存脚本…", "Saving script…"), busySince: Date.now() });
     try {
       const result = await importScriptSource(code, sourceId, apiVersion);
       session.commitScriptSource(session.getSnapshot().report?.sources ?? [], result.settings_revision);
@@ -917,24 +922,24 @@ function GlobalSources() {
       try {
         session.commitSources(await listSourcesRpc());
         await session.projectRows(session.getSnapshot().report?.installs.map(row => row.game.instance_id) ?? []);
-      } catch (failure) { refreshError = `脚本已保存，但刷新来源或游戏状态失败：${scriptSourceError(failure)}`; }
+      } catch (failure) { refreshError = t("脚本已保存，但刷新来源或游戏状态失败：{0}", "The script was saved, but source or game status could not refresh: {0}", scriptSourceError(failure)); }
       if (initialUpdate) {
         await session.updateSource(result.rule.id, true);
       }
       session.setFeedback(refreshError
         ? { error: refreshError, note: null }
-        : { note: initialUpdate ? "脚本已导入，正在进行初次订阅更新。" : "脚本已保存，尚未执行。请更新来源或重新匹配游戏。", error: null });
+        : { note: initialUpdate ? t("脚本已导入，正在进行初次订阅更新。", "Script imported. Running the first source update.") : t("脚本已保存，尚未执行。请更新来源或重新匹配游戏。", "Script saved but not run yet. Update the source or match the game again."), error: null });
     } finally { session.update({ busy: null, busySince: null }); }
   }
   const tasks = Object.values(sourceTasks).filter(task => !sourceTaskTerminal(task.state));
-  const changeSources = (action: () => Promise<SourceSubscription[]>, affectsMatching = true) => void session.work("正在更新补丁源…", async () => {
+  const changeSources = (action: () => Promise<SourceSubscription[]>, affectsMatching = true) => void session.work(t("正在更新补丁源…", "Updating patch source…"), async () => {
     const sources = await action();
     session.commitSources(sources);
     if (affectsMatching) session.invalidateDiscovery();
     return sources;
   }, () => {});
   return <><div>{busy && <Status>{busy}</Status>}{error && <Status warning>{error}</Status>}{note && <Status>{note}</Status>}</div>
-    <Row><Action disabled={!!busy} onClick={() => void session.work("正在刷新来源…", () => session.refreshSources(), () => {})}>刷新来源</Action></Row>
+    <Row><Action disabled={!!busy} onClick={() => void session.work(t("正在刷新来源…", "Refreshing sources…"), () => session.refreshSources(), () => {})}>{t("刷新来源", "Refresh sources")}</Action></Row>
     {editor && <div ref={editorSection}><ScriptSourceEditor document={editor.document} readOnly={editor.readOnly}
       onLoadPrompt={editor.document || editor.readOnly ? undefined : async () => (await getScriptSourcePrompt()).prompt}
       onSave={saveScript} onClose={() => setEditor(null)} /></div>}
@@ -948,9 +953,20 @@ function GlobalSources() {
 }
 
 export default definePlugin(() => {
-  const stopUpdateNotifications = startAppUpdateNotifications();
-  routerHook.addRoute(route, Manager);
-  return { name: "PatchHub", titleView: <div>PatchHub</div>, content: <QuickAccess />, icon: <img src={brandLogo} alt="" width={24} height={24} style={{ objectFit: "contain" }} />,
-    onDismount() { stopUpdateNotifications(); tasks.dismount(); hideTask(); routerHook.removeRoute(route); },
+  let disposed = false;
+  let notificationsStarted = false;
+  let stopUpdateNotifications = () => {};
+  const initialize = () => initializeConsoleLanguage(setHostLanguage).then(language => {
+    if (!disposed && !notificationsStarted) {
+      notificationsStarted = true;
+      stopUpdateNotifications = startAppUpdateNotifications();
+    }
+    return language;
+  });
+  const initialization = createLanguageInitialization(initialize);
+  const LocalizedView = ({ children }: { children: ReactNode }) => <LanguageBoundary initial={initialization.current} retry={initialization.retry}>{children}</LanguageBoundary>;
+  routerHook.addRoute(route, () => <LocalizedView><Manager /></LocalizedView>);
+  return { name: "PatchHub", titleView: <div>PatchHub</div>, content: <LocalizedView><QuickAccess /></LocalizedView>, icon: <img src={brandLogo} alt="" width={24} height={24} style={{ objectFit: "contain" }} />,
+    onDismount() { disposed = true; stopUpdateNotifications(); tasks.dismount(); hideTask(); routerHook.removeRoute(route); },
   };
 });

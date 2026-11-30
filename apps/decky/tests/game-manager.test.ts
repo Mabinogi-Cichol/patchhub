@@ -74,6 +74,8 @@ function mount(item: Install, task?: sourceTasks.SourceTaskSnapshot) {
     },
   };
   const modules: Record<string, any> = {
+    "./localization": { initializeConsoleLanguage: async () => "zh" },
+    "./localization-view": { LanguageBoundary: ({ children }: any) => children },
     "./script-source-error": { scriptSourceError },
     "@decky/api": { callable: (method: string) => async (...args: unknown[]) => {
       methods.push(method);

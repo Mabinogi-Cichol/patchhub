@@ -35,6 +35,19 @@ DOWNLOAD_PROGRESS = None
 UPDATE_PROGRESS = None
 
 
+def t(chinese, english, *args):
+    """Keep the standalone installer independent of plugin imports.
+
+    The Decky host supplies a validated en/zh locale to the update worker.
+    A direct terminal invocation defaults to English; it never guesses from LANG.
+    """
+    value = os.environ.get('PATCHHUB_UI_LANGUAGE', 'en').strip().lower().replace('_', '-')
+    chinese_locale = value == 'zh' or value.startswith('zh-') or value in (
+        'chinese', 'schinese', 'tchinese', 'sc-schinese', 'sc-tchinese')
+    message = chinese if chinese_locale else english
+    return message.format(*args) if args else message
+
+
 def update_progress(state, stage):
     if UPDATE_PROGRESS:
         percent = {'validating': 80, 'preparing': 85, 'backing_up': 85,
@@ -68,7 +81,7 @@ def reload_client_ui(loader, gui, version):
             # proof that the reload failed.
             pass
         except InstallError as error:
-            if str(error) not in ('CEF 连接已关闭', 'CEF 连接已断开'):
+            if str(error) not in (t('CEF 连接已关闭', 'CEF connection closed'), t('CEF 连接已断开', 'CEF connection disconnected')):
                 raise
     except Exception as error:
         result.update(restart='failed', restart_error=str(error))
@@ -99,7 +112,7 @@ def _digest(stream):
 def no_links(path):
     path = Path(os.path.abspath(path))
     for part in (path, *path.parents):
-        require(not part.is_symlink(), f"拒绝符号链接：{part}")
+        require(not part.is_symlink(), f"{t('拒绝符号链接：', 'Symbolic link rejected: ')}{part}")
     return path
 
 
@@ -107,7 +120,7 @@ def json_read(path):
     def unique(pairs):
         result = {}
         for key, value in pairs:
-            require(key not in result, "JSON 存在重复字段")
+            require(key not in result, t('JSON 存在重复字段', 'JSON contains duplicate fields'))
             result[key] = value
         return result
     return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique)
@@ -129,7 +142,7 @@ def atomic_json(path, data):
 
 
 def version_tag(value):
-    require(isinstance(value, str) and re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?", value), "版本必须是明确的 vX.Y.Z Tag")
+    require(isinstance(value, str) and re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?", value), t('版本必须是明确的 vX.Y.Z Tag', 'Version must be an explicit vX.Y.Z tag'))
     return value
 
 
@@ -141,7 +154,7 @@ def debug_source(root):
     url = urllib.parse.urlsplit(base)
     require(url.scheme == 'http' and url.hostname == '127.0.0.1' and url.port
             and not (url.username or url.password or url.query or url.fragment)
-            and re.fullmatch(r'/[a-zA-Z0-9-]+', url.path), 'debug 更新源必须是设备 loopback 的独立会话 HTTP 地址')
+            and re.fullmatch(r'/[a-zA-Z0-9-]+', url.path), t('debug 更新源必须是设备 loopback 的独立会话 HTTP 地址', 'The debug update source must be an HTTP URL for a separate session on the device loopback address'))
     return base
 
 
@@ -149,9 +162,9 @@ def fetch(url, output=None, source=None):
     request = urllib.request.Request(url, headers={"User-Agent": "patchhub-decky-installer", "Accept": "application/vnd.github+json" if "/api.github.com/" in url else "application/octet-stream"})
     def allowed(value):
         return (value.startswith(source + '/') if source else urllib.parse.urlsplit(value).scheme == 'https')
-    require(allowed(url), "下载必须使用 HTTPS 或已启用的 debug 会话源")
+    require(allowed(url), t('下载必须使用 HTTPS 或已启用的 debug 会话源', 'Downloads must use HTTPS or an enabled debug session source'))
     with urllib.request.urlopen(request, timeout=30) as response:
-        require(allowed(response.url), "拒绝更新源之外的重定向")
+        require(allowed(response.url), t('拒绝更新源之外的重定向', 'Redirect outside the update source was rejected'))
         target = output.open("wb") if output else None
         blocks, size = [], 0
         try:
@@ -180,17 +193,17 @@ def release_url(requested, source=None):
 def release_package(work, requested, download=fetch, source=None):
     release = json.loads(download(release_url(requested, source)))
     tag = version_tag(release.get("tag_name"))
-    require(not release.get("draft") and (requested is not None or not release.get("prerelease")), "不是正式发布版本")
-    require(requested is None or requested == tag, "Release Tag 不匹配")
+    require(not release.get("draft") and (requested is not None or not release.get("prerelease")), t('不是正式发布版本', 'Not a stable release'))
+    require(requested is None or requested == tag, t('Release Tag 不匹配', 'Release tag does not match'))
     assets = release.get("assets", [])
     selected = {}
     for name in (ASSET, "SHA256SUMS.txt"):
         matches = [item for item in assets if item.get("name") == name]
-        require(len(matches) == 1, f"Release 缺少唯一附件：{name}")
+        require(len(matches) == 1, f"{t('Release 缺少唯一附件：', 'Release must contain exactly one asset named ')}{name}")
         url = matches[0].get("browser_download_url")
         expected = (f"{source}/download/{tag}/{name}" if source else
                     f"https://github.com/{REPOSITORY}/releases/download/{tag}/{name}")
-        require(url == expected, "附件不属于冻结后的仓库版本")
+        require(url == expected, t('附件不属于冻结后的仓库版本', 'Asset does not belong to the selected repository release'))
         selected[name] = url
     sums = download(selected["SHA256SUMS.txt"]).decode("utf-8")
     matches = []
@@ -198,34 +211,34 @@ def release_package(work, requested, download=fetch, source=None):
         match = re.fullmatch(r"([a-fA-F0-9]{64}) [ *](.+)", line)
         if match and match[2] == ASSET:
             matches.append(match[1].lower())
-    require(len(matches) == 1, "校验清单缺少唯一 Decky ZIP 哈希")
+    require(len(matches) == 1, t('校验清单缺少唯一 Decky ZIP 哈希', 'Checksum manifest must contain exactly one Decky ZIP hash'))
     archive = work / "package.zip"
     download(selected[ASSET], archive)
     update_progress('preparing', 'validating')
-    require(digest(archive) == matches[0], "Release ZIP SHA-256 不匹配")
+    require(digest(archive) == matches[0], t('Release ZIP SHA-256 不匹配', 'Release ZIP SHA-256 does not match'))
     api_digest = next(item.get('digest') for item in assets if item.get('name') == ASSET)
-    require(api_digest is None or api_digest == 'sha256:' + matches[0], 'Release API digest 与校验清单不一致')
+    require(api_digest is None or api_digest == 'sha256:' + matches[0], t('Release API digest 与校验清单不一致', 'Release API digest does not match the checksum manifest'))
     package = validate_package(archive, tag[1:])
     return {**package, "tag": tag, "sha256": matches[0]}
 
 
 def _inspect_zip(bundle):
     entries = bundle.infolist()
-    require(entries, "ZIP 为空")
+    require(entries, t('ZIP 为空', 'ZIP archive is empty'))
     files, infos, total, seen = {}, {}, 0, set()
     for item in entries:
         raw = item.orig_filename
         path = PurePosixPath(raw)
         require(raw and "\\" not in raw and "\x00" not in raw and ":" not in raw and not path.is_absolute()
                 and all(p not in ("", ".", "..") for p in raw.rstrip("/").split("/"))
-                and path.parts[0] == FOLDER, "ZIP 路径越界或插件目录错误")
-        require(raw.casefold().rstrip("/") not in seen, "ZIP 存在重复路径")
+                and path.parts[0] == FOLDER, t('ZIP 路径越界或插件目录错误', 'ZIP path escapes the destination or uses the wrong plugin directory'))
+        require(raw.casefold().rstrip("/") not in seen, t('ZIP 存在重复路径', 'ZIP contains duplicate paths'))
         seen.add(raw.casefold().rstrip("/"))
         mode = item.external_attr >> 16
-        require(stat.S_IFMT(mode) in (0, stat.S_IFREG, stat.S_IFDIR) and not mode & 0o7000 and not item.flag_bits & 1, "ZIP 含链接、特殊权限、特殊文件或加密成员")
+        require(stat.S_IFMT(mode) in (0, stat.S_IFREG, stat.S_IFDIR) and not mode & 0o7000 and not item.flag_bits & 1, t('ZIP 含链接、特殊权限、特殊文件或加密成员', 'ZIP contains links, special permissions, special files or encrypted entries'))
         if item.is_dir():
             continue
-        require(len(path.parts) > 1 and not stat.S_ISDIR(mode), "ZIP 文件类型异常")
+        require(len(path.parts) > 1 and not stat.S_ISDIR(mode), t('ZIP 文件类型异常', 'Unexpected ZIP entry type'))
         total += item.file_size
         relative = "/".join(path.parts[1:])
         with bundle.open(item) as stream:
@@ -233,12 +246,12 @@ def _inspect_zip(bundle):
         files[relative] = {"sha256": sha, "size": item.file_size, "executable": bool(mode & 0o111)}
         infos[relative] = item
     for name in files:
-        require(not any(str(parent) in files for parent in PurePosixPath(name).parents if str(parent) != "."), "ZIP 文件与目录冲突")
+        require(not any(str(parent) in files for parent in PurePosixPath(name).parents if str(parent) != "."), t('ZIP 文件与目录冲突', 'ZIP contains conflicting file and directory paths'))
     return files, infos
 
 
 def _read_zip_json(bundle, infos, name):
-    require(name in infos, f"ZIP 缺少 {name}")
+    require(name in infos, f"{t('ZIP 缺少 ', 'ZIP is missing ')}{name}")
     return json.loads(bundle.read(infos[name]))
 
 
@@ -248,10 +261,10 @@ def validate_backup(archive, expected_version=None):
         files, infos = _inspect_zip(bundle)
         plugin = _read_zip_json(bundle, infos, "plugin.json")
         package = _read_zip_json(bundle, infos, "package.json")
-        require(plugin.get("name") == NAME, "旧插件身份不匹配")
+        require(plugin.get("name") == NAME, t('旧插件身份不匹配', 'Existing plugin identity does not match'))
         version = package.get("version")
         version_tag("v" + str(version))
-        require(expected_version is None or version == expected_version, "包内版本与旧插件版本不一致")
+        require(expected_version is None or version == expected_version, t('包内版本与旧插件版本不一致', 'Package version does not match the existing plugin version'))
         return {"name": plugin["name"], "version": version, "files": files}
 
 
@@ -261,36 +274,36 @@ def validate_package(archive, expected_version=None):
         plugin = _read_zip_json(bundle, infos, "plugin.json")
         package = _read_zip_json(bundle, infos, "package.json")
         runtime = _read_zip_json(bundle, infos, "bin/runtime.json")
-        require(plugin.get("name") == NAME and plugin.get("api_version") == 1 and plugin.get("flags") == [], "插件身份/API/权限不匹配")
+        require(plugin.get("name") == NAME and plugin.get("api_version") == 1 and plugin.get("flags") == [], t('插件身份/API/权限不匹配', 'Plugin identity, API version or permissions do not match'))
         version = package.get("version")
         version_tag("v" + str(version))
-        require(package.get("name") == "@patchhub/decky" and package.get("type") == "module" and not package.get("remote_binary"), "插件 package.json 不匹配")
-        require(expected_version is None or version == expected_version, "包内版本与 Release Tag 不一致")
+        require(package.get("name") == "@patchhub/decky" and package.get("type") == "module" and not package.get("remote_binary"), t('插件 package.json 不匹配', 'Plugin package.json does not match'))
+        require(expected_version is None or version == expected_version, t('包内版本与 Release Tag 不一致', 'Package version does not match the release tag'))
         required = {"main.py", "dist/index.js"}
         missing = sorted(required - files.keys())
-        require(not missing, f"插件运行文件不完整：{', '.join(missing)}")
+        require(not missing, f"{t('插件运行文件不完整：', 'Plugin runtime files are incomplete: ')}{', '.join(missing)}")
         binaries = runtime.get("files")
-        require(isinstance(binaries, list) and len(binaries) >= 1, "runtime 清单不完整")
+        require(isinstance(binaries, list) and len(binaries) >= 1, t('runtime 清单不完整', 'Runtime manifest is incomplete'))
         for entry in binaries:
-            require(isinstance(entry, dict) and isinstance(entry.get("path"), str) and entry["path"], "runtime 清单格式异常")
+            require(isinstance(entry, dict) and isinstance(entry.get("path"), str) and entry["path"], t('runtime 清单格式异常', 'Invalid runtime manifest format'))
             name = entry["path"]
-            require(name in files and files[name]["size"] == entry.get("size") and files[name]["sha256"] == entry.get("sha256") and files[name]["executable"], "runtime 哈希/大小/权限不匹配")
+            require(name in files and files[name]["size"] == entry.get("size") and files[name]["sha256"] == entry.get("sha256") and files[name]["executable"], t('runtime 哈希/大小/权限不匹配', 'Runtime hash, size or permissions do not match'))
             with bundle.open(infos[name]) as stream:
                 header = stream.read(20)
-            require(len(header) == 20 and header[:7] == b"\x7fELF\x02\x01\x01" and struct.unpack("<H", header[18:20])[0] == 62, "runtime 必须是 Linux x86-64 ELF")
+            require(len(header) == 20 and header[:7] == b"\x7fELF\x02\x01\x01" and struct.unpack("<H", header[18:20])[0] == 62, t('runtime 必须是 Linux x86-64 ELF', 'Runtime must be a Linux x86-64 ELF executable'))
         return {"name": plugin["name"], "version": version, "files": files}
 
 
 def tree_manifest(root):
     no_links(root)
-    require(root.is_dir(), "插件目录不存在")
+    require(root.is_dir(), t('插件目录不存在', 'Plugin directory does not exist'))
     result = {}
     for path in sorted(root.rglob("*")):
         no_links(path)
         mode = path.stat().st_mode
-        require(stat.S_ISDIR(mode) or stat.S_ISREG(mode), "插件含特殊文件")
+        require(stat.S_ISDIR(mode) or stat.S_ISREG(mode), t('插件含特殊文件', 'Plugin contains special files'))
         if path.is_file():
-            require(path.stat().st_nlink == 1, "插件含硬链接")
+            require(path.stat().st_nlink == 1, t('插件含硬链接', 'Plugin contains hard links'))
             result[path.relative_to(root).as_posix()] = {"sha256": digest(path), "size": path.stat().st_size, "executable": bool(mode & 0o111)}
     return result
 
@@ -300,15 +313,15 @@ def verify_files(root, expected):
     # Python may create bytecode while Loader imports the verified sources.
     actual = {key: value for key, value in actual.items() if "__pycache__" not in PurePosixPath(key).parts}
     expected = {key: value for key, value in expected.items() if "__pycache__" not in PurePosixPath(key).parts}
-    require(actual.keys() == expected.keys(), "正式插件文件清单不一致")
+    require(actual.keys() == expected.keys(), t('正式插件文件清单不一致', 'Installed plugin file manifest does not match'))
     for name, value in expected.items():
-        require(actual[name]["size"] == value["size"] and actual[name]["sha256"] == value["sha256"], f"正式文件校验失败：{name}")
-        require(not value["executable"] or actual[name]["executable"], f"正式文件缺少执行权限：{name}")
+        require(actual[name]["size"] == value["size"] and actual[name]["sha256"] == value["sha256"], f"{t('正式文件校验失败：', 'Installed file verification failed: ')}{name}")
+        require(not value["executable"] or actual[name]["executable"], f"{t('正式文件缺少执行权限：', 'Installed file is missing executable permission: ')}{name}")
 
 
 def backup_plugin(root, output):
     manifest = tree_manifest(root)
-    require(json_read(root / "plugin.json").get("name") == NAME, "旧插件身份不匹配")
+    require(json_read(root / "plugin.json").get("name") == NAME, t('旧插件身份不匹配', 'Existing plugin identity does not match'))
     version = json_read(root / "package.json")["version"]
     with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as bundle:
         for name in manifest:
@@ -320,10 +333,10 @@ def backup_plugin(root, output):
             info.external_attr = (stat.S_IFREG | stat.S_IMODE(source.stat().st_mode)) << 16
             info.compress_type = zipfile.ZIP_DEFLATED
             bundle.writestr(info, source.read_bytes())
-    require(tree_manifest(root) == manifest, "备份时旧插件发生变化")
+    require(tree_manifest(root) == manifest, t('备份时旧插件发生变化', 'The existing plugin changed while it was being backed up'))
     validated = validate_backup(output, version)
     expected_files = {name: value for name, value in manifest.items() if "__pycache__" not in PurePosixPath(name).parts}
-    require(validated["files"] == expected_files, "备份包清单与旧插件不一致")
+    require(validated["files"] == expected_files, t('备份包清单与旧插件不一致', 'Backup manifest does not match the existing plugin'))
     with output.open("rb") as stream:
         os.fsync(stream.fileno())
     return {"name": validated["name"], "version": version, "files": validated["files"], "sha256": digest(output)}
@@ -332,20 +345,20 @@ def backup_plugin(root, output):
 def cleanup(work):
     """Only remove the installer's fixed, private workspace; never follow links."""
     no_links(work)
-    require(work.name == "patchhub-decky-install", "清理目录错误")
+    require(work.name == "patchhub-decky-install", t('清理目录错误', 'Incorrect cleanup directory'))
     if not work.exists():
         return
-    require(work.is_dir(), "清理目标不是目录")
+    require(work.is_dir(), t('清理目标不是目录', 'Cleanup target is not a directory'))
     for path in work.rglob("*"):
         no_links(path)
-        require(path.is_file() and path.stat().st_nlink == 1, "暂存目录有非预期成员，拒绝清理")
-        require(path.name in {"journal.json", "journal.tmp", "package.zip", "rollback.zip"} and path.parent == work, "暂存目录有非预期文件")
+        require(path.is_file() and path.stat().st_nlink == 1, t('暂存目录有非预期成员，拒绝清理', 'Staging directory contains unexpected entries; cleanup was refused'))
+        require(path.name in {"journal.json", "journal.tmp", "package.zip", "rollback.zip"} and path.parent == work, t('暂存目录有非预期文件', 'Staging directory contains unexpected files'))
     for attempt in range(3):
         try:
             for path in work.iterdir():
                 no_links(path).unlink()
             work.rmdir()
-            require(not work.exists(), "清理后目录仍然存在")
+            require(not work.exists(), t('清理后目录仍然存在', 'Directory still exists after cleanup'))
             return
         except OSError:
             if attempt == 2:
@@ -370,26 +383,26 @@ class CDP:
         with opener.open(f"http://127.0.0.1:{self.port}/json/list", timeout=self.timeout) as response:
             tabs = json.loads(response.read(2 * 1024 * 1024))
         tabs = [tab for tab in tabs if tab.get("title") == "SharedJSContext"]
-        require(len(tabs) == 1, "未找到唯一 Steam SharedJSContext；请启动 Steam 并启用 CEF 调试")
+        require(len(tabs) == 1, t('未找到唯一 Steam SharedJSContext；请启动 Steam 并启用 CEF 调试', 'Could not find exactly one Steam SharedJSContext. Start Steam and enable CEF debugging'))
         url = urllib.parse.urlsplit(tabs[0]["webSocketDebuggerUrl"])
-        require(url.scheme == "ws" and url.hostname in ("localhost", "127.0.0.1", "::1") and not url.username and not url.fragment, "CEF WebSocket 地址异常")
+        require(url.scheme == "ws" and url.hostname in ("localhost", "127.0.0.1", "::1") and not url.username and not url.fragment, t('CEF WebSocket 地址异常', 'Unexpected CEF WebSocket address'))
         self.sock = socket.create_connection(("127.0.0.1", self.port), self.timeout)
         nonce = base64.b64encode(os.urandom(16)).decode()
         target = url.path + (("?" + url.query) if url.query else "")
-        require("\r" not in target and "\n" not in target, "CEF 路径异常")
+        require("\r" not in target and "\n" not in target, t('CEF 路径异常', 'Unexpected CEF path'))
         self.sock.sendall((f"GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {nonce}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
         header = b""
         while not header.endswith(b"\r\n\r\n"):
             header += self._read(1)
-            require(len(header) < 16384, "CEF 握手响应过大")
+            require(len(header) < 16384, t('CEF 握手响应过大', 'CEF handshake response is too large'))
         expected = base64.b64encode(hashlib.sha1((nonce + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
-        require(header.startswith(b"HTTP/1.1 101 ") and f"sec-websocket-accept: {expected}".lower() in header.decode().lower(), "CEF WebSocket 握手失败")
+        require(header.startswith(b"HTTP/1.1 101 ") and f"sec-websocket-accept: {expected}".lower() in header.decode().lower(), t('CEF WebSocket 握手失败', 'CEF WebSocket handshake failed'))
 
     def _read(self, size):
         result = bytearray()
         while len(result) < size:
             block = self.sock.recv(size - len(result))
-            require(block, "CEF 连接已断开")
+            require(block, t('CEF 连接已断开', 'CEF connection disconnected'))
             result.extend(block)
         return bytes(result)
 
@@ -405,22 +418,22 @@ class CDP:
             first, second = self._read(2)
             opcode = first & 15
             length = second & 127
-            require(not second & 128 and not first & 0x70, "CEF 帧格式异常")
+            require(not second & 128 and not first & 0x70, t('CEF 帧格式异常', 'Invalid CEF frame format'))
             if length == 126:
                 length = struct.unpack("!H", self._read(2))[0]
             elif length == 127:
                 length = struct.unpack("!Q", self._read(8))[0]
             total += length
-            require(total <= 8 * 1024 * 1024, "CEF 响应过大")
+            require(total <= 8 * 1024 * 1024, t('CEF 响应过大', 'CEF response is too large'))
             data = self._read(length)
             if opcode == 8:
-                raise InstallError("CEF 连接已关闭")
+                raise InstallError(t('CEF 连接已关闭', 'CEF connection closed'))
             if opcode == 9:
                 self._send(data, 10)
                 continue
             if opcode == 10:
                 continue
-            require(opcode in (0, 1), "CEF 帧类型异常")
+            require(opcode in (0, 1), t('CEF 帧类型异常', 'Unexpected CEF frame type'))
             chunks.append(data)
             if first & 128:
                 return json.loads(b"".join(chunks))
@@ -435,14 +448,14 @@ class CDP:
             message = self._message()
             if message.get("id") != self.sequence:
                 continue
-            require("error" not in message, "CEF 调用失败")
+            require("error" not in message, t('CEF 调用失败', 'CEF call failed'))
             result = message["result"]
             if "exceptionDetails" in result:
                 details = result["exceptionDetails"]
-                reason = details.get("exception", {}).get("description", details.get("text", "未知错误")).splitlines()[0][:200]
-                raise InstallError("Steam/Loader 接口调用失败：" + reason)
+                reason = details.get("exception", {}).get("description", details.get("text", t('未知错误', 'Unknown error'))).splitlines()[0][:200]
+                raise InstallError(t('Steam/Loader 接口调用失败：', 'Steam/Loader API call failed: ') + reason)
             return result.get("result", {}).get("value")
-        raise InstallError("CEF 调用超时")
+        raise InstallError(t('CEF 调用超时', 'CEF call timed out'))
 
 
 # No token access and no Loader WebSocket creation. Every write has a durable
@@ -616,7 +629,7 @@ BRIDGE = r"""async (op, a) => {
 def loader_identity():
     result = subprocess.run(["systemctl", "show", "plugin_loader", "--property=MainPID,ActiveState"], check=True, capture_output=True, text=True, timeout=10)
     values = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
-    require(values.get("ActiveState") == "active" and values.get("MainPID", "0").isdigit() and int(values["MainPID"]) > 0, "Decky Loader 服务未运行")
+    require(values.get("ActiveState") == "active" and values.get("MainPID", "0").isdigit() and int(values["MainPID"]) > 0, t('Decky Loader 服务未运行', 'Decky Loader service is not running'))
     pid = values["MainPID"]
     start = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
     boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
@@ -627,16 +640,16 @@ def loader_root():
     """Recognize the packaged systemd layout; reject unparsed configurations."""
     result = subprocess.run(["systemctl", "show", "plugin_loader", "--property=Environment,EnvironmentFiles,ExecStart"], check=True, capture_output=True, text=True, timeout=10)
     values = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
-    require(not values.get("EnvironmentFiles"), "当前 Loader 使用额外环境文件，无法确认插件根目录")
+    require(not values.get("EnvironmentFiles"), t('当前 Loader 使用额外环境文件，无法确认插件根目录', 'Loader uses additional environment files; its plugin root cannot be confirmed'))
     environment = dict(item.split("=", 1) for item in shlex.split(values.get("Environment", "")) if "=" in item)
     root = environment.get("PRIVILEGED_PATH") or environment.get("UNPRIVILEGED_PATH")
     if not root and environment.get("PLUGIN_PATH"):
         root = str(Path(environment["PLUGIN_PATH"]).parent)
     if not root:
         match = re.search(r"(?:^|[ {])path=([^ ;]+)", values.get("ExecStart", ""))
-        require(match is not None and Path(match[1]).name == "PluginLoader" and Path(match[1]).parent.name == "service", "无法确认 Loader 的标准安装根目录")
+        require(match is not None and Path(match[1]).name == "PluginLoader" and Path(match[1]).parent.name == "service", t('无法确认 Loader 的标准安装根目录', 'Could not confirm the standard Loader installation root'))
         root = str(Path(match[1]).parent.parent)
-    require(Path(root).is_absolute() and "%" not in root and "$" not in root, "Loader 路径配置不受支持")
+    require(Path(root).is_absolute() and "%" not in root and "$" not in root, t('Loader 路径配置不受支持', 'Loader path configuration is unsupported'))
     return no_links(Path(root))
 
 
@@ -655,9 +668,9 @@ class Loader:
         try:
             while True:
                 status = self.call('status', id=identity)
-                require(status['known'], '取消收尾执行上下文已丢失')
+                require(status['known'], t('取消收尾执行上下文已丢失', 'The cancellation cleanup execution context was lost'))
                 if status['done']:
-                    require(status['ok'], '更新前取消收尾失败：' + str(status.get('error')))
+                    require(status['ok'], t('更新前取消收尾失败：', 'Task cancellation cleanup failed before updating: ') + str(status.get('error')))
                     return
                 time.sleep(.5)
         finally:
@@ -685,7 +698,7 @@ class Loader:
                         return {"ok": False, "done": True, "known": False}
             except (OSError, InstallError):
                 self.cdp.close()
-            require(time.monotonic() < deadline, "无法确认 Loader 已停止写入；保留必要恢复材料，下次运行自动继续")
+            require(time.monotonic() < deadline, t('无法确认 Loader 已停止写入；保留必要恢复材料，下次运行自动继续', 'Could not confirm that Loader stopped writing. Recovery files have been kept; the next run will resume automatically'))
             time.sleep(.5)
 
     def mutate(self, state, **operation):
@@ -695,7 +708,7 @@ class Loader:
         identity = state.data["pending"]["id"]
         self.call("launch", id=identity, **operation)
         status = self.settle(state.data)
-        require(status and status.get("ok"), "Loader 操作失败：" + str((status or {}).get("error") or "结果未确认"))
+        require(status and status.get("ok"), t('Loader 操作失败：', 'Loader operation failed: ') + str((status or {}).get("error") or t('结果未确认', 'Result unconfirmed')))
         state.data.pop("pending", None)
         state.save()
         # Persist completion before forgetting the live promise. A crash must
@@ -712,7 +725,7 @@ class Loader:
                 return
             except (InstallError, OSError):
                 self.cdp.close()
-                require(time.monotonic() < deadline, "重载后版本、插件实例、HTTP 或 RPC 验证未通过")
+                require(time.monotonic() < deadline, t('重载后版本、插件实例、HTTP 或 RPC 验证未通过', 'Version, plugin instance, HTTP or RPC verification failed after reloading'))
                 time.sleep(.5)
 
 
@@ -740,12 +753,12 @@ class Installer:
             self.loader.call("release", id=state.data["guard_id"])
 
     def finish(self, state):
-        status = {"prepared": "正式插件未变", "complete": "新版已验证", "restored": "安装前状态已恢复"}[state.data["phase"]]
+        status = {"prepared": t('正式插件未变', 'The installed plugin is unchanged'), "complete": t('新版已验证', 'The new version has been verified'), "restored": t('安装前状态已恢复', 'The previous installation state has been restored')}[state.data["phase"]]
         try:
             self.release_guard(state)
             cleanup(self.work)
         except (OSError, InstallError) as error:
-            raise InstallError(f"{status}，临时材料或界面保护清理尚未完成；下次运行自动重试（{error}）") from error
+            raise InstallError(f"{status}{t('，临时材料或界面保护清理尚未完成；下次运行自动重试（', '; temporary files or interface protection have not been fully cleaned up. The next run will retry automatically (')}{error}）") from error
 
     def recover(self):
         journal = self.work / "journal.json"
@@ -753,14 +766,14 @@ class Installer:
             cleanup(self.work)
             return
         state = State(self.work, json_read(journal))
-        require(state.data.get("schema") == 1 and state.data.get("plugin") == str(self.plugin), "恢复记录与目标目录不匹配")
+        require(state.data.get("schema") == 1 and state.data.get("plugin") == str(self.plugin), t('恢复记录与目标目录不匹配', 'Recovery record does not match the destination directory'))
         phase = state.data["phase"]
         if phase in ("prepared", "complete", "restored"):
             self.finish(state)
             return
-        require(phase in ("installing", "restoring"), "未知恢复阶段")
+        require(phase in ("installing", "restoring"), t('未知恢复阶段', 'Unknown recovery stage'))
         update_progress('applying', 'recovering')
-        require(self.loader.root() / "plugins" / FOLDER == self.plugin, "Loader 插件根目录已变化，保留恢复材料")
+        require(self.loader.root() / "plugins" / FOLDER == self.plugin, t('Loader 插件根目录已变化，保留恢复材料', 'The Loader plugin root changed; recovery files have been kept'))
         self.loader.settle(state.data)
         state.data.pop("pending", None)
         state.save()
@@ -785,9 +798,9 @@ class Installer:
             self.loader.call("tasks")
         if original:
             archive = no_links(self.work / "rollback.zip")
-            require(digest(archive) == original["sha256"], "唯一回滚包哈希异常，保留恢复材料")
+            require(digest(archive) == original["sha256"], t('唯一回滚包哈希异常，保留恢复材料', 'The rollback package hash is invalid; recovery files have been kept'))
             package = validate_backup(archive, original["version"])
-            require(package["files"] == original["files"], "回滚包清单异常")
+            require(package["files"] == original["files"], t('回滚包清单异常', 'Invalid rollback package manifest'))
             self.loader.mutate(state, kind="install", name=package["name"], artifact=archive.as_uri(), version=original["version"], hash=original["sha256"], installType=1, checkTasks=False)
             self.restore_settings(state)
             verify_files(self.plugin, original["files"])
@@ -795,10 +808,10 @@ class Installer:
         else:
             if self.plugin.exists() or probe["plugins"]:
                 # Do not uninstall an unrelated directory or plugin.
-                require(self.plugin.is_dir() and json_read(self.plugin / "plugin.json").get("name") == NAME, "首次安装失败后的目录身份无法确认")
+                require(self.plugin.is_dir() and json_read(self.plugin / "plugin.json").get("name") == NAME, t('首次安装失败后的目录身份无法确认', 'Could not confirm the directory identity after the initial installation failed'))
                 self.loader.mutate(state, kind="uninstall")
             self.restore_settings(state)
-            require(not self.plugin.exists(), "首次安装的文件尚未移除")
+            require(not self.plugin.exists(), t('首次安装的文件尚未移除', 'Files from the initial installation have not been removed yet'))
             self.loader.verify(self.work, {}, present=False)
         state.data["phase"] = "restored"
         state.save()
@@ -806,17 +819,17 @@ class Installer:
 
     def install(self, package, yes=False, confirm=None):
         probe = self.loader.call("probe")
-        require(Path(probe["user"]["path"]).resolve() == Path.home().resolve(), "Steam 用户与终端用户不同")
-        require(len(probe["plugins"]) == int(self.plugin.exists()), "Loader 与插件目录状态不一致")
+        require(Path(probe["user"]["path"]).resolve() == Path.home().resolve(), t('Steam 用户与终端用户不同', 'The Steam user and terminal user are different'))
+        require(len(probe["plugins"]) == int(self.plugin.exists()), t('Loader 与插件目录状态不一致', 'Loader state does not match the plugin directory'))
         disabled = bool(probe["plugins"] and probe["plugins"][0].get("disabled"))
-        require(not disabled and NAME not in probe["settings"]["disabled_plugins"], "插件已禁用，无法确认运行中任务；请先在 Decky 启用后再更新")
+        require(not disabled and NAME not in probe["settings"]["disabled_plugins"], t('插件已禁用，无法确认运行中任务；请先在 Decky 启用后再更新', 'The plugin is disabled, so running tasks cannot be checked. Enable it in Decky before updating'))
         if self.plugin.exists():
             self.loader.call("tasks")
-            require(len(probe["instances"]) == 1 and probe["instances"][0].get("valid"), "当前插件前端实例异常")
-        old_version = probe["plugins"][0].get("version") if probe["plugins"] else "未安装"
+            require(len(probe["instances"]) == 1 and probe["instances"][0].get("valid"), t('当前插件前端实例异常', 'Unexpected current plugin frontend instance'))
+        old_version = probe["plugins"][0].get("version") if probe["plugins"] else t('未安装', 'Not installed')
         print(f"PatchHub：{old_version} → {package['version']}")
         if not yes:
-            prompt = "通过 Decky 安装此版本？[y/N] "
+            prompt = t('通过 Decky 安装此版本？[y/N] ', 'Install this version through Decky? [y/N] ')
             if confirm is not None:
                 answer = confirm(prompt)
             elif sys.stdin.isatty():
@@ -828,12 +841,12 @@ class Installer:
                         terminal.flush()
                         answer = terminal.readline()
                 except OSError as error:
-                    raise InstallError("非交互终端需要显式传入 --yes") from error
-            require(answer.strip().lower() in ("y", "yes"), "已取消")
+                    raise InstallError(t('非交互终端需要显式传入 --yes', 'An unattended terminal requires an explicit --yes option')) from error
+            require(answer.strip().lower() in ("y", "yes"), t('已取消', 'Canceled'))
         update_progress('applying', 'backing_up')
         original = backup_plugin(self.plugin, self.work / "rollback.zip") if self.plugin.exists() else None
         if original:
-            require(original["version"] == old_version, "运行版本与旧包版本不一致")
+            require(original["version"] == old_version, t('运行版本与旧包版本不一致', 'Running version does not match the existing package version'))
             original["disabled"] = disabled
         state = State(self.work, {"schema": 1, "plugin": str(self.plugin), "phase": "prepared", "original": original, "settings": probe["settings"], "target": package, "guard_id": secrets.token_hex(16)})
         try:
@@ -861,7 +874,7 @@ class Installer:
                 self.recover()
             if state.data["phase"] == "complete":
                 return  # Verified installation; the automatic cleanup retry passed.
-            raise InstallError(f"安装未完成（{error or '已取消'}）；已恢复安装前状态并清理本次材料") from error
+            raise InstallError(f"{t('安装未完成（', 'Installation incomplete (')}{error or t('已取消', 'Canceled')}{t('）；已恢复安装前状态并清理本次材料', '); the previous installation state was restored and temporary files were cleared')}") from error
 
 
 @contextlib.contextmanager
@@ -885,20 +898,20 @@ def workspace_lock(cache):
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
-            raise InstallError("另一个终端安装器正在运行") from error
+            raise InstallError(t('另一个终端安装器正在运行', 'Another terminal installer is running')) from error
         yield
     finally:
         os.close(fd)
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="在 Steam Deck 上通过 Decky 安装/更新 PatchHub（Python 3.10+，Steam/Decky 已运行）")
-    parser.add_argument("--version", type=version_tag, help="指定 Release Tag；省略时使用最新正式版")
-    parser.add_argument("--yes", action="store_true", help="显式同意无人交互安装")
-    parser.add_argument("--check", action="store_true", help="只下载并校验，不操作 Loader")
-    parser.add_argument("--recover", action="store_true", help="只续做上次恢复和清理，不开始新安装")
-    parser.add_argument("--cef-port", type=int, default=8080, help="本机 Steam CEF 调试端口（默认 8080）")
-    parser.add_argument("--homebrew", type=Path, default=Path.home() / "homebrew", help="Decky homebrew 目录；必须与 Loader 实际目录一致")
+    parser = argparse.ArgumentParser(description=t('在 Steam Deck 上通过 Decky 安装/更新 PatchHub（Python 3.10+，Steam/Decky 已运行）', 'Install or update PatchHub through Decky on Steam Deck (Python 3.10+, with Steam and Decky running)'))
+    parser.add_argument("--version", type=version_tag, help=t('指定 Release Tag；省略时使用最新正式版', 'Specify a release tag; defaults to the latest stable release'))
+    parser.add_argument("--yes", action="store_true", help=t('显式同意无人交互安装', 'Explicitly consent to unattended installation'))
+    parser.add_argument("--check", action="store_true", help=t('只下载并校验，不操作 Loader', 'Download and verify only; do not change Loader'))
+    parser.add_argument("--recover", action="store_true", help=t('只续做上次恢复和清理，不开始新安装', 'Resume previous recovery and cleanup only; do not start a new installation'))
+    parser.add_argument("--cef-port", type=int, default=8080, help=t('本机 Steam CEF 调试端口（默认 8080）', 'Local Steam CEF debugging port (default: 8080)'))
+    parser.add_argument("--homebrew", type=Path, default=Path.home() / "homebrew", help=t('Decky homebrew 目录；必须与 Loader 实际目录一致', 'Decky homebrew directory; must match the actual Loader directory'))
     parser.add_argument('--gui-request', type=Path, help=argparse.SUPPRESS)
     options = parser.parse_args(argv)
     gui = json_read(options.gui_request) if options.gui_request else None
@@ -911,10 +924,10 @@ def main(argv=None):
         UPDATE_PROGRESS = lambda value: atomic_json(Path(gui['status']), value)
         expected_size = gui.get('candidate', {}).get('asset', {}).get('size', 0)
         DOWNLOAD_PROGRESS = lambda size, total, url: download_progress(size, total, url, expected_size)
-    require(sys.version_info >= (3, 10) and sys.platform == "linux", "请使用 Steam Deck 上的 Python 3.10+ 运行")
-    require(os.geteuid() != 0, "请以 Steam 用户运行，不要使用 sudo")
-    require(not options.recover or (not options.version and not options.check and not options.yes), "--recover 不能与版本、安装或检查参数组合")
-    require(1 <= options.cef_port <= 65535, "CEF 端口无效")
+    require(sys.version_info >= (3, 10) and sys.platform == "linux", t('请使用 Steam Deck 上的 Python 3.10+ 运行', 'Run this with Python 3.10 or later on Steam Deck'))
+    require(os.geteuid() != 0, t('请以 Steam 用户运行，不要使用 sudo', 'Run as the Steam user, without sudo'))
+    require(not options.recover or (not options.version and not options.check and not options.yes), t('--recover 不能与版本、安装或检查参数组合', '--recover cannot be combined with version, installation or check options'))
+    require(1 <= options.cef_port <= 65535, t('CEF 端口无效', 'Invalid CEF port'))
     cache = no_links(Path.home() / ".cache")
     work = cache / "patchhub-decky-install"
     plugin = no_links(options.homebrew.absolute() / "plugins" / FOLDER)
@@ -931,16 +944,16 @@ def main(argv=None):
             return
         if work.exists():
             no_links(work)
-            require(work.is_dir() and work.stat().st_uid == os.geteuid() and stat.S_IMODE(work.stat().st_mode) == 0o700, "恢复目录所有者/权限异常")
-            print("先续做上次恢复与清理…")
+            require(work.is_dir() and work.stat().st_uid == os.geteuid() and stat.S_IMODE(work.stat().st_mode) == 0o700, t('恢复目录所有者/权限异常', 'Unexpected recovery directory owner or permissions'))
+            print(t('先续做上次恢复与清理…', 'Resuming previous recovery and cleanup first…'))
             with recovery_signals():
                 installer.recover()
         if options.recover:
             if (plugin / 'backend/app_update.py').exists():
                 loader.call('finish_app_update')
             if gui:
-                atomic_json(Path(gui['status']), {'state': 'completed', 'message': '恢复与清理完成'})
-            print("恢复与清理完成。")
+                atomic_json(Path(gui['status']), {'state': 'completed', 'message': t('恢复与清理完成', 'Recovery and cleanup completed')})
+            print(t('恢复与清理完成。', 'Recovery and cleanup completed.'))
             return
         work.mkdir(mode=0o700)
         cache_fd = os.open(cache, os.O_RDONLY | os.O_DIRECTORY)
@@ -963,10 +976,10 @@ def main(argv=None):
             if options.check:
                 with recovery_signals():
                     cleanup(work)
-                print(f"{package['tag']} 校验通过；本次下载与暂存已清理。")
+                print(f"{package['tag']}{t(' 校验通过；本次下载与暂存已清理。', ' passed verification. Downloads and staging files from this run were cleared.')}")
                 return
-            require(plugin.parent.is_dir(), "找不到 Decky 插件目录，请核对 --homebrew")
-            require(loader_root() / "plugins" / FOLDER == plugin, "--homebrew 与 Loader 实际插件根目录不同")
+            require(plugin.parent.is_dir(), t('找不到 Decky 插件目录，请核对 --homebrew', 'Decky plugin directory was not found. Check --homebrew'))
+            require(loader_root() / "plugins" / FOLDER == plugin, t('--homebrew 与 Loader 实际插件根目录不同', '--homebrew does not match the actual Loader plugin root'))
             loader.identity()
             if gui:
                 update_progress('preparing', 'cancelling')
@@ -977,7 +990,7 @@ def main(argv=None):
                 loader.call('finish_app_update')
             if gui:
                 reload_client_ui(loader, gui, options.version)
-            print(f"{package['tag']} 安装及运行验证通过；本次备份、下载与恢复记录已清理。")
+            print(f"{package['tag']}{t(' 安装及运行验证通过；本次备份、下载与恢复记录已清理。', ' installed and passed runtime verification. Backups, downloads and recovery records from this run were cleared.')}")
         finally:
             loader.cdp.close()
             # Never clean a journal that still requires recovery.
@@ -994,12 +1007,12 @@ if __name__ == "__main__":
             try:
                 request = json_read(Path(sys.argv[sys.argv.index('--gui-request') + 1]))
                 result = ({'state': 'completed', 'version': request['installed_version'], 'percent': 100,
-                           'restart': 'failed', 'restart_error': str(error) or '已取消'}
-                          if request.get('restart_only') else {'state': 'failed', 'error': str(error) or '已取消'})
+                           'restart': 'failed', 'restart_error': str(error) or t('已取消', 'Canceled')}
+                          if request.get('restart_only') else {'state': 'failed', 'error': str(error) or t('已取消', 'Canceled')})
                 atomic_json(Path(request['status']), result)
             except Exception as status_error:
-                print(f'无法写入更新结果：{status_error}', file=sys.stderr)
-        print(f"未完成：{error or '已取消'}。", file=sys.stderr)
+                print(f"{t('无法写入更新结果：', 'Could not write the update result: ')}{status_error}", file=sys.stderr)
+        print(f"{t('未完成：', 'Incomplete: ')}{error or t('已取消', 'Canceled')}。", file=sys.stderr)
         sys.exit(1)
     finally:
         if '--gui-request' in sys.argv:

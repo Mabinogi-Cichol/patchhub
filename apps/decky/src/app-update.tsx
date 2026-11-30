@@ -1,3 +1,4 @@
+import { t } from "@patchhub/ui";
 import { callable, toaster } from '@decky/api';
 import { DialogButton, Field, PanelSection, PanelSectionRow, Navigation } from '@decky/ui';
 import { useEffect, useRef, useState } from 'react';
@@ -34,7 +35,7 @@ export async function waitForAppUpdate() {
   while (true) {
     const value = await status();
     if (!['preparing', 'applying'].includes(value.execution?.state ?? '')) {
-      if (value.needs_recovery) throw new Error('应用更新尚需恢复，请在全局设置中恢复更新');
+      if (value.needs_recovery) throw new Error(t("应用更新尚需恢复，请在全局设置中恢复更新", "The app update needs recovery. Open Settings to recover the update."));
       return;
     }
     await new Promise(resolve => setTimeout(resolve, 500));
@@ -52,7 +53,7 @@ export function startAppUpdateNotifications() {
       if (!active) return;
       const value = await claimNotice();
       if (!active || !value) return;
-      toaster.toast({ title: `发现新版 ${value.tag}`, body: 'PatchHub · 点击查看更新', onClick: () => {
+      toaster.toast({ title: t("发现新版 {0}", "Version {0}", value.tag), body: t("PatchHub · 点击查看更新", "PatchHub · Open update details"), onClick: () => {
         Navigation.Navigate(settingsRoutes.about); Navigation.CloseSideMenus();
       } });
     } catch (error) { console.warn('app_update_notice_failed', error); }
@@ -74,8 +75,8 @@ export function AppUpdatePanel() {
     try {
       const next = await action(); setValue(next);
       if (next.error) throw new Error(next.error);
-      if (next.state === 'up_to_date' && !installing) toaster.toast({ title: '应用更新', body: '当前已是最新正式版。' });
-    } catch (e) { toaster.toast({ title: '应用更新', body: String(e) }); }
+      if (next.state === 'up_to_date' && !installing) toaster.toast({ title: t("应用更新", "App updates"), body: t("当前已是最新正式版。", "You have the latest stable release.") });
+    } catch (e) { toaster.toast({ title: t("应用更新", "App updates"), body: String(e) }); }
     finally { inFlight.current = false; setBusy(false); setStarting(false); }
   };
   const execution = value.execution;
@@ -85,18 +86,18 @@ export function AppUpdatePanel() {
     && execution.restart_context === clientContext;
   const restartFailed = execution?.state === 'completed' && execution.restart === 'failed';
   const label = executing ? updateProgressLabel(starting ? { state: 'preparing', percent: 0 } : execution!)
-    : restarting ? '100% · 正在重新加载界面'
-    : restartFailed ? '重新加载界面'
-    : value.needs_recovery ? '恢复更新'
-    : busy ? '检查中…'
-    : execution?.state === 'failed' ? '更新失败 · 重试'
-    : statusError ? '读取失败 · 重试'
-    : value.error ? '检查失败 · 重试'
-    : value.state === 'available' ? `更新至 ${value.tag}` : '检查更新';
+    : restarting ? t("100% · 正在重新加载界面", "100% · Reloading the interface")
+    : restartFailed ? t("重新加载界面", "Reload interface")
+    : value.needs_recovery ? t("恢复更新", "Recover update")
+    : busy ? t("检查中…", "Checking…")
+    : execution?.state === 'failed' ? t("更新失败 · 重试", "Update failed · Retry")
+    : statusError ? t("读取失败 · 重试", "Could not load · Retry")
+    : value.error ? t("检查失败 · 重试", "Check failed · Retry")
+    : value.state === 'available' ? t("更新至 {0}", "Update to {0}", value.tag) : t("检查更新", "Check for updates");
   const detail = () => {
-    const error = restartFailed ? `更新已安装，界面重新加载失败：${execution?.restart_error}`
-      : execution?.state === 'failed' ? `更新未完成：${execution.error}` : statusError;
-    if (error) toaster.toast({ title: '应用更新', body: error });
+    const error = restartFailed ? t("更新已安装，界面重新加载失败：{0}", "The update was installed, but the interface could not reload: {0}", execution?.restart_error)
+      : execution?.state === 'failed' ? t("更新未完成：{0}", "Update incomplete: {0}", execution.error) : statusError;
+    if (error) toaster.toast({ title: t("应用更新", "App updates"), body: error });
   };
   const act = () => {
     const context = clientContext!;
@@ -107,12 +108,12 @@ export function AppUpdatePanel() {
     else if (value.state === 'available') void work(() => start(value.tag!, context), true);
     else void work(check);
   };
-  return <PanelSection title="应用更新"><PanelSectionRow>
-    <Field label={`当前版本 ${value.current ?? '…'}`} childrenLayout="inline" spacingBetweenLabelAndChild="none">
+  return <PanelSection title={t("应用更新", "App updates")}><PanelSectionRow>
+    <Field label={t("当前版本 {0}", "Current version {0}", value.current ?? '…')} childrenLayout="inline" spacingBetweenLabelAndChild="none">
       {/* Field 把行内容按左右两半分配，固定 minWidth 会溢出到行内边距外；铺满右半才与数值列对齐。 */}
       <DialogButton style={{ width: '100%', minWidth: 0, minHeight: 44, whiteSpace: 'nowrap' }}
         ref={(button: HTMLDivElement | null) => { if (button) setClientContext(button.ownerDocument.defaultView!.performance.timeOrigin); }}
-        aria-label={executing || restarting ? label : `${label}，更新完成后自动重新加载界面`}
+        aria-label={executing || restarting ? label : t("{0}，更新完成后自动重新加载界面", "{0}; the interface will reload when the update finishes", label)}
         aria-disabled={busy || executing || restarting} onClick={act}>
         <span role="status" aria-live="polite">{label}</span>
       </DialogButton>
