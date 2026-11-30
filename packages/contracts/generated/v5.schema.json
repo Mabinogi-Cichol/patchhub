@@ -1024,6 +1024,9 @@
       "oneOf": [
         {
           "properties": {
+            "local_archive": {
+              "type": "null"
+            },
             "manual_download": {
               "type": "null"
             },
@@ -1038,6 +1041,9 @@
         },
         {
           "properties": {
+            "local_archive": {
+              "type": "null"
+            },
             "manual_download": {
               "$ref": "#/$defs/ManualDownloadInput"
             },
@@ -1047,6 +1053,22 @@
           },
           "required": [
             "manual_download"
+          ]
+        },
+        {
+          "properties": {
+            "local_archive": {
+              "$ref": "#/$defs/LocalArchiveInput"
+            },
+            "manual_download": {
+              "type": "null"
+            },
+            "selection_id": {
+              "type": "null"
+            }
+          },
+          "required": [
+            "local_archive"
           ]
         }
       ],
@@ -1060,6 +1082,16 @@
         "instance_id": {
           "type": "string",
           "x-max-utf8-bytes": 16384
+        },
+        "local_archive": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalArchiveInput"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "manual_download": {
           "anyOf": [
@@ -1598,6 +1630,32 @@
       },
       "required": [
         "host"
+      ],
+      "type": "object"
+    },
+    "LocalArchiveFormat": {
+      "enum": [
+        "exe",
+        "zip"
+      ],
+      "type": "string"
+    },
+    "LocalArchiveInput": {
+      "additionalProperties": false,
+      "properties": {
+        "format": {
+          "$ref": "#/$defs/LocalArchiveFormat"
+        },
+        "upload_id": {
+          "maxLength": 36,
+          "minLength": 36,
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "upload_id",
+        "format"
       ],
       "type": "object"
     },

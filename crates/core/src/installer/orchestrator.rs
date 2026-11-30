@@ -408,41 +408,80 @@ pub(crate) fn execute_zip_acquired(
     deps: ZipInstallDeps<'_>,
     acquired: Option<acquire::AcquiredArchive>,
 ) -> ZipTaskResult<super::InstallExecution> {
-    let mut warnings = Vec::new();
-    let _claim = claim_request(deps.paths, inputs.request_id, &mut warnings)?;
-    let binding = request_binding(
-        &inputs.game.instance_id,
-        Some(&inputs.selection.selection_id),
-        None,
+    execute_zip_archive(
+        inputs.game,
+        Some(inputs.selection),
         inputs.operation,
+        inputs.request_id,
+        deps,
+        acquired,
+    )
+}
+
+pub(crate) fn execute_zip_archive(
+    game: &GameInstall,
+    selection: Option<&ResolvedZipCandidate>,
+    operation: InstallOperation,
+    request_id: &str,
+    deps: ZipInstallDeps<'_>,
+    acquired: Option<acquire::AcquiredArchive>,
+) -> ZipTaskResult<super::InstallExecution> {
+    let mut warnings = Vec::new();
+    let _claim = claim_request(deps.paths, request_id, &mut warnings)?;
+    let binding = request_binding(
+        &game.instance_id,
+        selection.map(|s| s.selection_id.as_str()),
+        acquired
+            .as_ref()
+            .filter(|_| selection.is_none())
+            .map(|a| a.sha256.as_str()),
+        operation,
         None,
     );
     if let Some(transaction) =
-        begin_extraction_request(deps.paths, inputs.request_id, &binding, &mut warnings)?
+        begin_extraction_request(deps.paths, request_id, &binding, &mut warnings)?
     {
         return Ok(super::InstallExecution::replay(transaction));
     }
     boundary(&deps)?;
-    operation::stage("connecting", None, None);
-    let request = DownloadRequest {
-        url: &inputs.selection.download_url,
-        download_hosts: &inputs.selection.rule.download_hosts,
-        expected_sha256: None,
-        expected_size: None,
-    };
     let acquired = match acquired {
         Some(archive) => archive,
-        None => acquire::acquire_with(deps.transport, &request, deps.paths, deps.cancel, |_, _| {})
-            .map_err(map_download_error)?,
+        None => {
+            let selection = selection.expect("source archive acquisition requires selection");
+            operation::stage("connecting", None, None);
+            let request = DownloadRequest {
+                url: &selection.download_url,
+                download_hosts: &selection.rule.download_hosts,
+                expected_sha256: None,
+                expected_size: None,
+            };
+            acquire::acquire_with(deps.transport, &request, deps.paths, deps.cancel, |_, _| {})
+                .map_err(map_download_error)?
+        }
     };
     warnings.extend(acquired.warnings);
     boundary(&deps)?;
     operation::stage("reading_archive", None, None);
     let mut zip = zip_recipe::open(&acquired.path).map_err(map_recipe_error)?;
-    let members = zip_recipe::plan(&mut zip, &inputs.game.install_path, deps.cancel)
-        .map_err(map_recipe_error)?;
-    let identity =
-        content_identity(inputs.selection, &acquired.sha256, &members).map_err(internal)?;
+    let members =
+        zip_recipe::plan(&mut zip, &game.install_path, deps.cancel).map_err(map_recipe_error)?;
+    let local_release = format!("zip-content-{}", acquired.sha256);
+    let identity = match selection {
+        Some(selection) => content_identity(selection, &acquired.sha256, &members),
+        None => {
+            let mappings: Vec<FileMapping> = members
+                .iter()
+                .map(|member| FileMapping {
+                    source: member.source.clone(),
+                    destination: member.destination.clone(),
+                    original_sha256: None,
+                    installed_sha256: String::new(),
+                })
+                .collect();
+            install::mapping_identity(game.appid, &local_release, "", &acquired.sha256, &mappings)
+        }
+    }
+    .map_err(internal)?;
     let files: Vec<(String, u64)> = members
         .iter()
         .map(|m| (m.destination.clone(), m.size))
@@ -454,11 +493,11 @@ pub(crate) fn execute_zip_acquired(
     boundary(&deps)?;
     let mut plan = install::begin_direct_at(
         deps.paths.root(),
-        inputs.game,
-        &inputs.selection.release_id,
-        Some(&inputs.selection.selection_id),
+        game,
+        selection.map_or(local_release.as_str(), |s| s.release_id.as_str()),
+        selection.map(|s| s.selection_id.as_str()),
         Some(&identity),
-        inputs.operation,
+        operation,
         &files,
         Some(&identity),
     )
@@ -466,13 +505,7 @@ pub(crate) fn execute_zip_acquired(
     for warning in warnings {
         plan.warning(warning);
     }
-    if let Err(error) = record_plan(
-        deps.paths,
-        inputs.request_id,
-        &binding,
-        &plan.plan_id,
-        &identity,
-    ) {
+    if let Err(error) = record_plan(deps.paths, request_id, &binding, &plan.plan_id, &identity) {
         plan.warning(format!("request_history_failed: {error}"));
     }
     let mut wrote = false;
@@ -505,7 +538,7 @@ pub(crate) fn execute_zip_acquired(
     operation::stage("cleanup", None, None);
     record_extraction_terminal(
         deps.paths,
-        inputs.request_id,
+        request_id,
         &binding,
         &identity,
         &mut transaction,

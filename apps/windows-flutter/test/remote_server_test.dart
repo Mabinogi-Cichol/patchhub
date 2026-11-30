@@ -4,13 +4,34 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:patchhub_windows/host/core_client.dart';
+import 'package:patchhub_windows/host/core_paths.dart';
 import 'package:patchhub_windows/host/remote_server.dart';
 import 'package:patchhub_windows/models/app_model.dart';
 
 import 'support/process_fixture_client.dart';
 
 class RemoteClient extends ProcessFixtureClient {
-  RemoteClient([super.scenario = 'normal']);
+  RemoteClient(super.scenario, [this.stateDirectory = '']);
+  final String stateDirectory;
+  @override
+  CorePaths get paths => CorePaths(binary: '', stateDirectory: stateDirectory);
+
+  final games = <Map<String, Object?>>[
+    for (final library in ['library-a', 'library-b', 'missing'])
+      {
+        'game': {
+          'instance_id': '42|$library|$library/common/example',
+          'appid': 42,
+          'name': 'Example',
+          'localized_name': '测试游戏',
+          'availability': library == 'missing'
+              ? 'missing_directory'
+              : 'installed',
+          'library_path': library,
+        },
+        'patches': <Object>[],
+      },
+  ];
   int revision = 1;
   int activeWrites = 0;
   int maxWrites = 0;
@@ -31,6 +52,8 @@ class RemoteClient extends ProcessFixtureClient {
     String method, [
     Map<String, Object?> args = const {},
   ]) async {
+    if (method == 'scan') return {'installs': games, 'diagnostics': <Object>[]};
+    if (method == 'list_transactions') return <Object>[];
     if (method == 'list_sources') {
       return sources.map((source) => {...source}).toList();
     }
@@ -80,6 +103,9 @@ void main() {
   late AppModel model;
   late RemoteServer remote;
   late HttpClient http;
+  late Directory state;
+  const submission = '11111111-2222-4333-8444-555555555555';
+  Directory uploads() => Directory('${state.path}/host-v3/remote-uploads');
 
   Future<({int status, dynamic body})> request(
     String method,
@@ -90,6 +116,7 @@ void main() {
     String? origin,
     bool includeOrigin = true,
     String? host,
+    String? patchFormat,
   }) async {
     final req = await http.openUrl(method, Uri.parse('${remote.url}$path'));
     if (authenticated) {
@@ -102,7 +129,15 @@ void main() {
       req.headers.set('Origin', origin ?? remote.url!);
     }
     if (host != null) req.headers.set(HttpHeaders.hostHeader, host);
-    if (body != null) {
+    if (patchFormat != null) {
+      final bytes = body! as List<int>;
+      req.headers
+        ..contentType = ContentType.binary
+        ..set('X-Patch-Format', patchFormat)
+        ..set('X-Submission-Id', submission);
+      req.contentLength = bytes.length;
+      req.add(bytes);
+    } else if (body != null) {
       req.headers.contentType = ContentType.json;
       req.write(jsonEncode(body));
     }
@@ -117,7 +152,8 @@ void main() {
   }
 
   setUp(() async {
-    client = RemoteClient();
+    state = await Directory.systemTemp.createTemp('patchhub-remote-test-');
+    client = RemoteClient('normal', state.path);
     model = AppModel(client);
     remote = RemoteServer(
       model,
@@ -134,7 +170,156 @@ void main() {
     await model.tasks.shutdown();
     await Future<void>.delayed(Duration.zero);
     model.dispose();
+    await state.delete(recursive: true);
   });
+
+  test(
+    'game IDs distinguish installed instances and survive list refresh',
+    () async {
+      final result = await request('GET', '/api/games');
+      final games = result.body['games'] as List;
+      expect(result.status, 200);
+      expect(games.map((row) => row['game_id']).toSet(), hasLength(2));
+      expect(games.map((row) => row['library']), ['library-a', 'library-b']);
+      expect(games.every((row) => row['name'] == '测试游戏'), true);
+      expect(games.every((row) => !row.containsKey('instance_id')), true);
+      expect((await request('GET', '/api/games')).body, result.body);
+      client.games.removeAt(0);
+      expect((await request('GET', '/api/games')).body['games'], [
+        {'game_id': games.last['game_id'], 'appid': 42, 'name': '测试游戏'},
+      ]);
+    },
+  );
+
+  test('upload starts the shared task and removes its staged file', () async {
+    final games = (await request('GET', '/api/games')).body['games'] as List;
+    final game = games.last;
+    final path = '/api/games/${game['game_id']}/installations';
+    expect(
+      (await request(
+        'POST',
+        path,
+        patchFormat: 'zip',
+        body: <int>[1],
+        origin: 'http://other.local',
+      )).status,
+      403,
+    );
+    expect(
+      (await request(
+        'POST',
+        '/api/games/unknown/installations',
+        patchFormat: 'zip',
+        body: <int>[1],
+      )).status,
+      404,
+    );
+    expect(
+      (await request('POST', path, patchFormat: 'zip', body: <int>[])).status,
+      400,
+    );
+    expect(
+      (await request(
+        'GET',
+        '/api/games/installations/current',
+      )).body['installation']['state'],
+      'upload_failed',
+    );
+    expect(model.tasks.installation, isNull);
+    final result = await request(
+      'POST',
+      path,
+      patchFormat: 'zip',
+      body: <int>[5, 6],
+    );
+    expect(result.status, 202);
+    final task = model.tasks.installation!;
+    expect(
+      task.arguments['instance_id'],
+      client.games[1]['game'] is Map
+          ? (client.games[1]['game'] as Map)['instance_id']
+          : null,
+    );
+    final upload = task.arguments['local_archive'] as Map;
+    expect(upload['format'], 'zip');
+    expect(upload['upload_id'], matches(r'^[0-9a-f-]{36}$'));
+    expect(task.arguments['operation'], 'overwrite');
+    expect(task.arguments['cleanup_policy'], 'disabled');
+    expect(
+      (await File('${uploads().path}/${upload['upload_id']}.zip')
+          .readAsBytes()),
+      [5, 6],
+    );
+    final taskId = result.body['task_id'];
+    expect(
+      (await request(
+        'GET',
+        '/api/games/installations/current',
+      )).body['installation'],
+      {
+        'submission_id': submission,
+        'game': game,
+        'format': 'zip',
+        'state': 'started',
+        'task_id': taskId,
+      },
+    );
+    await task.done;
+    expect(
+      (await request(
+        'GET',
+        '/api/tasks/$taskId',
+      )).body['result']['disposition'],
+      'completed',
+    );
+    await remote.waitForInstallCleanup();
+    expect(await uploads().list().toList(), isEmpty);
+    await remote.stop();
+    await remote.start('127.0.0.1', port: 0);
+    expect((await request('GET', '/api/tasks/$taskId')).status, 404);
+  });
+
+  test(
+    'a stalled upload uses one slot and stopping Remote discards it',
+    () async {
+      final game =
+          ((await request('GET', '/api/games')).body['games'] as List).first;
+      final url = Uri.parse(remote.url!);
+      final path = '/api/games/${game['game_id']}/installations';
+      final socket = await Socket.connect(url.host, url.port);
+      socket.listen((_) {}, onError: (Object _) {});
+      try {
+        socket.write(
+          'POST $path HTTP/1.1\r\nHost: ${url.authority}\r\n'
+          'Authorization: Bearer ${remote.accessKey}\r\nOrigin: $url\r\n'
+          'Content-Type: application/octet-stream\r\nX-Patch-Format: exe\r\n'
+          'X-Submission-Id: $submission\r\nContent-Length: 10\r\n\r\nMZ',
+        );
+        await socket.flush();
+        while ((await request(
+              'GET',
+              '/api/games/installations/current',
+            )).body['installation'] ==
+            null) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(
+          (await request(
+            'POST',
+            path,
+            patchFormat: 'zip',
+            body: <int>[1],
+          )).status,
+          409,
+        );
+        await remote.stop().timeout(const Duration(seconds: 2));
+        expect(model.tasks.installation, isNull);
+        expect(await uploads().list().toList(), isEmpty);
+      } finally {
+        socket.destroy();
+      }
+    },
+  );
 
   test('static pages contain no key; all API reads require the session key and exact host', () async {
     final page = await request('GET', '/', authenticated: false);

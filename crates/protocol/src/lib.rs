@@ -6,7 +6,7 @@ pub use patchhub_core::{
         backup::{BackupCleanupResult, BackupInventory},
         cache::CacheInventory,
         outcome::{CleanupResult, InstallerOutcome},
-        service::{CleanupPolicy, ManualDownloadInput},
+        service::{CleanupPolicy, LocalArchiveInput, ManualDownloadInput},
     },
     projection::{DomainError, InstanceProjection, PreviewReport, ScanReport},
     sources::{
@@ -190,7 +190,7 @@ macro_rules! params { ($name:ident {$($fields:tt)*}) => { #[derive(Debug,Clone,S
 params!(HostParams {});
 params!(ProjectInstancesParams{pub instance_ids:Vec<String>,});
 params!(PreviewParams{pub instance_id:String,#[ts(optional = nullable)]pub selection_id:Option<String>,});
-params!(InstallPatchParams{pub instance_id:String,#[ts(optional = nullable)]pub selection_id:Option<String>,#[ts(optional = nullable)]pub manual_download:Option<ManualDownloadInput>,pub operation:InstallOperation,pub cleanup_policy:CleanupPolicy,});
+params!(InstallPatchParams{pub instance_id:String,#[ts(optional = nullable)]pub selection_id:Option<String>,#[ts(optional = nullable)]pub manual_download:Option<ManualDownloadInput>,#[ts(optional = nullable)]pub local_archive:Option<LocalArchiveInput>,pub operation:InstallOperation,pub cleanup_policy:CleanupPolicy,});
 params!(DiscardPlanParams{pub plan_id:String,});
 params!(ListGameSourcesParams{#[ts(optional = nullable)]pub instance_id:Option<String>,#[ts(optional = nullable)]pub appid:Option<u32>,});
 params!(SetSourceEnabledParams{pub source_id:String,pub enabled:bool,});
@@ -389,7 +389,12 @@ pub fn validate_request(
         if matches!(method, Method::Preview | Method::InstallPatch) {
             let selection = p.get("selection_id").and_then(Value::as_str);
             let manual = p.get("manual_download").filter(|v| !v.is_null());
-            if usize::from(selection.is_some()) + usize::from(manual.is_some()) > 1 {
+            let local = p.get("local_archive").filter(|v| !v.is_null());
+            if usize::from(selection.is_some())
+                + usize::from(manual.is_some())
+                + usize::from(local.is_some())
+                > 1
+            {
                 return Err(ProtocolError::code("invalid_request"));
             }
             if let Some(manual) = manual {
@@ -408,7 +413,14 @@ pub fn validate_request(
                     return Err(ProtocolError::code("invalid_download_url"));
                 }
             }
-            if selection.is_none() && manual.is_none() {
+            if let Some(local) = local {
+                let input: LocalArchiveInput = serde_json::from_value(local.clone())
+                    .map_err(|_| ProtocolError::code("invalid_request"))?;
+                input
+                    .validate()
+                    .map_err(|error| ProtocolError::code(error.code))?;
+            }
+            if selection.is_none() && manual.is_none() && local.is_none() {
                 return Err(ProtocolError::code("selection_required"));
             }
             if let Some(s) = selection {
@@ -1321,6 +1333,12 @@ pub fn schema() -> Value {
     let defs = v["$defs"].as_object_mut().unwrap();
     defs.get_mut("ManualDownloadInput").unwrap()["properties"]["url"]["pattern"] =
         serde_json::json!("^[hH][tT][tT][pP][sS]?://[^/]+");
+    defs.get_mut("LocalArchiveInput").unwrap()["properties"]["upload_id"]["pattern"] =
+        serde_json::json!("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$");
+    defs.get_mut("LocalArchiveInput").unwrap()["properties"]["upload_id"]["minLength"] =
+        serde_json::json!(36);
+    defs.get_mut("LocalArchiveInput").unwrap()["properties"]["upload_id"]["maxLength"] =
+        serde_json::json!(36);
     defs.get_mut("HostInputs").unwrap()["required"] =
         serde_json::json!(["roots", "state_dir", "platform"]);
     defs.get_mut("HostInputs").unwrap()["properties"]["roots"]["maxItems"] = serde_json::json!(32);
@@ -1348,8 +1366,11 @@ pub fn schema() -> Value {
         ]);
         if name == "InstallPatchParams" {
             d["oneOf"][0]["properties"]["manual_download"] = serde_json::json!({"type":"null"});
+            d["oneOf"][0]["properties"]["local_archive"] = serde_json::json!({"type":"null"});
             d["oneOf"].as_array_mut().unwrap().push(serde_json::json!({"required":["manual_download"],"properties":{
-                "manual_download":{"$ref":"#/$defs/ManualDownloadInput"},"selection_id":{"type":"null"}}}));
+                "manual_download":{"$ref":"#/$defs/ManualDownloadInput"},"selection_id":{"type":"null"},"local_archive":{"type":"null"}}}));
+            d["oneOf"].as_array_mut().unwrap().push(serde_json::json!({"required":["local_archive"],"properties":{
+                "local_archive":{"$ref":"#/$defs/LocalArchiveInput"},"selection_id":{"type":"null"},"manual_download":{"type":"null"}}}));
         }
     }
 

@@ -4,10 +4,16 @@ import 'package:window_manager/window_manager.dart';
 import 'source_tasks.dart';
 
 class AppLifecycle extends ChangeNotifier with WindowListener {
-  AppLifecycle({this.tasks, this.onReturnToApp, this.beforeClose});
+  AppLifecycle({
+    this.tasks,
+    this.onReturnToApp,
+    this.beforeClose,
+    this.afterTasksClosed,
+  });
   final AppTasks? tasks;
   final VoidCallback? onReturnToApp;
   final Future<void> Function()? beforeClose;
+  final Future<void> Function()? afterTasksClosed;
   bool closing = false;
   bool readyToExit = false;
   Object? error;
@@ -42,7 +48,9 @@ class AppLifecycle extends ChangeNotifier with WindowListener {
 
   Future<List<String>> shutdown() async {
     await beforeClose?.call();
-    return await tasks?.shutdown() ?? <String>[];
+    final notices = await tasks?.shutdown() ?? <String>[];
+    await afterTasksClosed?.call();
+    return notices;
   }
 
   Future<void> finishExit() async {

@@ -14,7 +14,7 @@
   </header>
   <main class="page-wrapper">
     <div class="container-xl py-4">
-      <h1 class="page-title">全局来源</h1>
+      <h1 class="visually-hidden">PatchHub Remote</h1>
       <div id="notice" role="status" aria-live="polite"></div>
       <section id="login" class="card mt-3">
         <div class="card-body">
@@ -29,6 +29,11 @@
         </div>
       </section>
       <div id="workspace" hidden>
+        <nav class="nav nav-tabs mt-3" aria-label="功能">
+          <button id="sources-tab" class="nav-link active" type="button" aria-current="page">全局来源</button>
+          <button id="games-tab" class="nav-link" type="button">Steam 游戏</button>
+        </nav>
+        <div id="sources-page">
         <div class="d-flex flex-wrap gap-2 my-3">
           <button id="import" class="btn btn-primary">导入脚本来源</button>
           <button id="update-all" class="btn">更新全部</button>
@@ -62,6 +67,31 @@
           <section class="mb-4"><h2 class="h3">索引源</h2><p id="publisher-empty" class="text-secondary">暂无来源</p><div id="publisher"></div></section>
           <section class="mb-4"><h2 class="h3">补查源</h2><p id="fallback_indexer-empty" class="text-secondary">暂无来源</p><div id="fallback_indexer"></div></section>
         </div>
+        </div>
+        <section id="games-page" hidden>
+          <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 my-3">
+            <h2 class="h3 m-0">Steam 游戏</h2><button id="games-refresh" class="btn" type="button">刷新游戏</button>
+          </div>
+          <label class="form-label" for="games-search">搜索游戏名或 AppID</label>
+          <input id="games-search" class="form-control mb-3" type="search">
+          <div id="games-list" class="games-list" aria-label="已安装游戏"></div>
+          <p id="games-empty" class="text-secondary" hidden>没有找到游戏</p>
+          <div id="install-form" class="card mt-3" hidden><div class="card-body">
+            <h3 class="card-title">上传补丁</h3>
+            <p id="selected-game"></p>
+            <label class="form-label" for="patch-file">选择 EXE 或 ZIP 文件</label>
+            <input id="patch-file" class="form-control" type="file" accept=".exe,.zip">
+            <p id="file-summary" class="mt-2"></p>
+            <p>会覆盖游戏目录中的同名文件。</p>
+            <button id="install-submit" class="btn btn-primary" type="button" disabled>上传并安装</button>
+          </div></div>
+          <div id="install-status" class="card mt-3" hidden><div class="card-body">
+            <p id="install-label" role="status" aria-live="polite"></p>
+            <progress id="install-progress" class="w-100" hidden></progress>
+            <p id="install-detail" class="mt-2"></p>
+            <button id="install-action" class="btn" type="button" hidden></button>
+          </div></div>
+        </section>
       </div>
     </div>
   </main>

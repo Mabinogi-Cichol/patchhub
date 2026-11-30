@@ -21,9 +21,10 @@ pub struct Params {
     pub appid: Option<u32>,
     pub state_dir: Option<PathBuf>,
     pub plan_id: Option<String>,
-    /// Source-derived ZIP/EXE selection, mutually exclusive with manual_download.
+    /// Exactly one of selection_id, manual_download and local_archive is used.
     pub selection_id: Option<String>,
     pub manual_download: Option<installer::service::ManualDownloadInput>,
+    pub local_archive: Option<installer::service::LocalArchiveInput>,
     pub operation: install::InstallOperation,
     pub request_id: Option<String>,
     pub cleanup_policy: installer::service::CleanupPolicy,
@@ -61,6 +62,10 @@ impl Params {
             manual_download: v.get("manual_download").filter(|v| !v.is_null()).map(|v| {
                 serde_json::from_value(v.clone()).expect("validated manual download input")
             }),
+            local_archive: v
+                .get("local_archive")
+                .filter(|v| !v.is_null())
+                .map(|v| serde_json::from_value(v.clone()).expect("validated local archive input")),
             plan_id: text("plan_id"),
             source_id: text("source_id"),
             name: text("name"),
@@ -1264,7 +1269,19 @@ fn install_patch(
             .ok_or_else(|| DomainError::code("instance_required"))?,
     )
     .map_err(projection_error)?;
-    let target = if let Some(input) = &params.manual_download {
+    if usize::from(params.selection_id.is_some())
+        + usize::from(params.manual_download.is_some())
+        + usize::from(params.local_archive.is_some())
+        > 1
+    {
+        return Err(DomainError::code("invalid_request"));
+    }
+    let target = if let Some(input) = &params.local_archive {
+        input.validate()?;
+        InstallTarget::LocalArchive {
+            input: input.clone(),
+        }
+    } else if let Some(input) = &params.manual_download {
         if params.selection_id.is_some() {
             return Err(DomainError::code("invalid_request"));
         }
@@ -1294,7 +1311,14 @@ fn install_patch(
     let transport = installer::https_transport().map_err(err)?;
     let runtime_result = if matches!(
         target,
-        InstallTarget::PublisherExeSelection { .. } | InstallTarget::ManualDownload { .. }
+        InstallTarget::PublisherExeSelection { .. }
+            | InstallTarget::ManualDownload { .. }
+            | InstallTarget::LocalArchive {
+                input: LocalArchiveInput {
+                    format: LocalArchiveFormat::Exe,
+                    ..
+                }
+            }
     ) {
         Some(worker_runtime())
     } else {

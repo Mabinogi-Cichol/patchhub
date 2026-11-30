@@ -622,6 +622,58 @@ mod tests {
     }
 
     #[test]
+    fn local_archive_task_installs_and_emits_null_selection_identity() {
+        use std::{cell::RefCell, fs, io::Write, rc::Rc};
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Steam");
+        let game_dir = library.join("steamapps/common/Test");
+        fs::create_dir_all(&game_dir).unwrap();
+        fs::write(
+            library.join("steamapps/appmanifest_42.acf"),
+            r#""AppState" { "appid" "42" "name" "Test" "installdir" "Test" "StateFlags" "4" }"#,
+        )
+        .unwrap();
+        let game = patchhub_core::steam::scan(std::slice::from_ref(&library))
+            .installs
+            .remove(0);
+        let state = temp.path().join("state");
+        let uploads = state.join("host-v3/remote-uploads");
+        fs::create_dir_all(&uploads).unwrap();
+        let upload_id = "12345678-1234-4234-8234-123456789abc";
+        let mut zip = zip::ZipWriter::new(
+            fs::File::create(uploads.join(format!("{upload_id}.zip"))).unwrap(),
+        );
+        zip.start_file("data.txt", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"local patch").unwrap();
+        zip.finish().unwrap();
+        let request = json!({
+            "protocol_version":5,"request_id":"local-install","method":"install_patch",
+            "params":{"host":{"roots":[library],"state_dir":state,"platform":if cfg!(windows) { "windows" } else { "steamos" }},
+                "instance_id":game.instance_id,"local_archive":{"upload_id":upload_id,"format":"zip"},
+                "operation":"overwrite","cleanup_policy":"disabled"}
+        });
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let captured = events.clone();
+        let response = run_task_with_browser(
+            &serde_json::to_vec(&request).unwrap(),
+            Arc::new(AtomicBool::new(false)),
+            None,
+            move |event| captured.borrow_mut().push(event),
+        );
+        assert_eq!(response["ok"], true, "{response}");
+        assert_eq!(response["result"]["disposition"], "completed");
+        assert!(response["result"]["selection_id"].is_null());
+        assert_eq!(fs::read(game_dir.join("data.txt")).unwrap(), b"local patch");
+        let events = events.borrow();
+        assert!(!events.is_empty());
+        for event in events.iter() {
+            assert!(event["selection_id"].is_null());
+            patchhub_protocol::validate_event(event, "local-install").unwrap();
+        }
+    }
+
+    #[test]
     fn install_progress_fields_and_monotonic_sequence() {
         use patchhub_core::operation::Progress;
         let mut cursor = runtime::ProgressCursor::new(

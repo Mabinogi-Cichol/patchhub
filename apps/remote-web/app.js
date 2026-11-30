@@ -593,4 +593,247 @@ el("update-all").addEventListener("click", async () => {
         message(errorText(error), true);
     }
 });
+const gameList = el("games-list"), gameSearch = el("games-search");
+const patchFile = el("patch-file"), installSubmit = el("install-submit");
+const installAction = el("install-action"), installProgress = el("install-progress");
+let games = [], selectedGame;
+let gamesLoaded = false, gameRequest = 0, installTimer;
+let submission, installTask, upload;
+let installBusy = false, action;
+function gameName(game) {
+    return `${game.name}（${game.appid}）${game.library ? ` · ${game.library}` : ""}`;
+}
+function bytes(value) {
+    if (value < 1024)
+        return `${value} B`;
+    const units = ["KiB", "MiB", "GiB", "TiB"];
+    let size = value / 1024, unit = 0;
+    while (size >= 1024 && unit < units.length - 1) {
+        size /= 1024;
+        unit++;
+    }
+    return `${size.toFixed(1)} ${units[unit]}`;
+}
+function renderGames() {
+    const query = gameSearch.value.trim().toLocaleLowerCase();
+    const matches = games.filter(game => `${game.name} ${game.appid}`.toLocaleLowerCase().includes(query));
+    gameList.replaceChildren(...matches.map(game => {
+        const choice = button(gameName(game), () => {
+            selectedGame = game;
+            el("selected-game").textContent = `目标游戏：${gameName(game)}`;
+            el("install-form").hidden = false;
+            renderGames();
+            updateFile();
+            patchFile.focus();
+        }, `btn game-choice ${selectedGame?.game_id === game.game_id ? "btn-primary" : "btn-outline-secondary"}`);
+        choice.setAttribute("aria-pressed", String(selectedGame?.game_id === game.game_id));
+        return choice;
+    }));
+    el("games-empty").hidden = matches.length > 0;
+}
+async function loadGames() {
+    const request = ++gameRequest;
+    try {
+        const data = await api("/games");
+        if (request !== gameRequest)
+            return;
+        games = data.games;
+        gamesLoaded = true;
+        selectedGame = games.find(game => game.game_id === selectedGame?.game_id);
+        el("install-form").hidden = !selectedGame;
+        if (selectedGame)
+            el("selected-game").textContent = `目标游戏：${gameName(selectedGame)}`;
+        renderGames();
+        updateFile();
+    }
+    catch (error) {
+        message(`读取游戏失败：${errorText(error)}`, true);
+    }
+}
+function updateFile() {
+    const file = patchFile.files?.[0];
+    const valid = !!file && /\.(exe|zip)$/i.test(file.name);
+    el("file-summary").textContent = file ? `${file.name}（${bytes(file.size)}）${valid ? "" : "：请选择 EXE 或 ZIP 文件"}` : "";
+    installSubmit.disabled = !selectedGame || !valid || installBusy;
+}
+function showInstall(label, detail = "", next, progress) {
+    el("install-status").hidden = false;
+    el("install-label").textContent = label;
+    el("install-detail").textContent = detail;
+    installAction.hidden = !next;
+    if (next) {
+        installAction.textContent = next.label;
+        action = next.run;
+    }
+    installProgress.hidden = !progress;
+    if (progress) {
+        if (progress.total && progress.total > 0) {
+            installProgress.max = progress.total;
+            installProgress.value = progress.done;
+        }
+        else
+            installProgress.removeAttribute("value");
+    }
+}
+function scheduleInstall(fn) { window.clearTimeout(installTimer); installTimer = window.setTimeout(fn, 1000); }
+function setInstallBusy(busy) { installBusy = busy; updateFile(); }
+function errorDetail(error) {
+    const labels = { installer_busy: "宿主正在安装或接收其他补丁", upload_storage_full: "宿主暂存空间不足" };
+    return `${labels[error.code] || error.code}${error.detail ? `：${error.detail}` : ""}`;
+}
+function trackInstall(id) { installTask = id; setInstallBusy(true); void pollInstall(); }
+async function pollInstall() {
+    const id = installTask;
+    if (!id)
+        return;
+    try {
+        const task = await api(`/tasks/${encodeURIComponent(id)}`);
+        if (id !== installTask)
+            return;
+        applyInstall(task);
+    }
+    catch (error) {
+        if (id === installTask)
+            showInstall("任务状态读取失败", errorText(error), { label: "重查", run: () => void pollInstall() });
+    }
+}
+function applyInstall(task) {
+    if (task.running) {
+        const stages = { connecting: "正在连接", downloading: "正在读取", validating: "正在校验", reading_archive: "正在读取压缩包", extracting: "正在解压", planning: "正在准备安装", applying: "正在写入文件", rolling_back: "正在恢复", cleanup: "正在清理" };
+        const p = task.progress;
+        const detail = [p && p.total_bytes != null ? `${bytes(p.bytes_done)} / ${bytes(p.total_bytes)}` : "", p && p.total_files != null ? `文件 ${p.files_done} / ${p.total_files}` : "", task.control_error ? errorDetail(task.control_error) : ""].filter(Boolean).join(" · ");
+        const cancelling = task.cancel_requested && !task.control_error;
+        showInstall(cancelling ? "正在取消" : stages[p?.stage || ""] || "正在安装", detail, cancelling ? undefined : { label: "取消安装", run: () => void cancelInstall() }, p ? { done: p.bytes_done, total: p.total_bytes } : undefined);
+        scheduleInstall(() => void pollInstall());
+        return;
+    }
+    setInstallBusy(false);
+    const result = task.result;
+    const cancelled = result?.disposition === "cancelled" || (!result && !!task.error && ["cancelled", "task_cancelled", "user_cancelled"].includes(task.error.code));
+    const completed = result?.disposition === "completed";
+    const detail = completed ? "" : [result?.error || (task.error && errorDetail(task.error)) || "", result?.state === "rolled_back" ? "" : "若已写入文件，文件未恢复"].filter(Boolean).join("。 ");
+    showInstall(completed ? "安装完成" : cancelled ? "安装已取消" : "安装失败", detail);
+}
+async function cancelInstall() {
+    if (!installTask)
+        return;
+    const id = installTask;
+    showInstall("正在取消");
+    try {
+        const task = await api(`/tasks/${encodeURIComponent(id)}/cancel`, "POST");
+        if (installTask === id)
+            applyInstall(task);
+    }
+    catch (error) {
+        if (installTask === id) {
+            showInstall("取消失败", errorText(error), { label: "重查", run: () => void pollInstall() });
+            scheduleInstall(() => void pollInstall());
+        }
+    }
+}
+async function reconcile(expected) {
+    const initialSubmission = submission;
+    try {
+        const { installation } = await api("/games/installations/current");
+        if (!expected && submission !== initialSubmission)
+            return;
+        if (expected && submission !== expected)
+            return;
+        if (!installation || (expected && installation.submission_id !== expected)) {
+            if (expected) {
+                setInstallBusy(false);
+                showInstall("未找到本次上传回执", "请确认宿主状态后再手动重新提交。", { label: "重查", run: () => void reconcile(expected) });
+            }
+            return;
+        }
+        submission = installation.submission_id;
+        if (installation.state === "started") {
+            trackInstall(installation.task_id);
+            return;
+        }
+        if (installation.state === "upload_failed") {
+            setInstallBusy(false);
+            showInstall("上传未完成", errorDetail(installation.error));
+            return;
+        }
+        setInstallBusy(true);
+        showInstall("等待宿主接收", gameName(installation.game), { label: "重查", run: () => void reconcile(installation.submission_id) });
+        scheduleInstall(() => void reconcile(installation.submission_id));
+    }
+    catch (error) {
+        if (!expected || submission === expected)
+            showInstall("无法确认上传状态", errorText(error), { label: "重查", run: () => void reconcile(expected) });
+    }
+}
+function newSubmissionId() {
+    const data = crypto.getRandomValues(new Uint8Array(16));
+    data[6] = (data[6] & 15) | 64;
+    data[8] = (data[8] & 63) | 128;
+    const hex = Array.from(data, value => value.toString(16).padStart(2, "0")).join("");
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+function startUpload() {
+    const file = patchFile.files?.[0], game = selectedGame;
+    const format = file?.name.match(/\.(exe|zip)$/i)?.[1].toLowerCase();
+    if (!file || !game || !format || installBusy)
+        return;
+    window.clearTimeout(installTimer);
+    const id = newSubmissionId();
+    submission = id;
+    installTask = undefined;
+    setInstallBusy(true);
+    const xhr = new XMLHttpRequest();
+    upload = xhr;
+    const cancel = { label: "取消上传", run: () => xhr.abort() };
+    showInstall("正在上传", `0 B / ${bytes(file.size)}`, cancel, { done: 0, total: file.size });
+    xhr.open("POST", `/api/games/${encodeURIComponent(game.game_id)}/installations`);
+    xhr.setRequestHeader("Authorization", `Bearer ${key}`);
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.setRequestHeader("X-Patch-Format", format);
+    xhr.setRequestHeader("X-Submission-Id", id);
+    xhr.upload.onprogress = event => showInstall("正在上传", `${bytes(event.loaded)} / ${bytes(event.lengthComputable ? event.total : file.size)}`, cancel, { done: event.loaded, total: event.lengthComputable ? event.total : null });
+    xhr.upload.onload = () => showInstall("正在提交", "等待宿主确认", cancel);
+    xhr.onload = () => {
+        upload = undefined;
+        try {
+            const data = JSON.parse(xhr.responseText);
+            if (xhr.status === 202 && data.task_id) {
+                trackInstall(data.task_id);
+                return;
+            }
+            if (xhr.status >= 400) {
+                setInstallBusy(false);
+                showInstall("上传未完成", errorDetail(data));
+                return;
+            }
+        }
+        catch { /* A lost or malformed response requires reconciliation. */ }
+        void reconcile(id);
+    };
+    xhr.onerror = xhr.onabort = () => { upload = undefined; showInstall("正在确认上传状态"); void reconcile(id); };
+    xhr.send(file);
+}
+el("sources-tab").addEventListener("click", () => switchPage(false));
+el("games-tab").addEventListener("click", () => switchPage(true));
+function switchPage(showGames) {
+    el("sources-page").hidden = showGames;
+    el("games-page").hidden = !showGames;
+    for (const [id, active] of [["sources-tab", !showGames], ["games-tab", showGames]]) {
+        el(id).className = `nav-link${active ? " active" : ""}`;
+        if (active)
+            el(id).setAttribute("aria-current", "page");
+        else
+            el(id).removeAttribute("aria-current");
+    }
+    if (showGames && !gamesLoaded) {
+        void loadGames();
+        if (!upload && !installTask && !submission)
+            void reconcile();
+    }
+}
+gameSearch.addEventListener("input", renderGames);
+patchFile.addEventListener("change", updateFile);
+el("games-refresh").addEventListener("click", () => void loadGames());
+installSubmit.addEventListener("click", startUpload);
+installAction.addEventListener("click", () => action?.());
 export {};

@@ -81,8 +81,52 @@ pub struct ManualDownloadInput {
     pub candidate_id: String,
     pub url: String,
 }
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema, ts_rs::TS)]
+#[serde(deny_unknown_fields)]
+pub struct LocalArchiveInput {
+    pub upload_id: String,
+    pub format: LocalArchiveFormat,
+}
+impl LocalArchiveInput {
+    pub fn validate(&self) -> Result<(), DomainError> {
+        let id = uuid::Uuid::parse_str(&self.upload_id)
+            .map_err(|_| DomainError::code("invalid_upload_id"))?;
+        if id.get_version() != Some(uuid::Version::Random)
+            || id.get_variant() != uuid::Variant::RFC4122
+            || id.hyphenated().to_string() != self.upload_id
+        {
+            return Err(DomainError::code("invalid_upload_id"));
+        }
+        Ok(())
+    }
+}
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
+    ts_rs::TS,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalArchiveFormat {
+    Exe,
+    Zip,
+}
+impl LocalArchiveFormat {
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Exe => "exe",
+            Self::Zip => "zip",
+        }
+    }
+}
 #[derive(Debug, Clone)]
 pub enum InstallTarget {
+    LocalArchive { input: LocalArchiveInput },
     ManualDownload { input: ManualDownloadInput },
     PublisherZipSelection { selection_id: ZipSelectionId },
     PublisherExeSelection { selection_id: ExeSelectionId },
@@ -252,6 +296,67 @@ pub fn install(
         }
         let _finish = Finish(done);
         operation::with_cancel(cancel.clone(), || match &request.target {
+            InstallTarget::LocalArchive { input } => {
+                input.validate()?;
+                let path = deps
+                    .host
+                    .state_dir()
+                    .join("host-v3/remote-uploads")
+                    .join(format!("{}.{}", input.upload_id, input.format.extension()));
+                if !super::zip_recipe::no_links(&path)
+                    || !std::fs::symlink_metadata(&path)?.is_file()
+                {
+                    return Err(DomainError::code("local_archive_not_regular"));
+                }
+                let acquired =
+                    super::acquire::local_archive(&path, input.format.extension(), &cancel)
+                        .map_err(|error| {
+                            if matches!(
+                                error.to_string().as_str(),
+                                "download_cancelled" | "task_cancelled"
+                            ) {
+                                DomainError::code("cancelled")
+                            } else {
+                                DomainError::new("local_archive_invalid", error.to_string())
+                            }
+                        })?;
+                match input.format {
+                    LocalArchiveFormat::Zip => super::orchestrator::execute_zip_archive(
+                        game,
+                        None,
+                        request.operation,
+                        request.request_id.as_str(),
+                        super::ZipInstallDeps {
+                            paths,
+                            transport: deps.transport,
+                            cancel: &cancel,
+                            cancel_reason: &reason,
+                        },
+                        Some(acquired),
+                    )
+                    .map_err(task_error),
+                    LocalArchiveFormat::Exe => {
+                        let runtime = deps
+                            .worker
+                            .ok_or_else(|| DomainError::code("bundled_worker_missing"))?;
+                        super::exe_orchestrator::execute_exe_archive(
+                            game,
+                            None,
+                            request.operation,
+                            request.request_id.as_str(),
+                            super::exe_orchestrator::ExeInstallDeps {
+                                paths,
+                                transport: deps.transport,
+                                runtime,
+                                cancel: &cancel,
+                                cancel_reason: &reason,
+                            },
+                            Some(acquired),
+                        )
+                        .map_err(task_error)
+                    }
+                }
+            }
             InstallTarget::ManualDownload { input } => {
                 let source = sources::Sources::open(deps.host.state_dir())?;
                 let selection = super::manual_selection::resolve_download(
@@ -409,7 +514,8 @@ pub fn install(
     let mut outcome = InstallerOutcome::from_transaction(&execution.transaction, None, None);
     // Never upgrade a shared lock. The route's task/request owners are gone here.
     drop(cache_guard);
-    if request.cleanup_policy == CleanupPolicy::AfterCommit
+    if !matches!(request.target, InstallTarget::LocalArchive { .. })
+        && request.cleanup_policy == CleanupPolicy::AfterCommit
         && !execution.replayed
         && execution.transaction.state == "committed"
     {
@@ -1152,5 +1258,302 @@ mod manual_download_tests {
         assert_eq!(result.unwrap_err().code, "bundled_worker_missing");
         assert_eq!(transport.calls().len(), 1);
         assert!(!game.install_path.join("data.txt").exists());
+    }
+}
+
+#[cfg(test)]
+mod local_archive_tests {
+    use super::super::{acquire::FakeTransport, orchestrator::tests as fixtures};
+    use super::*;
+    use std::fs;
+
+    struct Lease(Arc<AtomicBool>);
+    impl TaskLease for Lease {
+        fn cancelled(&self) -> bool {
+            self.0.load(Ordering::Acquire)
+        }
+        fn cancellation_cause(&self) -> Option<CancellationCause> {
+            self.cancelled().then_some(CancellationCause::UserCancelled)
+        }
+    }
+    fn host(state: &Path, game: &steam::GameInstall) -> ValidatedHostContext {
+        ValidatedHostContext::new(
+            state,
+            std::slice::from_ref(&game.library_path),
+            if cfg!(windows) {
+                Platform::Windows
+            } else {
+                Platform::Steamos
+            },
+        )
+        .unwrap()
+    }
+    fn upload(
+        state: &Path,
+        format: LocalArchiveFormat,
+        bytes: &[u8],
+    ) -> (LocalArchiveInput, PathBuf) {
+        let input = LocalArchiveInput {
+            upload_id: uuid::Uuid::new_v4().to_string(),
+            format,
+        };
+        let path = state.join("host-v3/remote-uploads").join(format!(
+            "{}.{}",
+            input.upload_id,
+            format.extension()
+        ));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, bytes).unwrap();
+        (input, path)
+    }
+    fn run(
+        host: &ValidatedHostContext,
+        instance: &str,
+        input: LocalArchiveInput,
+        request: &str,
+        worker: Option<&WorkerRuntime>,
+        cancel: Arc<AtomicBool>,
+        emit: impl FnMut(&operation::Progress) + 'static,
+    ) -> Result<InstallerOutcome, DomainError> {
+        let transport = FakeTransport::new(vec![]);
+        let result = operation::run(cancel.clone(), emit, || {
+            install(
+                InstallRequest {
+                    request_id: RequestId::new(request).unwrap(),
+                    instance_id: InstanceId::new(instance).unwrap(),
+                    operation: InstallOperation::Overwrite,
+                    target: InstallTarget::LocalArchive { input },
+                    cleanup_policy: CleanupPolicy::AfterCommit,
+                },
+                InstallerDeps {
+                    host,
+                    transport: &transport,
+                    worker,
+                    control: &Lease(cancel),
+                    emit: &mut |_| {},
+                },
+            )
+        });
+        assert!(transport.calls().is_empty());
+        result
+    }
+    #[test]
+    fn local_archive_zip_overwrites_without_source_and_keeps_upload_and_cache() {
+        let (temp, game, bytes) = fixtures::setup();
+        let state = temp.path().join("state");
+        let host = host(&state, &game);
+        let (input, path) = upload(&state, LocalArchiveFormat::Zip, &bytes);
+        fs::write(game.install_path.join("data.txt"), b"old").unwrap();
+        let downloads = host.paths.downloads_dir();
+        fs::create_dir_all(&downloads).unwrap();
+        fs::write(downloads.join("unrelated.zip"), b"cache").unwrap();
+        let result = run(
+            &host,
+            &game.instance_id,
+            input.clone(),
+            "local",
+            None,
+            Arc::new(AtomicBool::new(false)),
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(
+            result.disposition,
+            super::super::outcome::Disposition::Completed
+        );
+        assert!(result.direct);
+        assert_eq!(result.instance_id, game.instance_id);
+        assert_eq!(result.selection_id, None);
+        assert!(result.content_id.is_some());
+        assert!(result.release_id.starts_with("zip-content-"));
+        assert_eq!(result.cleanup.status, CleanupStatus::NotRequested);
+        assert_eq!(
+            fs::read(game.install_path.join("data.txt")).unwrap(),
+            b"patched"
+        );
+        assert!(path.is_file());
+        assert!(downloads.join("unrelated.zip").is_file());
+        let replay = run(
+            &host,
+            &game.instance_id,
+            input,
+            "local",
+            None,
+            Arc::new(AtomicBool::new(false)),
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(result.transaction_id, replay.transaction_id);
+        let (input, _) = upload(&state, LocalArchiveFormat::Zip, &bytes);
+        let second = run(
+            &host,
+            &game.instance_id,
+            input,
+            "local-again",
+            None,
+            Arc::new(AtomicBool::new(false)),
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(
+            second.disposition,
+            super::super::outcome::Disposition::Completed
+        );
+    }
+    #[test]
+    fn local_archive_rejects_stale_instance_bad_format_and_non_regular_input() {
+        let (temp, game, bytes) = fixtures::setup();
+        let state = temp.path().join("state");
+        let host = host(&state, &game);
+        let (input, path) = upload(&state, LocalArchiveFormat::Exe, &bytes);
+        let result = run(
+            &host,
+            &game.instance_id,
+            input.clone(),
+            "bad-format",
+            None,
+            Arc::new(AtomicBool::new(false)),
+            |_| {},
+        );
+        assert_eq!(result.unwrap_err().code, "local_archive_invalid");
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        let result = run(
+            &host,
+            &game.instance_id,
+            input.clone(),
+            "directory",
+            None,
+            Arc::new(AtomicBool::new(false)),
+            |_| {},
+        );
+        assert_eq!(result.unwrap_err().code, "local_archive_not_regular");
+        fs::remove_file(game.library_path.join("steamapps/appmanifest_42.acf")).unwrap();
+        let result = run(
+            &host,
+            &game.instance_id,
+            input,
+            "stale",
+            None,
+            Arc::new(AtomicBool::new(false)),
+            |_| {},
+        );
+        assert_eq!(result.unwrap_err().code, "instance_not_found");
+        assert!(!game.install_path.join("data.txt").exists());
+    }
+    #[test]
+    fn local_archive_zip_cancel_after_write_reports_incomplete() {
+        use std::io::Write;
+        let (temp, game, _) = fixtures::setup();
+        let state = temp.path().join("state");
+        let host = host(&state, &game);
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        let mut zip = zip::ZipWriter::new(&mut bytes);
+        zip.start_file("data.txt", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(&vec![42; 1024 * 1024]).unwrap();
+        zip.finish().unwrap();
+        let (input, _) = upload(&state, LocalArchiveFormat::Zip, bytes.get_ref());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        let result = run(
+            &host,
+            &game.instance_id,
+            input,
+            "cancel",
+            None,
+            cancel,
+            move |progress| {
+                if progress.stage == "extracting" && progress.bytes_done > 0 {
+                    flag.store(true, Ordering::Release);
+                    std::thread::sleep(Duration::from_millis(30));
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            result.disposition,
+            super::super::outcome::Disposition::Cancelled
+        );
+        assert!(result.direct);
+        assert!(result.error.unwrap().starts_with("cancelled_incomplete"));
+        assert!(game.install_path.join("data.txt").metadata().unwrap().len() > 0);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn local_archive_rejects_linked_upload_directory() {
+        let (temp, game, bytes) = fixtures::setup();
+        let state = temp.path().join("state");
+        let host = host(&state, &game);
+        let (input, path) = upload(&state, LocalArchiveFormat::Zip, &bytes);
+        let dir = path.parent().unwrap();
+        let outside = temp.path().join("outside");
+        fs::rename(dir, &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, dir).unwrap();
+        let result = run(
+            &host,
+            &game.instance_id,
+            input,
+            "linked",
+            None,
+            Arc::new(AtomicBool::new(false)),
+            |_| {},
+        );
+        assert_eq!(result.unwrap_err().code, "local_archive_not_regular");
+        assert!(!game.install_path.join("data.txt").exists());
+    }
+    #[test]
+    #[ignore = "requires PATCHHUB_TEST_WORKER with built production worker"]
+    fn local_archive_exe_installs_static_golden_members() {
+        use sha2::{Digest, Sha256};
+        let worker = WorkerRuntime::new(PathBuf::from(
+            std::env::var_os("PATCHHUB_TEST_WORKER").expect("worker"),
+        ))
+        .unwrap();
+        let cases: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../installer-format/tests/fixtures/sf/worker-golden.json"
+        ))
+        .unwrap();
+        for case in cases["cases"].as_array().unwrap() {
+            let (temp, game, _) = fixtures::setup();
+            let state = temp.path().join("state");
+            let host = host(&state, &game);
+            let hex = case["data_hex"].as_str().unwrap();
+            let bytes: Vec<u8> = hex
+                .as_bytes()
+                .chunks_exact(2)
+                .map(|c| u8::from_str_radix(std::str::from_utf8(c).unwrap(), 16).unwrap())
+                .collect();
+            let (input, _) = upload(&state, LocalArchiveFormat::Exe, &bytes);
+            let result = run(
+                &host,
+                &game.instance_id,
+                input,
+                "exe",
+                Some(&worker),
+                Arc::new(AtomicBool::new(false)),
+                |_| {},
+            )
+            .unwrap();
+            assert_eq!(
+                result.disposition,
+                super::super::outcome::Disposition::Completed,
+                "{}",
+                case["name"]
+            );
+            assert_eq!(result.selection_id, None);
+            assert_eq!(
+                result.content_id,
+                Some(format!("exe-content-{:x}", Sha256::digest(&bytes)))
+            );
+            for member in case["conversion"]["files"].as_array().unwrap() {
+                let bytes =
+                    fs::read(game.install_path.join(member["path"].as_str().unwrap())).unwrap();
+                assert_eq!(
+                    format!("{:x}", Sha256::digest(&bytes)),
+                    member["sha256"].as_str().unwrap()
+                );
+            }
+        }
     }
 }
