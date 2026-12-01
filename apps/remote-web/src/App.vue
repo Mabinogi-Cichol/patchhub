@@ -35,6 +35,7 @@ import logo from './logo.webp?inline'
 type Page = 'install' | 'sources'
 const page = ref<Page>('install')
 const menuOpen = ref(false)
+const menuVisible = ref(false)
 const menuTarget = ref<HTMLElement | null>(null)
 const menuButton = ref<HTMLElement | null>(null)
 const menuId = useId()
@@ -87,6 +88,7 @@ async function connect(): Promise<void> {
     if (session.value?.api !== api) return
     session.value = undefined
     menuOpen.value = false
+    menuVisible.value = false
     api.dispose()
     loginError.value = '访问密钥已失效，请重新连接。'
   })
@@ -120,8 +122,15 @@ function updateWidth(event: MediaQueryListEvent): void {
   if (!narrow.value) menuOpen.value = false
 }
 
+function openMenu(): void {
+  menuVisible.value = true
+  menuOpen.value = true
+}
+
 function restoreMenuFocus(): void {
-  if (!menuOpen.value && narrow.value)
+  if (menuOpen.value) return
+  menuVisible.value = false
+  if (narrow.value)
     void nextTick(() => menuButton.value?.focus())
 }
 
@@ -226,7 +235,7 @@ onUnmounted(() => {
             aria-label="打开一级菜单"
             :aria-expanded="menuOpen"
             :aria-controls="menuId"
-            @click="menuOpen = true"
+            @click="openMenu"
           >
             <span aria-hidden="true"></span>
           </button>
@@ -238,7 +247,8 @@ onUnmounted(() => {
         <InstallView
           v-show="page === 'install'"
           :api="session.api"
-          :narrow="narrow"
+          :active="page === 'install'"
+          :menu-visible="menuVisible"
         />
         <SourcesView
           v-show="page === 'sources'"

@@ -1,4 +1,4 @@
-import { ref, onUnmounted } from 'vue'
+import { computed, ref, onUnmounted } from 'vue'
 import {
   HttpError,
   errorText,
@@ -50,7 +50,7 @@ function uuid() {
   const h = Array.from(data, (n) => n.toString(16).padStart(2, '0')).join('')
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`
 }
-export function useInstallation(api: RemoteApi) {
+export function useInstallation(api: RemoteApi, onCompleted: () => void) {
   const games = ref<RemoteGame[]>([]),
     posters = ref<Record<number, string>>({}),
     selected = ref<RemoteGame>(),
@@ -59,6 +59,8 @@ export function useInstallation(api: RemoteApi) {
     gamesError = ref(''),
     busy = ref(false),
     status = ref<Status>()
+  const tracking = ref(false)
+  const taskInProgress = computed(() => busy.value && tracking.value)
   let request = 0,
     generation = 0,
     pollRequest = 0,
@@ -102,6 +104,7 @@ export function useInstallation(api: RemoteApi) {
       taskId = undefined
       status.value = undefined
       file.value = undefined
+      tracking.value = false
     }
     selected.value = game
   }
@@ -134,6 +137,7 @@ export function useInstallation(api: RemoteApi) {
   }
   function apply(task: Task) {
     if (task.running) {
+      tracking.value = true
       const stages: Record<string, string> = {
         connecting: '正在连接',
         downloading: '正在读取',
@@ -172,6 +176,8 @@ export function useInstallation(api: RemoteApi) {
       schedule(() => void poll())
       return
     }
+    const wasTracking = tracking.value
+    tracking.value = false
     busy.value = false
     const result = task.result
     const cancelled =
@@ -193,6 +199,7 @@ export function useInstallation(api: RemoteApi) {
             .filter(Boolean)
             .join('。 '),
     }
+    if (completed && wasTracking) onCompleted()
   }
   async function poll() {
     const id = taskId,
@@ -242,12 +249,14 @@ export function useInstallation(api: RemoteApi) {
       submission = installation.submission_id
       selected.value = installation.game
       if (installation.state === 'started') {
+        // The first poll may return a historical result.
         taskId = installation.task_id
         busy.value = true
         void poll()
         return
       }
       if (installation.state === 'upload_failed') {
+        tracking.value = false
         busy.value = false
         status.value = {
           label: '上传未完成',
@@ -255,6 +264,7 @@ export function useInstallation(api: RemoteApi) {
         }
         return
       }
+      tracking.value = true
       busy.value = true
       status.value = { label: '正在恢复上传状态' }
       schedule(() => void reconcile(installation.submission_id))
@@ -280,6 +290,7 @@ export function useInstallation(api: RemoteApi) {
       id = uuid()
     submission = id
     taskId = undefined
+    tracking.value = true
     busy.value = true
     status.value = {
       label: '正在上传',
@@ -313,6 +324,7 @@ export function useInstallation(api: RemoteApi) {
         if (current !== generation) return
         upload = undefined
         if (error instanceof HttpError) {
+          tracking.value = false
           busy.value = false
           status.value = { label: '上传未完成', detail: errorText(error) }
           return
@@ -367,6 +379,7 @@ export function useInstallation(api: RemoteApi) {
     loading,
     gamesError,
     busy,
+    taskInProgress,
     status,
     refreshGames,
     selectGame,

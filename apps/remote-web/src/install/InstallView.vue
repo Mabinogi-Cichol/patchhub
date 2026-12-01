@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, useId, watch } from 'vue'
 import {
   NButton,
   NDrawer,
@@ -13,14 +13,42 @@ import {
 import type { RemoteApi } from '../remote-api'
 import PatchPanel from './PatchPanel.vue'
 import { useInstallation, type RemoteGame } from './useInstallation'
-const props = defineProps<{ api: RemoteApi; narrow: boolean }>()
-const state = useInstallation(props.api)
-const { games, posters, selected, file, loading, gamesError, busy, status } =
-  state
-const query = ref(''),
-  drawer = ref(false),
-  desktopTarget = ref<HTMLElement>(),
-  mobileTarget = ref<HTMLElement>()
+const props = defineProps<{
+  api: RemoteApi
+  active: boolean
+  menuVisible: boolean
+}>()
+const query = ref('')
+const drawer = ref(false)
+const library = ref<HTMLElement>()
+const drawerTitle = ref<HTMLElement>()
+const taskEntry = ref<HTMLButtonElement>()
+const titleId = useId()
+let opener: HTMLElement | undefined
+const state = useInstallation(props.api, () => {
+  if (props.active && !drawer.value) openDrawer()
+})
+const {
+  games,
+  posters,
+  selected,
+  file,
+  loading,
+  gamesError,
+  busy,
+  status,
+  taskInProgress,
+} = state
+const drawerShown = computed(
+  () => props.active && !props.menuVisible && drawer.value && !!selected.value,
+)
+const highlighted = computed(
+  () => (drawerShown.value ? selected.value?.game_id : undefined),
+)
+const showTaskEntry = computed(
+  () =>
+    props.active && !props.menuVisible && !drawer.value && taskInProgress.value,
+)
 const matches = computed(() => {
   const q = query.value.trim().toLocaleLowerCase()
   return games.value.filter((g) =>
@@ -41,25 +69,51 @@ function queue(id: number) {
 }
 function observe() {
   observer?.disconnect()
-  document
-    .querySelectorAll<HTMLElement>('[data-poster-appid]')
+  library.value
+    ?.querySelectorAll<HTMLElement>('[data-poster-appid]')
     .forEach((el) => observer?.observe(el))
 }
-function select(game: RemoteGame) {
+function openDrawer(trigger?: HTMLElement) {
+  opener = trigger
+  drawer.value = true
+}
+function select(game: RemoteGame, event: MouseEvent) {
   state.selectGame(game)
-  if (props.narrow) drawer.value = true
+  openDrawer(event.currentTarget as HTMLButtonElement)
+}
+function focusDrawer() {
+  if (drawerShown.value) drawerTitle.value?.focus({ preventScroll: true })
+}
+function restoreFocus() {
+  if (!props.active || props.menuVisible || drawer.value) return
+  const card =
+    selected.value &&
+    library.value?.querySelector<HTMLButtonElement>(
+      `[data-game-id="${CSS.escape(selected.value.game_id)}"]`,
+    )
+  const target = [
+    opener,
+    showTaskEntry.value ? taskEntry.value : undefined,
+    card,
+  ].find(
+    (element) =>
+      element?.getClientRects().length && !element.matches(':disabled'),
+  )
+  const focusTarget = target ?? library.value?.querySelector('input')
+  focusTarget?.focus({ preventScroll: true })
+  opener = undefined
 }
 function refresh() {
   void state.refreshGames().then(() => nextTick(observe))
 }
 watch(matches, () => void nextTick(observe))
-watch(
-  () => props.narrow,
-  (narrow) => {
-    if (narrow && selected.value) drawer.value = true
-    if (!narrow) drawer.value = false
-  },
-)
+watch([() => props.active, selected], ([active, game]) => {
+  if (!active || !game) drawer.value = false
+})
+watch(showTaskEntry, (visible) => {
+  if (!visible && taskEntry.value === document.activeElement)
+    void nextTick(restoreFocus)
+})
 onMounted(() => {
   observer = new IntersectionObserver(
     (entries) =>
@@ -81,7 +135,7 @@ onUnmounted(() => {
 </script>
 <template>
   <div class="install-layout">
-    <section class="library" aria-label="已安装 Steam 游戏">
+    <section ref="library" class="library" aria-label="已安装 Steam 游戏">
       <NFlex class="toolbar" :size="8">
         <NInput
           v-model:value="query"
@@ -129,10 +183,11 @@ onUnmounted(() => {
         <NGridItem v-for="game in matches" :key="game.game_id">
           <button
             class="game"
-            :class="{ active: selected?.game_id === game.game_id }"
-            :aria-pressed="selected?.game_id === game.game_id"
+            :class="{ active: highlighted === game.game_id }"
+            :aria-pressed="highlighted === game.game_id"
+            :data-game-id="game.game_id"
             :disabled="busy"
-            @click="select(game)"
+            @click="select(game, $event)"
           >
             <div class="poster" :data-poster-appid="game.appid">
               <img
@@ -149,7 +204,7 @@ onUnmounted(() => {
                 game.name
               }}</span>
               <span
-                v-if="selected?.game_id === game.game_id"
+                v-if="highlighted === game.game_id"
                 class="badge"
                 aria-hidden="true"
                 >✓ 已选</span
@@ -166,49 +221,55 @@ onUnmounted(() => {
         </NGridItem>
       </NGrid>
     </section>
-    <aside v-show="!narrow" ref="desktopTarget" class="desktop-panel"></aside>
     <NDrawer
-      v-model:show="drawer"
+      :show="drawerShown"
       display-directive="show"
-      placement="bottom"
-      :height="'85%'"
-      :trap-focus="true"
-      ><NDrawerContent title="安装补丁" closable
-        ><div ref="mobileTarget"></div></NDrawerContent
-    ></NDrawer>
-    <Teleport
-      v-if="desktopTarget"
-      :to="narrow && mobileTarget ? mobileTarget : desktopTarget"
-      ><PatchPanel
-        :game="selected"
-        :poster="selected && posters[selected.appid]"
-        :file="file"
-        :busy="busy"
-        :status="status"
-        @file="file = $event"
-        @submit="state.submit"
-        @cancel="state.cancel"
-        @recheck="state.recheck"
-    /></Teleport>
-    <button
-      v-if="narrow && selected && !drawer"
-      class="mobile-bar"
-      @click="drawer = true"
+      placement="right"
+      width="min(400px, 100%)"
+      class="install-drawer"
+      :aria-labelledby="titleId"
+      @update:show="drawer = $event"
+      @after-enter="focusDrawer"
+      @after-leave="restoreFocus"
     >
-      <span>{{ selected.name }}</span
-      ><strong>{{ status?.label || '继续安装' }} →</strong>
+      <NDrawerContent
+        closable
+        header-style="padding: max(8px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 8px max(16px, env(safe-area-inset-left))"
+        body-content-style="padding: 16px max(16px, env(safe-area-inset-right)) max(20px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left))"
+      >
+        <template #header>
+          <span :id="titleId" ref="drawerTitle" tabindex="-1">{{
+            status ? '安装状态' : '安装到所选游戏'
+          }}</span>
+        </template>
+        <PatchPanel
+          v-if="selected"
+          :game="selected"
+          :poster="posters[selected.appid]"
+          :file="file"
+          :busy="busy"
+          :status="status"
+          @file="file = $event"
+          @submit="state.submit"
+          @cancel="state.cancel"
+          @recheck="state.recheck"
+        />
+      </NDrawerContent>
+    </NDrawer>
+    <button
+      v-if="showTaskEntry && selected && status"
+      ref="taskEntry"
+      type="button"
+      class="task-entry"
+      @click="openDrawer(taskEntry)"
+    >
+      <span>{{ selected.name }}</span>
+      <strong>{{ status.label }} <span aria-hidden="true">→</span></strong>
     </button>
   </div>
 </template>
 <style scoped>
-.install-layout {
-  display: flex;
-  gap: 20px;
-  align-items: flex-start;
-}
 .library {
-  min-width: 0;
-  flex: 1;
   padding-bottom: 80px;
 }
 .toolbar {
@@ -306,14 +367,9 @@ onUnmounted(() => {
   color: var(--remote-muted);
   font-size: 12px;
 }
-.desktop-panel {
-  position: sticky;
-  top: 24px;
-  width: 292px;
-  flex: none;
-  border: 1px solid var(--remote-line);
-  border-radius: 13px;
-  background: var(--remote-surface);
+:global(.install-drawer .n-drawer-header__close) {
+  width: 44px;
+  height: 44px;
 }
 .notice {
   color: var(--remote-muted);
@@ -330,12 +386,12 @@ onUnmounted(() => {
 .empty-library p {
   margin: 4px 0 12px;
 }
-.mobile-bar {
+.task-entry {
   position: fixed;
   z-index: 10;
   bottom: max(12px, env(safe-area-inset-bottom));
-  left: 16px;
   right: 16px;
+  max-width: min(400px, calc(100% - 32px));
   min-height: 44px;
   padding: 8px 14px;
   border: 1px solid #6a599c;
@@ -348,13 +404,20 @@ onUnmounted(() => {
   gap: 10px;
   text-align: left;
 }
-.mobile-bar span {
+.task-entry > span {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.mobile-bar strong {
+.task-entry strong {
   color: var(--remote-primary);
-  white-space: nowrap;
+  text-align: right;
+}
+@media (max-width: 879px) {
+  .task-entry {
+    left: 16px;
+    max-width: none;
+  }
 }
 </style>

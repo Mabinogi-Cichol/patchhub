@@ -4,7 +4,7 @@ import { NAlert, NButton, NProgress, NUpload } from 'naive-ui'
 import type { UploadFileInfo } from 'naive-ui'
 import { bytes, type RemoteGame } from './useInstallation'
 const props = defineProps<{
-  game?: RemoteGame
+  game: RemoteGame
   poster?: string
   file?: File
   busy: boolean
@@ -30,53 +30,22 @@ function choose({ file }: { file: UploadFileInfo }) {
 </script>
 <template>
   <section class="panel">
-    <h2>{{ status ? '安装状态' : '安装到所选游戏' }}</h2>
-    <p v-if="!game" class="muted">从海报墙选择一个游戏。</p>
-    <template v-else>
-      <div class="target">
-        <img
-          v-if="poster"
-          :key="poster"
-          :src="poster"
-          alt=""
-          width="38"
-          height="57"
-          @error="($event.target as HTMLImageElement).hidden = true"
-        />
-        <div>
-          <strong>{{ game.name }}</strong
-          ><small>AppID {{ game.appid }}</small
-          ><small v-if="game.library">{{ game.library }}</small>
-        </div>
+    <div class="target">
+      <img
+        v-if="poster"
+        :key="poster"
+        :src="poster"
+        alt=""
+        width="38"
+        height="57"
+        @error="($event.target as HTMLImageElement).hidden = true"
+      />
+      <div>
+        <strong>{{ game.name }}</strong
+        ><small>AppID {{ game.appid }}</small
+        ><small v-if="game.library">{{ game.library }}</small>
       </div>
-      <div class="file-summary">
-        <div>
-          <strong>{{ file?.name ?? 'EXE 或 ZIP' }}</strong
-          ><small>{{ file ? bytes(file.size) : '从当前设备上传' }}</small>
-        </div>
-        <NUpload
-          v-if="!busy"
-          :file-list="[]"
-          :show-file-list="false"
-          :default-upload="false"
-          accept=".exe,.zip"
-          @change="choose"
-        >
-          <NButton>{{ file ? '更换' : '选择文件' }}</NButton>
-        </NUpload>
-      </div>
-      <template v-if="!busy">
-        <NAlert v-if="file && !valid" type="error" role="alert"
-          >请选择 EXE 或 ZIP 文件。</NAlert
-        >
-        <NAlert v-if="valid" title="将覆盖同名文件" type="warning"
-          >覆盖发生在宿主的游戏目录。</NAlert
-        >
-        <NButton type="primary" block :disabled="!valid" @click="emit('submit')"
-          >确认上传并安装</NButton
-        >
-      </template>
-    </template>
+    </div>
     <div v-if="status" class="status">
       <strong role="status">{{ status.label }}</strong>
       <p v-if="status.detail">{{ status.detail }}</p>
@@ -92,19 +61,41 @@ function choose({ file }: { file: UploadFileInfo }) {
         >重查状态</NButton
       >
     </div>
+    <div class="file-summary">
+      <div>
+        <strong>{{ file?.name ?? 'EXE 或 ZIP' }}</strong
+        ><small>{{ file ? bytes(file.size) : '从当前设备上传' }}</small>
+      </div>
+      <NUpload
+        v-if="!busy"
+        :file-list="[]"
+        :show-file-list="false"
+        :default-upload="false"
+        accept=".exe,.zip"
+        @change="choose"
+      >
+        <NButton>{{ file ? '更换' : '选择文件' }}</NButton>
+      </NUpload>
+    </div>
+    <template v-if="!busy">
+      <NAlert v-if="file && !valid" type="error" role="alert"
+        >请选择 EXE 或 ZIP 文件。</NAlert
+      >
+      <NAlert v-if="valid" title="将覆盖同名文件" type="warning"
+        >覆盖发生在宿主的游戏目录。</NAlert
+      >
+      <NButton type="primary" block :disabled="!valid" @click="emit('submit')"
+        >确认上传并安装</NButton
+      >
+    </template>
   </section>
 </template>
 <style scoped>
 .panel {
   display: grid;
   gap: 12px;
-  padding: 16px;
   color: var(--remote-text);
 }
-h2 {
-  font-size: 17px;
-}
-.muted,
 small,
 .status p {
   color: var(--remote-muted);

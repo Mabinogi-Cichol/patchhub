@@ -41,6 +41,15 @@ const previousGame = {
   name: 'Hollow Knight',
   library: 'microSD',
 }
+const games = [
+  previousGame,
+  ...Array.from({ length: 20 }, (_, index) => ({
+    game_id: `test-game-${index}`,
+    appid: 500000 + index,
+    name: `Test Game ${index}`,
+  })),
+  game,
+]
 const source = {
   id: 'test-source',
   name: '测试索引源',
@@ -61,6 +70,7 @@ test('the production package works under a nonce CSP on desktop and phone', asyn
   let acceptUpload
   let releasePreviousReceipt
   let phase = 'applying'
+  let previousPhase = 'done'
   let imported = false
   const addedSource = { ...source, id: 'custom-source', name: '导入测试源', origin: 'custom' }
   const uploadGate = new Promise((resolve) => {
@@ -112,7 +122,7 @@ test('the production package works under a nonce CSP on desktop and phone', asyn
     if (url.pathname === '/api/script-prompt')
       return json({ prompt: '本地测试提示词' })
     if (url.pathname === '/api/games')
-      return json({ games: [game, previousGame] })
+      return json({ games })
     if (url.pathname === '/api/games/artwork') {
       artworkQueries.push(url.searchParams.get('appids'))
       return json({
@@ -145,10 +155,16 @@ test('the production package works under a nonce CSP on desktop and phone', asyn
       await uploadGate
       return json({ task_id: 'new-task' }, 202)
     }
-    if (url.pathname === '/api/tasks/new-task') {
+    if (
+      url.pathname === '/api/tasks/new-task' ||
+      url.pathname === '/api/tasks/old-task'
+    ) {
+      const taskId = url.pathname.split('/').at(-1)
+      const taskPhase = taskId === 'new-task' ? phase : previousPhase
+      const running = taskPhase === 'applying'
       return json({
-        task_id: 'new-task',
-        running: phase === 'applying',
+        task_id: taskId,
+        running,
         cancel_requested: false,
         control_error: null,
         error: null,
@@ -159,10 +175,11 @@ test('the production package works under a nonce CSP on desktop and phone', asyn
           files_done: 1,
           total_files: 2,
         },
-        result:
-          phase === 'applying'
-            ? null
-            : { disposition: 'completed', state: 'committed' },
+        result: running
+          ? null
+          : taskPhase === 'done'
+            ? { disposition: 'completed', state: 'committed' }
+            : { disposition: taskPhase, state: 'rolled_back' },
       })
     }
     json({ code: 'not_found' }, 404)
@@ -177,7 +194,6 @@ test('the production package works under a nonce CSP on desktop and phone', asyn
     })
     const page = await browser.newPage({
       viewport: { width: 1440, height: 900 },
-      reducedMotion: 'reduce',
     })
     const errors = []
     const network = []
@@ -209,25 +225,83 @@ test('the production package works under a nonce CSP on desktop and phone', asyn
 
     await page.getByRole('heading', { name: '安装补丁', exact: true }).waitFor()
     await page.locator('.game img').first().waitFor()
-    assert.deepEqual(artworkQueries, ['367520'])
-    await page
-      .getByRole('textbox', { name: '搜索游戏名或 AppID' })
-      .fill('367520')
-    await page.getByRole('button', { name: /Hollow Knight.*主库/ }).click()
-    await page
-      .locator('input[type=file]')
-      .setInputFiles({
-        name: 'game.ZIP',
-        mimeType: 'application/zip',
-        buffer: Buffer.from('sample archive'),
-      })
+    assert.equal(
+      artworkQueries.flatMap((batch) => batch.split(','))
+        .filter((id) => id === '367520').length,
+      1,
+    )
+    const drawer = page.locator('.install-drawer')
+    const title = drawer.locator('[tabindex="-1"][id]')
+    const closeDrawer = drawer.getByRole('button', { name: 'close', exact: true })
+    const taskEntry = page.locator('.task-entry')
+    const card = page.locator('[data-game-id="current-game"]')
+    const otherCard = page.locator('[data-game-id="previous-game"]')
+    await drawer.waitFor({ state: 'hidden' })
+    await card.scrollIntoViewIfNeeded()
+    const scroll = await page.evaluate(() => window.scrollY)
+    assert(scroll > 0)
+    const cardWidth = (await card.boundingBox()).width
+    await card.click()
+    await title.and(page.locator(':focus')).waitFor()
+    let bounds = await drawer.boundingBox()
+    assert(Math.abs(bounds.x + bounds.width - 1440) < 2)
+    assert.equal(bounds.y, 0)
+    assert.equal(await page.evaluate(() => window.scrollY), scroll)
+    await page.mouse.move(16, 64)
+    await page.mouse.wheel(0, 600)
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)))
+    assert.equal(await page.evaluate(() => window.scrollY), scroll)
+    assert.equal((await card.boundingBox()).width, cardWidth)
+    assert.equal(await card.getAttribute('aria-pressed'), 'true')
+    await page.keyboard.press('Escape')
+    await drawer.waitFor({ state: 'hidden' })
+    await card.and(page.locator(':focus')).waitFor()
+    assert.equal(await card.getAttribute('aria-pressed'), 'false')
+    assert.equal(await page.locator('.game .badge').count(), 0)
+    assert.equal(await page.evaluate(() => window.scrollY), scroll)
+    assert.equal(await taskEntry.count(), 0)
+
+    await card.click()
+    await page.locator('.n-drawer-mask:visible').click({
+      position: { x: 16, y: 16 },
+    })
+    await drawer.waitFor({ state: 'hidden' })
+    assert.equal(await taskEntry.count(), 0)
+    const search = page.getByRole('textbox', { name: '搜索游戏名或 AppID' })
+    await search.fill('367520')
+    assert.equal(await page.locator('.game').count(), 2)
+    await card.click()
+    const patch = {
+      name: 'game.ZIP',
+      mimeType: 'application/zip',
+      buffer: Buffer.from('sample archive'),
+    }
+    await drawer.locator('input[type=file]').setInputFiles(patch)
+    await closeDrawer.click()
+    await drawer.waitFor({ state: 'hidden' })
+    assert.equal(await taskEntry.count(), 0)
+    await card.click()
+    await drawer.getByText('game.ZIP', { exact: true }).waitFor()
+    await closeDrawer.click()
+    await drawer.waitFor({ state: 'hidden' })
+    await otherCard.click()
+    assert.equal(await drawer.getByText('game.ZIP', { exact: true }).count(), 0)
+    await closeDrawer.click()
+    await drawer.waitFor({ state: 'hidden' })
+    await card.click()
+    await drawer.locator('input[type=file]').setInputFiles(patch)
     releasePreviousReceipt()
     await delay(200)
     assert.equal(
       await page.locator('.panel .target small').last().textContent(),
       '主库',
     )
+    await page.emulateMedia({ reducedMotion: 'reduce' })
     await page.setViewportSize({ width: 375, height: 820 })
+    await title.and(page.locator(':focus')).waitFor()
+    bounds = await drawer.boundingBox()
+    assert(Math.abs(bounds.x + bounds.width - 375) < 2)
+    assert.equal(bounds.y, 0)
     await page
       .getByRole('button', { name: '确认上传并安装', exact: true })
       .click()
@@ -242,17 +316,36 @@ test('the production package works under a nonce CSP on desktop and phone', asyn
         .count(),
       0,
     )
+    await closeDrawer.click()
+    await drawer.waitFor({ state: 'hidden' })
+    await taskEntry.and(page.locator(':focus')).waitFor()
+    await taskEntry.getByText('正在上传', { exact: false }).waitFor()
+    assert.equal(await page.locator('.game[aria-pressed="true"]').count(), 0)
+    await taskEntry.click()
+    await drawer.getByText('正在上传', { exact: true }).waitFor()
+    await closeDrawer.click()
+    await drawer.waitFor({ state: 'hidden' })
     acceptUpload()
-    await page.getByText('正在写入文件', { exact: true }).waitFor()
+    await taskEntry.getByText('正在写入文件', { exact: false }).waitFor()
+    await page.setViewportSize({ width: 820, height: 375 })
     phase = 'done'
-    await page.getByText('安装完成', { exact: true }).first().waitFor()
+    const result = drawer.getByText('安装完成', { exact: true })
+    await result.waitFor()
+    await title.and(page.locator(':focus')).waitFor()
+    const resultBounds = await result.boundingBox()
+    assert(resultBounds && resultBounds.y + resultBounds.height <= 375)
+    assert.equal(await taskEntry.count(), 0)
     assert.equal(uploads.length, 1)
     assert.equal(uploads[0].content, 'sample archive')
     assert.equal(uploads[0].headers['content-type'], 'application/octet-stream')
     assert.equal(uploads[0].headers['x-patch-format'], 'zip')
     assert.match(uploads[0].headers['x-submission-id'], /^[0-9a-f-]{36}$/)
 
+    await page.setViewportSize({ width: 375, height: 820 })
     await page.keyboard.press('Escape')
+    await drawer.waitFor({ state: 'hidden' })
+    await card.and(page.locator(':focus')).waitFor()
+    assert.equal(await taskEntry.count(), 0)
     await page.getByRole('button', { name: '打开一级菜单' }).click()
     await page.getByText('订阅源', { exact: true }).click()
     await page.getByRole('heading', { name: '订阅源', exact: true }).waitFor()
@@ -303,6 +396,73 @@ test('the production package works under a nonce CSP on desktop and phone', asyn
     assert.deepEqual(await page.evaluate(() => window.cspViolations), [])
     assert.deepEqual(errors, [])
     assert(network.every((url) => url.startsWith(origin)))
+
+    const oldTaskResponse = () => page.waitForResponse((response) =>
+      response.url().endsWith('/api/tasks/old-task'),
+    )
+    const oldTaskEnded = () => page.waitForFunction(() => {
+      const card = document.querySelector('[data-game-id="previous-game"]')
+      return card && !card.disabled
+    })
+    const reconnect = async () => {
+      await page.reload()
+      await password.fill(key)
+      await page.getByRole('button', { name: '连接', exact: true }).click()
+    }
+    const historyLoaded = oldTaskResponse()
+    await reconnect()
+    await historyLoaded
+    await oldTaskEnded()
+    assert.equal(await drawer.isVisible(), false)
+    assert.equal(await taskEntry.count(), 0)
+
+    previousPhase = 'applying'
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    await reconnect()
+    await taskEntry.getByText('正在写入文件', { exact: false }).waitFor()
+    const openMenu = page.getByRole('button', { name: '打开一级菜单' })
+    await openMenu.click()
+    const menu = page.getByRole('navigation', { name: '一级菜单' })
+    await menu.waitFor()
+    const completedWithMenu = oldTaskResponse()
+    previousPhase = 'done'
+    await completedWithMenu
+    await oldTaskEnded()
+    assert.equal(await drawer.isVisible(), false)
+    await page.keyboard.press('Escape')
+    await result.waitFor()
+    await title.and(page.locator(':focus')).waitFor()
+
+    previousPhase = 'applying'
+    await reconnect()
+    await taskEntry.waitFor()
+    await openMenu.click()
+    await menu.getByText('订阅源', { exact: true }).click()
+    await page.getByRole('heading', { name: '订阅源', exact: true }).waitFor()
+    previousPhase = 'done'
+    await oldTaskEnded()
+    assert.equal(await drawer.isVisible(), false)
+    await openMenu.click()
+    await menu.getByText('安装补丁', { exact: true }).click()
+    await otherCard.waitFor()
+    assert.equal(await drawer.isVisible(), false)
+    assert.equal(await taskEntry.count(), 0)
+    await otherCard.click()
+    await result.waitFor()
+
+    for (const [taskPhase, label] of [['failed', '安装失败'], ['cancelled', '安装已取消']]) {
+      previousPhase = 'applying'
+      await reconnect()
+      await taskEntry.waitFor()
+      await taskEntry.focus()
+      previousPhase = taskPhase
+      await taskEntry.waitFor({ state: 'hidden' })
+      await otherCard.and(page.locator(':focus')).waitFor()
+      assert.equal(await drawer.isVisible(), false)
+      await otherCard.click()
+      await drawer.getByText(label, { exact: true }).waitFor()
+    }
+    assert.deepEqual(errors, [])
   } finally {
     releasePreviousReceipt()
     acceptUpload()
