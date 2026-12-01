@@ -25,6 +25,7 @@ const drawerTitle = ref<HTMLElement>()
 const taskEntry = ref<HTMLButtonElement>()
 const titleId = useId()
 let opener: HTMLElement | undefined
+let returningToLibrary = false
 const state = useInstallation(props.api, () => {
   if (props.active && !drawer.value) openDrawer()
 })
@@ -37,6 +38,7 @@ const {
   gamesError,
   busy,
   status,
+  submittedFormat,
   taskInProgress,
 } = state
 const drawerShown = computed(
@@ -83,6 +85,26 @@ function select(game: RemoteGame, event: MouseEvent) {
 }
 function focusDrawer() {
   if (drawerShown.value) drawerTitle.value?.focus({ preventScroll: true })
+}
+function returnToLibrary() {
+  returningToLibrary = true
+  drawer.value = false
+}
+function finishClosing() {
+  if (returningToLibrary) {
+    returningToLibrary = false
+    file.value = undefined
+    state.reviewFile()
+  }
+  restoreFocus()
+}
+const statusActions = {
+  'cancel-upload': state.cancel,
+  'cancel-install': state.cancel,
+  'recheck-receipt': state.recheck,
+  'recheck-task': state.recheck,
+  'review-file': state.reviewFile,
+  return: returnToLibrary,
 }
 function restoreFocus() {
   if (!props.active || props.menuVisible || drawer.value) return
@@ -135,7 +157,12 @@ onUnmounted(() => {
 </script>
 <template>
   <div class="install-layout">
-    <section ref="library" class="library" aria-label="已安装 Steam 游戏">
+    <section
+      ref="library"
+      class="library"
+      aria-label="已安装 Steam 游戏"
+      :aria-busy="loading"
+    >
       <NFlex class="toolbar" :size="8">
         <NInput
           v-model:value="query"
@@ -145,9 +172,11 @@ onUnmounted(() => {
         />
         <NButton :loading="loading" @click="refresh">刷新</NButton>
       </NFlex>
-      <p v-if="gamesError" class="notice" role="alert">
-        读取游戏失败：{{ gamesError }}
-      </p>
+      <div v-if="gamesError" class="notice empty-library" role="alert">
+        <strong>无法读取游戏</strong>
+        <p>请确认宿主上的 Steam 库可用。{{ gamesError }}</p>
+        <NButton @click="refresh">重新读取</NButton>
+      </div>
       <div v-else-if="!loading && !matches.length" class="notice empty-library">
         <strong>{{
           games.length ? '没有匹配的游戏' : '宿主上没有已安装游戏'
@@ -160,6 +189,7 @@ onUnmounted(() => {
           }}
         </p>
         <NButton v-if="games.length" @click="query = ''">清除搜索</NButton>
+        <NButton v-else @click="refresh">刷新游戏</NButton>
       </div>
       <p
         v-if="!gamesError && !loading && matches.length"
@@ -230,7 +260,7 @@ onUnmounted(() => {
       :aria-labelledby="titleId"
       @update:show="drawer = $event"
       @after-enter="focusDrawer"
-      @after-leave="restoreFocus"
+      @after-leave="finishClosing"
     >
       <NDrawerContent
         closable
@@ -247,12 +277,11 @@ onUnmounted(() => {
           :game="selected"
           :poster="posters[selected.appid]"
           :file="file"
-          :busy="busy"
+          :submitted-format="submittedFormat"
           :status="status"
           @file="file = $event"
           @submit="state.submit"
-          @cancel="state.cancel"
-          @recheck="state.recheck"
+          @action="statusActions[$event]()"
         />
       </NDrawerContent>
     </NDrawer>

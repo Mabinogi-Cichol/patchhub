@@ -331,6 +331,16 @@ test('the production package works under a nonce CSP on desktop and phone', asyn
     phase = 'done'
     const result = drawer.getByText('安装完成', { exact: true })
     await result.waitFor()
+    await drawer.getByText('补丁已写入宿主游戏目录。', { exact: true }).waitFor()
+    const successColors = await drawer.locator('.status[data-tone="success"] .n-alert__icon').evaluate((el) =>
+      getComputedStyle(el).color.match(/\d+/g).map(Number),
+    )
+    assert(successColors[1] > Math.max(successColors[0], successColors[2]))
+    await drawer.getByText('game.ZIP', { exact: true }).waitFor()
+    await drawer.getByRole('button', { name: '返回海报墙', exact: true }).waitFor()
+    assert.equal(await drawer.locator('input[type=file]').count(), 0)
+    assert.equal(await drawer.getByText('将覆盖同名文件', { exact: true }).count(), 0)
+    assert.equal(await drawer.getByRole('button', { name: '确认上传并安装' }).count(), 0)
     await title.and(page.locator(':focus')).waitFor()
     const resultBounds = await result.boundingBox()
     assert(resultBounds && resultBounds.y + resultBounds.height <= 375)
@@ -461,6 +471,13 @@ test('the production package works under a nonce CSP on desktop and phone', asyn
       assert.equal(await drawer.isVisible(), false)
       await otherCard.click()
       await drawer.getByText(label, { exact: true }).waitFor()
+      assert.equal(await drawer.locator('input[type=file]').count(), 0)
+      await drawer.getByText('ZIP 补丁', { exact: true }).waitFor()
+      await drawer.getByRole('button', { name: '返回海报墙', exact: true }).click()
+      await drawer.waitFor({ state: 'hidden' })
+      await otherCard.click()
+      await drawer.getByRole('button', { name: '选择文件', exact: true }).waitFor()
+      assert.equal(await drawer.getByText(label, { exact: true }).count(), 0)
     }
     assert.deepEqual(errors, [])
   } finally {

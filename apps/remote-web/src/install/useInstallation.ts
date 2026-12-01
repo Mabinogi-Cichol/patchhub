@@ -16,21 +16,31 @@ export type RemoteGame = {
   name: string
   library?: string
 }
+type PatchFormat = 'exe' | 'zip'
 type Installation = {
   submission_id: string
   game: RemoteGame
-  format: 'exe' | 'zip'
+  format: PatchFormat
 } & (
   | { state: 'receiving' }
   | { state: 'started'; task_id: string }
   | { state: 'upload_failed'; error: { code: string; detail?: string | null } }
 )
 type Task = TaskSnapshot<InstallProgressEvent, InstallerOutcome>
-type Status = {
+export type InstallationStatus = {
   label: string
   detail?: string
+  tone?: 'info' | 'success' | 'warning' | 'error'
   progress?: number
-  action?: 'cancel' | 'recheck'
+  progressText?: string
+  action?:
+    | 'cancel-upload'
+    | 'cancel-install'
+    | 'recheck-receipt'
+    | 'recheck-task'
+    | 'review-file'
+    | 'return'
+  allowRetry?: boolean
 }
 export function bytes(value: number) {
   if (value < 1024) return `${value} B`
@@ -58,7 +68,8 @@ export function useInstallation(api: RemoteApi, onCompleted: () => void) {
   const loading = ref(false),
     gamesError = ref(''),
     busy = ref(false),
-    status = ref<Status>()
+    status = ref<InstallationStatus>(),
+    submittedFormat = ref<PatchFormat>()
   const tracking = ref(false)
   const taskInProgress = computed(() => busy.value && tracking.value)
   let request = 0,
@@ -96,15 +107,19 @@ export function useInstallation(api: RemoteApi, onCompleted: () => void) {
       if (current === request) loading.value = false
     }
   }
+  function reviewFile() {
+    generation++
+    window.clearTimeout(timer)
+    submission = undefined
+    taskId = undefined
+    submittedFormat.value = undefined
+    status.value = undefined
+    tracking.value = false
+  }
   function selectGame(game: RemoteGame) {
     if (selected.value?.game_id !== game.game_id) {
-      generation++
-      window.clearTimeout(timer)
-      submission = undefined
-      taskId = undefined
-      status.value = undefined
+      reviewFile()
       file.value = undefined
-      tracking.value = false
     }
     selected.value = game
   }
@@ -151,27 +166,35 @@ export function useInstallation(api: RemoteApi, onCompleted: () => void) {
       }
       const p = task.progress
       const cancelling = task.cancel_requested && !task.control_error
+      const progress = p?.total_bytes
+        ? p.bytes_done / p.total_bytes
+        : p?.total_files
+          ? p.files_done / p.total_files
+          : undefined
       status.value = {
         label: task.control_error
           ? '取消失败'
           : cancelling
-            ? '正在取消'
+            ? '正在取消安装'
             : stages[p?.stage || ''] || '正在安装',
-        detail: [
+        tone: task.control_error ? 'warning' : 'info',
+        detail: task.control_error
+          ? task.control_error.detail || task.control_error.code
+          : cancelling
+            ? '等待宿主完成取消操作。'
+            : p?.stage === 'applying' ? '正在应用补丁文件。' : undefined,
+        progressText: [
           p?.total_bytes != null
             ? `${bytes(p.bytes_done)} / ${bytes(p.total_bytes)}`
             : '',
           p?.total_files != null
             ? `文件 ${p.files_done} / ${p.total_files}`
             : '',
-          task.control_error?.detail || task.control_error?.code,
         ]
           .filter(Boolean)
           .join(' · '),
-        progress: p?.total_bytes
-          ? Math.min(100, (p.bytes_done / p.total_bytes) * 100)
-          : undefined,
-        action: cancelling ? undefined : 'cancel',
+        progress: progress === undefined ? undefined : Math.min(100, progress * 100),
+        action: cancelling ? undefined : 'cancel-install',
       }
       schedule(() => void poll())
       return
@@ -190,14 +213,20 @@ export function useInstallation(api: RemoteApi, onCompleted: () => void) {
     const completed = result?.disposition === 'completed'
     status.value = {
       label: completed ? '安装完成' : cancelled ? '安装已取消' : '安装失败',
+      tone: completed ? 'success' : cancelled ? 'warning' : 'error',
       detail: completed
-        ? ''
+        ? '补丁已写入宿主游戏目录。'
         : [
+            cancelled ? '任务已停止。' : '',
             result?.error || task.error?.detail || task.error?.code,
-            result?.state === 'rolled_back' ? '' : '若已写入文件，文件未恢复',
+            result?.state === 'rolled_back'
+              ? '已写入的文件已回滚。'
+              : '若已开始写入，已写入的文件可能保留。',
           ]
-            .filter(Boolean)
-            .join('。 '),
+            .filter((message): message is string => !!message)
+            .map((message) => /[。！？.!?]$/.test(message) ? message : `${message}。`)
+            .join(''),
+      action: 'return',
     }
     if (completed && wasTracking) onCompleted()
   }
@@ -213,9 +242,10 @@ export function useInstallation(api: RemoteApi, onCompleted: () => void) {
     } catch (error) {
       if (id === taskId && current === generation && sequence === pollRequest)
         status.value = {
-          label: '任务状态读取失败',
-          detail: errorText(error),
-          action: 'recheck',
+          label: '无法读取安装状态',
+          detail: `宿主可能仍在安装，请重查状态。 ${errorText(error)}`,
+          tone: 'warning',
+          action: 'recheck-task',
         }
     }
   }
@@ -241,13 +271,16 @@ export function useInstallation(api: RemoteApi, onCompleted: () => void) {
           status.value = {
             label: '未找到本次上传回执',
             detail: '请确认宿主状态后再手动重新提交。',
-            action: 'recheck',
+            tone: 'warning',
+            action: 'recheck-receipt',
+            allowRetry: !!file.value,
           }
         }
         return
       }
       submission = installation.submission_id
       selected.value = installation.game
+      submittedFormat.value = installation.format
       if (installation.state === 'started') {
         // The first poll may return a historical result.
         taskId = installation.task_id
@@ -261,42 +294,48 @@ export function useInstallation(api: RemoteApi, onCompleted: () => void) {
         status.value = {
           label: '上传未完成',
           detail: installation.error.detail || installation.error.code,
+          tone: 'error',
+          action: 'review-file',
         }
         return
       }
       tracking.value = true
       busy.value = true
-      status.value = { label: '正在恢复上传状态' }
+      status.value = {
+        label: '正在恢复上传状态',
+        detail: '正在确认宿主是否接收成功。',
+        action: 'recheck-receipt',
+      }
       schedule(() => void reconcile(installation.submission_id))
     } catch (error) {
       if (current === generation && sequence === reconcileRequest)
         status.value = {
           label: '无法确认上传状态',
           detail: errorText(error),
-          action: 'recheck',
+          tone: 'warning',
+          action: 'recheck-receipt',
         }
     }
   }
   function submit() {
     const game = selected.value,
       chosen = file.value,
-      format = chosen?.name.match(/\.(exe|zip)$/i)?.[1].toLowerCase() as
-        | 'exe'
-        | 'zip'
-        | undefined
+      format = chosen?.name.match(/\.(exe|zip)$/i)?.[1].toLowerCase() as PatchFormat | undefined
     if (!game || !chosen || !format || busy.value) return
     window.clearTimeout(timer)
     const current = ++generation,
       id = uuid()
     submission = id
     taskId = undefined
+    submittedFormat.value = format
     tracking.value = true
     busy.value = true
     status.value = {
       label: '正在上传',
-      detail: `0 B / ${bytes(chosen.size)}`,
+      detail: '上传完成后自动安装。',
+      progressText: `0 B / ${bytes(chosen.size)}`,
       progress: 0,
-      action: 'cancel',
+      action: 'cancel-upload',
     }
     upload = api.uploadPatch(
       { gameId: game.game_id, format, file: chosen, submissionId: id },
@@ -305,9 +344,10 @@ export function useInstallation(api: RemoteApi, onCompleted: () => void) {
           if (current === generation)
             status.value = {
               label: '正在上传',
-              detail: `${bytes(p.sent)} / ${bytes(p.total ?? chosen.size)}`,
+              detail: '上传完成后自动安装。',
+              progressText: `${bytes(p.sent)} / ${bytes(p.total ?? chosen.size)}`,
               progress: p.total ? (p.sent / p.total) * 100 : undefined,
-              action: 'cancel',
+              action: 'cancel-upload',
             }
         },
       },
@@ -317,7 +357,7 @@ export function useInstallation(api: RemoteApi, onCompleted: () => void) {
         if (current !== generation) return
         upload = undefined
         taskId = result.task_id
-        status.value = { label: '正在安装', action: 'cancel' }
+        status.value = { label: '正在安装', action: 'cancel-install' }
         void poll()
       })
       .catch((error) => {
@@ -326,10 +366,27 @@ export function useInstallation(api: RemoteApi, onCompleted: () => void) {
         if (error instanceof HttpError) {
           tracking.value = false
           busy.value = false
-          status.value = { label: '上传未完成', detail: errorText(error) }
+          status.value = error.code === 'installer_busy'
+            ? {
+                label: '宿主正在处理其他补丁',
+                detail: '等宿主的当前任务结束，再重新提交文件。',
+                tone: 'warning',
+                action: 'review-file',
+              }
+            : {
+                label: '上传未完成',
+                detail: errorText(error),
+                tone: 'error',
+                action: 'review-file',
+              }
           return
         }
-        status.value = { label: '正在确认上传状态' }
+        status.value = {
+          label: errorText(error),
+          detail: '还没有确认宿主是否接收成功。',
+          tone: 'warning',
+          action: 'recheck-receipt',
+        }
         void reconcile(id)
       })
   }
@@ -343,7 +400,10 @@ export function useInstallation(api: RemoteApi, onCompleted: () => void) {
     window.clearTimeout(timer)
     const current = ++generation
     ++pollRequest
-    status.value = { label: '正在取消' }
+    status.value = {
+      label: '正在取消安装',
+      detail: '等待宿主完成取消操作。',
+    }
     try {
       const task = await api.request<Task>(
         `/tasks/${encodeURIComponent(id)}/cancel`,
@@ -355,7 +415,8 @@ export function useInstallation(api: RemoteApi, onCompleted: () => void) {
         status.value = {
           label: '取消失败',
           detail: errorText(error),
-          action: 'recheck',
+          tone: 'warning',
+          action: 'recheck-task',
         }
         schedule(() => void poll())
       }
@@ -381,11 +442,13 @@ export function useInstallation(api: RemoteApi, onCompleted: () => void) {
     busy,
     taskInProgress,
     status,
+    submittedFormat,
     refreshGames,
     selectGame,
     loadPosters,
     restoreCurrent: () => reconcile(),
     submit,
+    reviewFile,
     cancel,
     recheck,
   }
