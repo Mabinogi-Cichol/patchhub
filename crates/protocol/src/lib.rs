@@ -69,6 +69,7 @@ pub fn validate_id(s: &str, max: usize) -> bool {
 pub enum Method {
     GetCapabilities,
     Scan,
+    SteamLibraryArtwork,
     ProjectInstances,
     Preview,
     InstallPatch,
@@ -95,9 +96,10 @@ pub enum Method {
     RematchGame,
     RemoveSource,
 }
-pub const ALL_METHODS: [Method; 27] = [
+pub const ALL_METHODS: [Method; 28] = [
     Method::GetCapabilities,
     Method::Scan,
+    Method::SteamLibraryArtwork,
     Method::ProjectInstances,
     Method::Preview,
     Method::InstallPatch,
@@ -124,9 +126,10 @@ pub const ALL_METHODS: [Method; 27] = [
     Method::RematchGame,
     Method::RemoveSource,
 ];
-pub const METHODS: [&str; 27] = [
+pub const METHODS: [&str; 28] = [
     "get_capabilities",
     "scan",
+    "steam_library_artwork",
     "project_instances",
     "preview",
     "install_patch",
@@ -188,6 +191,7 @@ pub struct HostInputs {
 }
 macro_rules! params { ($name:ident {$($fields:tt)*}) => { #[derive(Debug,Clone,Serialize,Deserialize,JsonSchema,TS)] #[serde(deny_unknown_fields)] pub struct $name { pub host:HostInputs,$($fields)* } }; }
 params!(HostParams {});
+params!(SteamLibraryArtworkParams{pub appids:Vec<u32>,});
 params!(ProjectInstancesParams{pub instance_ids:Vec<String>,});
 params!(PreviewParams{pub instance_id:String,#[ts(optional = nullable)]pub selection_id:Option<String>,});
 params!(InstallPatchParams{pub instance_id:String,#[ts(optional = nullable)]pub selection_id:Option<String>,#[ts(optional = nullable)]pub manual_download:Option<ManualDownloadInput>,#[ts(optional = nullable)]pub local_archive:Option<LocalArchiveInput>,pub operation:InstallOperation,pub cleanup_policy:CleanupPolicy,});
@@ -211,6 +215,7 @@ params!(RemoveSourceParams{pub source_id:String,});
 pub enum RequestParams {
     GetCapabilities(HostParams),
     Scan(HostParams),
+    SteamLibraryArtwork(SteamLibraryArtworkParams),
     ProjectInstances(ProjectInstancesParams),
     Preview(PreviewParams),
     InstallPatch(InstallPatchParams),
@@ -252,6 +257,7 @@ impl RequestParams {
             | Self::CleanupBackups(p)
             | Self::ListSources(p)
             | Self::GetScriptSourcePrompt(p) => &p.host,
+            Self::SteamLibraryArtwork(p) => &p.host,
             Self::ProjectInstances(p) => &p.host,
             Self::Preview(p) => &p.host,
             Self::InstallPatch(p) => &p.host,
@@ -669,11 +675,32 @@ pub struct ProjectInstancesResult {
     pub settings_revision: Option<u64>,
     pub instances: Vec<InstanceProjection>,
 }
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(deny_unknown_fields)]
+pub struct SteamLibraryArtworkResult {
+    pub posters: BTreeMap<String, SteamLibraryPoster>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(deny_unknown_fields)]
+pub struct SteamLibraryPoster {
+    pub mime: SteamPosterMime,
+    pub base64: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+pub enum SteamPosterMime {
+    #[serde(rename = "image/jpeg")]
+    Jpeg,
+    #[serde(rename = "image/png")]
+    Png,
+    #[serde(rename = "image/webp")]
+    WebP,
+}
 #[derive(Debug, Serialize, Deserialize, JsonSchema, TS)]
 #[serde(untagged)]
 pub enum MethodResult {
     Capabilities(Capabilities),
     Scan(ScanReport),
+    SteamLibraryArtwork(SteamLibraryArtworkResult),
     ProjectInstances(ProjectInstancesResult),
     Preview(PreviewReport),
     Install(InstallerOutcome),
@@ -781,6 +808,9 @@ pub fn validate_response(
         Some(Method::Scan) => {
             check!(ScanReport);
             validate_projection(r)?;
+        }
+        Some(Method::SteamLibraryArtwork) => {
+            check!(SteamLibraryArtworkResult);
         }
         Some(Method::ProjectInstances) => {
             check!(ProjectInstancesResult);
@@ -1442,6 +1472,7 @@ pub fn schema() -> Value {
         let name = match method {
             Method::GetCapabilities | Method::Scan | Method::ListTransactions | Method::Recover
                 | Method::CleanupCache | Method::CacheStatus | Method::GameCacheStatus | Method::CleanupGameCache | Method::BackupStatus | Method::CleanupBackups | Method::ListSources | Method::GetScriptSourcePrompt => "HostParams",
+            Method::SteamLibraryArtwork => "SteamLibraryArtworkParams",
             Method::Preview => "PreviewParams",
             Method::InstallPatch => "InstallPatchParams",
             Method::DiscardPlan => "DiscardPlanParams",
@@ -1622,6 +1653,7 @@ pub fn result_schema_name(method: Method) -> &'static str {
     match method {
         Method::GetCapabilities => "Capabilities",
         Method::Scan => "ScanReport",
+        Method::SteamLibraryArtwork => "SteamLibraryArtworkResult",
         Method::ProjectInstances => "ProjectInstancesResult",
         Method::Preview => "PreviewReport",
         Method::InstallPatch => "InstallerOutcome",

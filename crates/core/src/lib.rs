@@ -14,6 +14,7 @@ pub mod operation;
 pub mod projection;
 pub mod sources;
 pub mod steam;
+pub mod steam_artwork;
 mod steam_metadata;
 
 pub mod zip_metadata;

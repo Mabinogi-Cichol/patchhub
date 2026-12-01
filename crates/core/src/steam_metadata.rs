@@ -11,8 +11,8 @@ const MAX_APPINFO_BYTES: u64 = 256 * 1024 * 1024;
 
 // Unix lookups stay relative to these handles. Windows directory handles
 // exclude write/delete sharing to prevent traversal components being replaced.
-struct MetadataFile {
-    file: File,
+pub(crate) struct MetadataFile {
+    pub(crate) file: File,
     _directories: Vec<File>,
 }
 
@@ -66,7 +66,11 @@ fn open_dir_chain(root: &Path, dirs: &[&str]) -> Result<Vec<File>, OpenDirError>
 }
 
 #[cfg(unix)]
-fn open_metadata_path(root: &Path, dirs: &[&str], filename: &str) -> Result<MetadataFile, String> {
+pub(crate) fn open_metadata_path(
+    root: &Path,
+    dirs: &[&str],
+    filename: &str,
+) -> Result<MetadataFile, String> {
     use std::ffi::CString;
     use std::os::fd::{AsRawFd, FromRawFd};
 
@@ -136,7 +140,11 @@ fn open_dir_chain(root: &Path, dirs: &[&str]) -> Result<Vec<File>, OpenDirError>
 }
 
 #[cfg(windows)]
-fn open_metadata_path(root: &Path, dirs: &[&str], filename: &str) -> Result<MetadataFile, String> {
+pub(crate) fn open_metadata_path(
+    root: &Path,
+    dirs: &[&str],
+    filename: &str,
+) -> Result<MetadataFile, String> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
@@ -173,7 +181,7 @@ fn open_dir_chain(_root: &Path, _dirs: &[&str]) -> Result<Vec<File>, OpenDirErro
 }
 
 #[cfg(not(any(unix, windows)))]
-fn open_metadata_path(
+pub(crate) fn open_metadata_path(
     _root: &Path,
     _dirs: &[&str],
     _filename: &str,
