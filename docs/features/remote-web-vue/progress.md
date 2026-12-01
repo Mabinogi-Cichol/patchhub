@@ -37,3 +37,20 @@
 - `scripts/build-windows-flutter.ps1 -SkipRust -ProtocolTestsOnly` 完成 Windows 候选构建，Flutter analyze 和 136 项契约测试通过。实际比对发现 Flutter 增量目录留有旧 Tabler 文件，已补清理及打包夹具。`python -m unittest discover -s scripts -p test_project_version.py` 14 项通过。
 - 以 Node 22 执行 `npm run package:plugin -w apps/decky` 和 `scripts/build-windows-flutter.ps1 -SkipRust -Preview` 均通过。Windows Flutter 资源与 Decky 暂存目录的 HTML、JS、CSS 和许可证内容逐字节一致，两个候选目录已清理旧 Remote 资源。Vite 仍有单 JS 包超过默认 500 kB 的提示，当前约 627 kB，gzip 后约 187 kB。
 - 待真实 Windows／Steam Deck 与手机之间的局域网验收、安装实际 EXE／ZIP 和 ZIP64、真实大库与断网海报测试。
+
+## 2026-12-02　安装右侧抽屉方案待确认，待实现
+
+- 核对当前安装页的桌面常驻卡片、手机底部抽屉和任务状态持有位置。
+- 将方案改为从海报墙任意滚动位置点选游戏后打开右侧抽屉，补充关合后的列表位置与焦点归还、状态入口及后台任务的验收场景。同步更新 UX 规范和可操作预览。
+- 用 Playwright 驱动 Chromium 检查 375、768、1024、1440 CSS px 下的预览。验证滚动后开合、列表位置与列数、遮罩和键盘操作，以及模拟上传中切换视口、收起后任务继续、重开结果和换库实例清空选件。文档链接、预览资源和 `git diff --check` 通过。
+- 待用户确认设计后修改生产安装页并运行定向回归。
+- 根据用户补充，抽屉收起时清除所有卡片的选中样式和 `aria-pressed` 选中状态，重开时仅标记目标卡片。Chromium 在 375、768、1024、1440 CSS px 验证开合时的卡片状态，模拟上传收起后继续并可重开查看。
+- 根据用户补充，状态入口仅在抽屉收起且上传或安装仍在进行时出现。Playwright 驱动 Chromium 在 375、768、1024、1440 CSS px 验证仅选游戏或文件时隐藏、实际进入模拟上传和安装后可重开、结束后自动隐藏及焦点归还。另覆盖宿主拒绝、无回执、失败、取消和仍在核对的状态。`git diff --check` 通过。
+- 根据用户补充，留在安装页且抽屉收起时，安装成功自动展开一次。Playwright 驱动 Chromium 在 375、768、1024、1440 CSS px 验证预览自动展开、结果焦点和手动关闭后保持收起。另验证已打开时原地更新，手机菜单关闭后展示成功结果，订阅源页仍可继续操作。`git diff --check` 通过。
+
+## 2026-12-02　安装右侧抽屉方案确认，开始施工
+
+- 用户确认开始施工，在 `feature/remote-web-vue` 接入右侧抽屉、实际任务入口和成功自动展开。
+- 生产安装页已接入单个右侧 `NDrawer`，用抽屉开合控制海报选中态，并根据真实上传或安装状态显示入口。成功结果通过当前任务的首次完成事件触发，处于订阅源页时保留结果，手机菜单关闭后才展示待展开的结果。
+- `npm run test:contracts` 通过，覆盖共享生成契约、Flutter 呈现夹具和 Remote TypeScript 检查。`npm test -w apps/remote-web` 通过，在 nonce CSP 下运行构建后的生产包，覆盖 1440px 桌面、375px 手机和 820 × 375px 横屏。验证长列表打开、遮罩阻挡背景滚动、关闭归还焦点、换库实例清空选件、实际请求发出后显示任务入口，以及成功自动展开和再次关闭。验收也覆盖历史回执、菜单和订阅源页中的完成，以及失败与取消时隐藏入口。默认动效及减少动效均有覆盖。
+- `git diff --check` 通过。Vite 仍报告既有的单包体积提示，生产 JS 约 628 kB，gzip 后约 188 kB。浏览器以模拟宿主接口验证，Windows／Steam Deck 与手机的真实局域网验收待执行。
