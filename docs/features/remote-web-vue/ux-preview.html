@@ -145,9 +145,10 @@
   }
   function taskPanel(task) {
     const action = task.next==='gallery'
-      ? `<button type="button" class="btn block" data-collapse>${task.action}</button>`
+      ? `<button type="button" class="btn block" data-return-library>${task.action}</button>`
       : task.action ? btn(task.action,task.next,'block') : '';
-    return `<div class="filebox">${icon('file')}<span><strong>hollow-knight-patch.zip</strong><small class="muted">242 MiB</small></span></div>${msg(task.title,task.detail,task.kind)}${task.percent?`<div class="progress" role="progressbar" aria-label="${task.title}" aria-valuenow="${task.percent}"><i style="transform:scaleX(${task.percent/100})"></i></div><div class="progress-meta"><span>${task.progress}</span><span>${task.percent}%</span></div>`:''}${action}`;
+    const retry = state==='receipt-missing' ? btn('返回文件确认','patch-ready','block') : '';
+    return `<div class="filebox">${icon('file')}<span><strong>hollow-knight-patch.zip</strong><small class="muted">242 MiB</small></span></div>${msg(task.title,task.detail,task.kind)}${task.percent?`<div class="progress" role="progressbar" aria-label="${task.title}" aria-valuenow="${task.percent}"><i style="transform:scaleX(${task.percent/100})"></i></div><div class="progress-meta"><span>${task.progress}</span><span>${task.percent}%</span></div>`:''}${action}${retry}`;
   }
   function advanceInstallDemo(next) {
     installView=next;
@@ -314,6 +315,12 @@
     }
     if (control.hasAttribute('data-start-install')) {
       startInstallDemo();
+    } else if (control.hasAttribute('data-return-library')) {
+      const game = selected;
+      selected=null;
+      panelOpen=false;
+      go('gallery');
+      stage.querySelector(`[data-game="${game}"]:not([hidden])`)?.focus({preventScroll:true});
     } else if (control.dataset.page) {
       go(control.dataset.page==='install'?installView:'sources');
       const active=stage.querySelector('.nav-item[aria-current=page]');
