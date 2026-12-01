@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PatchHub Remote · UX 示意图</title>
+<style>
+  :root{color-scheme:dark;--canvas:#10131b;--surface:#191e2a;--control:#232a39;--line:#323a4c;--text:#f4f2ff;--muted:#b6bccf;--primary:#b9a8ff;--on-primary:#21163e;--focus:#d4c8ff;--success:#8be1ba;--warn:#f6ce8a;--danger:#ff9cab;--out:cubic-bezier(.22,1,.36,1);font:15px/1.5 system-ui,"Microsoft YaHei",sans-serif}
+  *{box-sizing:border-box} body{margin:0;background:#0b0d13;color:var(--text)} h1,h2,h3,p,figure{margin:0} button,input,select,textarea{font:inherit} button{cursor:pointer} button:disabled{cursor:default;opacity:.55} img{display:block;max-width:100%} [hidden]{display:none!important}
+  button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--focus);outline-offset:3px} button,a,input,select{touch-action:manipulation}
+  .review{max-width:1512px;margin:auto;padding:28px 32px 16px}.review h1{font-size:clamp(21px,4vw,30px);letter-spacing:-.035em}.review p{color:var(--muted);margin:3px 0 14px}.review-tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.review-tools select{min-width:0;max-width:100%;padding:0 32px 0 12px;height:42px}.review-tools .device{display:flex;gap:4px;margin-inline-start:auto}.device button[aria-pressed="true"]{border-color:var(--primary);color:var(--text);background:#30274d}
+  .review-main{padding:0 32px 40px}.stage{position:relative;isolation:isolate;container-type:inline-size;max-width:1448px;margin:auto;border:1px solid var(--line);border-radius:16px;overflow:hidden;background:var(--canvas);min-height:690px}.stage.phone{width:min(100%,390px);min-height:730px}.stage .app{min-height:690px}.stage.phone .app{min-height:730px}
+  .app{display:grid;grid-template-columns:192px minmax(0,1fr)}.sidebar{background:#151925;border-right:1px solid #292f40;padding:23px 13px;display:flex;flex-direction:column;gap:36px}.brand{display:flex;align-items:center;gap:9px;white-space:nowrap;padding:0 4px;font-size:15px;font-weight:750;letter-spacing:-.015em}.brand img{width:32px;height:32px;object-fit:contain}.brand span{color:var(--muted);font-size:12px;font-weight:500;margin-left:2px}.nav-list{display:grid;gap:5px}.nav-item{display:flex;align-items:center;gap:10px;background:transparent;border:1px solid transparent;color:var(--muted);min-height:44px;padding:0 11px;border-radius:8px;text-align:left;font-weight:650}.nav-item[aria-current="page"]{background:#2b2444;border-color:#463965;color:#e3daff;box-shadow:inset 3px 0 0 var(--primary)}.nav-item:hover{color:var(--text)}.host{display:flex;align-items:center;gap:8px;margin: auto 5px 0;font:12px/1.5 ui-monospace,Consolas,monospace;color:var(--muted);overflow-wrap:anywhere}.dot{width:7px;height:7px;border-radius:100%;background:var(--success);flex:none}
+  .content{padding:28px 28px 34px;min-width:0}.heading{margin-bottom:22px;display:flex;align-items:center;gap:10px}.heading h2{font-size:31px;line-height:1.25;letter-spacing:-.045em;font-weight:750}.heading p{color:var(--muted);margin-top:4px}.menu-open,.mobile-only{display:none!important}.work{display:grid;grid-template-columns:minmax(0,1fr) minmax(248px,292px);gap:20px;align-items:start}.wall{min-width:0}.toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:14px}.toolbar .search{flex:1;min-width:135px;position:relative}.search .icon{position:absolute;inset-inline-start:13px;top:13px;color:var(--muted);pointer-events:none}.search input{padding-inline-start:38px;width:100%}.field{color:var(--text);background:#131824;border:1px solid #414b61;border-radius:8px;padding:11px 13px;min-height:44px}.field::placeholder{color:var(--muted)}.count{font-size:12px;color:var(--muted);margin:0 0 12px}.wall-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:15px}.game{min-width:0;display:block;text-align:left;color:var(--text);padding:0;border:1px solid var(--line);background:#171c28;border-radius:10px;overflow:hidden;transition:border-color 120ms ease,background-color 120ms ease}.game:hover{border-color:#7e70aa}.game[aria-pressed="true"]{border-color:var(--primary);box-shadow:0 0 0 1px var(--primary);background:#28223a}.game .cover{position:relative;aspect-ratio:2/3;overflow:hidden;background:#232b3a}.cover img{width:100%;height:100%;object-fit:cover}.selected-tag{position:absolute;top:8px;right:8px;display:flex;gap:4px;align-items:center;background:var(--primary);color:var(--on-primary);border-radius:6px;padding:3px 6px;font-size:12px;font-weight:750}.game-info{display:block;min-height:74px;padding:8px 9px}.game-info strong{display:block;font-size:13px;line-height:1.35;overflow-wrap:anywhere}.game-info small{display:block;color:var(--muted);font-size:11px;line-height:1.4;margin-top:4px;overflow-wrap:anywhere}.poster-missing{height:100%;display:grid;place-content:center;text-align:center;padding:8px;color:#e0e5f5;background:radial-gradient(ellipse at 20% 15%,#373651,#232a3a 75%)}.poster-missing .icon{margin:0 auto 8px;width:25px;height:25px}.poster-missing strong{font-size:14px}.poster-missing small{font-size:11px;color:var(--muted);margin-top:4px}.skeleton{display:block;border-radius:8px;background:#242c3a;aspect-ratio:2/3}.skeleton + .skeleton-line{margin:10px 0 0;height:12px;width:72%;border-radius:6px;background:#252d3d}
+  .panel,.box,.editor,.drawer{background:var(--surface);border:1px solid var(--line);border-radius:13px}.panel{padding:17px;min-width:0}.panel h3,.drawer h3{font-size:18px;letter-spacing:-.02em}.panel-head{display:flex;align-items:center;justify-content:space-between;gap:7px;margin-bottom:15px}.panel-close{display:none!important}.tile{display:flex;gap:11px;align-items:center;padding:10px;background:#131823;border-radius:9px;border:1px solid #323a4b;min-width:0}.tile img,.tile-thumb{width:37px;aspect-ratio:2/3;border-radius:4px;object-fit:cover;flex:none}.tile-thumb{display:grid;place-items:center;background:var(--control)}.tile strong,.tile small{display:block;overflow-wrap:anywhere}.tile small{color:var(--muted);margin-top:2px;font-size:11px}.stack{display:grid;gap:11px}.stack + .stack{margin-top:15px}.muted{color:var(--muted)}.small{font-size:13px}.mono{font-family:ui-monospace,Consolas,monospace}.prompt-text{white-space:pre-wrap}.filebox{display:flex;gap:10px;align-items:center;justify-content:space-between;border:1px dashed #57627b;border-radius:9px;padding:10px;overflow-wrap:anywhere}.filebox span{min-width:0}.filebox small{display:block}.filebox .icon{flex:none}.empty-panel{padding:17px 7px 2px;color:var(--muted)}.empty-panel .icon{width:28px;height:28px;color:var(--primary);margin-bottom:11px}.label{font-size:13px;font-weight:650;display:block}.status{display:flex;align-items:flex-start;gap:8px;background:#242b3b;border:1px solid #364158;border-radius:8px;padding:10px;color:var(--muted);overflow-wrap:anywhere}.status .icon{flex:none;margin-top:2px}.status strong{display:block;color:inherit}.status.warn{color:var(--warn);background:#332923;border-color:#594538}.status.good{color:var(--success);background:#20342f;border-color:#365c4f}.status.bad{color:var(--danger);background:#382430;border-color:#61384e}.status.info{color:#d7caff;background:#2c2541;border-color:#4b3d6d}.status p{font-size:13px;margin-top:2px}.progress{height:7px;border-radius:10px;background:#36314d;overflow:hidden}.progress i{display:block;background:var(--primary);height:100%;border-radius:10px;transition:transform 200ms var(--out);transform-origin:left}.progress-meta{display:flex;justify-content:space-between;gap:6px;font-size:12px;color:var(--muted)}.action-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.action-row.right{justify-content:flex-end}.box{padding:20px}.empty-wall{display:grid;text-align:center;justify-items:center;gap:8px;min-height:260px;align-content:center}.empty-wall .icon{color:var(--primary);width:28px;height:28px}.empty-wall p{color:var(--muted)}
+  .btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:44px;color:var(--text);background:var(--control);border:1px solid #414b60;border-radius:8px;padding:0 12px;text-decoration:none;font-weight:650;transition:background-color 120ms ease,border-color 120ms ease}.btn:hover:not(:disabled){background:#30394d;border-color:#6d7893}.btn.primary{background:var(--primary);color:var(--on-primary);border-color:transparent;font-weight:750}.btn.primary:hover:not(:disabled){background:#c9bcff}.btn.ghost{background:transparent;border-color:transparent;color:var(--muted)}.btn.danger{background:#f19aaf;color:#2f1121;border-color:transparent}.btn.icon-btn{width:44px;padding:0}.btn.compact{min-height:38px;font-size:13px}.btn.block{width:100%}.icon{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;vertical-align:middle}
+  .sources-toolbar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:22px}.sources-toolbar .primary{margin-inline-start:auto}.source-groups{display:grid;gap:20px}.source-group h3{font-size:16px;margin:0 0 8px}.source-table{border:1px solid var(--line);border-radius:11px;background:#171c27;overflow:hidden}.source-row{display:grid;grid-template-columns:minmax(135px,1fr) minmax(106px,.65fr) minmax(130px,1fr) auto;align-items:center;gap:10px;padding:10px 13px;min-height:66px}.source-row + .source-row{border-top:1px solid #2a3243}.source-row.header{font-size:12px;color:var(--muted);background:#212736;min-height:38px;padding-block:7px}.source-name{min-width:0;overflow-wrap:anywhere}.source-name strong,.source-name small{display:block}.source-name small,.label-muted{color:var(--muted);font-size:12px}.status-text{display:flex;align-items:center;gap:6px;min-width:0;font-size:13px}.status-text.warn{color:var(--warn)}.status-text.bad{color:var(--danger)}.status-text.good{color:var(--success)}.status-text.info{color:#d6c8ff}.source-actions{display:flex;justify-content:flex-end;gap:5px;flex-wrap:wrap}.source-actions .btn{min-height:39px;padding-inline:9px;font-size:13px}.source-row .dot{width:6px;height:6px}.dot.off{background:#a6adc1}.source-sk{height:15px;width:70%;border-radius:6px;background:#293344}
+  .scrim{position:absolute;inset:0;z-index:2;background:rgba(5,7,13,.72);display:grid;place-items:center;padding:18px;animation:fade-in 160ms var(--out) both}.scrim.edge{justify-items:end;align-items:stretch;padding:0}.scrim.left{justify-items:start;align-items:stretch;padding:0}.editor,.drawer{padding:19px;width:min(100%,650px);box-shadow:0 16px 44px #08091299;max-height:100%;overflow:auto;animation:modal-in 200ms var(--out) both}.editor{max-height:min(640px,calc(100% - 8px))}.editor.confirm{max-width:370px}.drawer{width:min(100%,390px);border-radius:0;animation:slide-in 220ms var(--out) both}.scrim.left .drawer{width:min(82%,260px);animation-name:slide-left-in}.drawer .brand{margin-bottom:24px}.drawer .box{padding:13px}.drawer-note{margin-top:8px}.editor .field,.drawer .field{width:100%}.editor textarea{display:block;width:100%;resize:vertical;min-height:126px;line-height:1.55}.editor .copy{padding:10px;background:#121623;border:1px solid var(--line);border-radius:8px;color:var(--muted);max-height:112px;overflow:auto}.disclosure{border:1px solid var(--line);border-radius:9px;background:#1f2636;padding:0 11px}.disclosure summary{cursor:pointer;padding:10px 0;font-weight:650}.disclosure .copy{margin-bottom:8px}.switch-row{display:flex;justify-content:space-between;align-items:center;gap:8px}.switch{appearance:none;border:1px solid #8f79ce;background:#4a3973;border-radius:20px;width:45px;height:26px;position:relative;cursor:pointer;margin:8px 0}.switch::before{content:"";position:absolute;left:3px;top:3px;width:18px;height:18px;border-radius:50%;background:var(--primary);transform:translateX(18px)}.switch:not(:checked){background:#30394b;border-color:#586680}.switch:not(:checked)::before{background:#b6bfd2;transform:none}
+  .login{position:relative;display:grid;place-items:center;min-height:690px;padding:22px;background:radial-gradient(ellipse at 49% 37%,#20213a 0,#131724 43%,var(--canvas) 72%)}.login-brand{position:absolute;top:23px;left:26px}.login-card{width:min(100%,392px);background:#181d29;border:1px solid #3b4259;border-radius:15px;padding:25px 26px;box-shadow:0 15px 36px #0b0c17a1}.login-card h2{font-size:28px;letter-spacing:-.032em}.login-card .field{width:100%;margin:4px 0 0}.login-card input{font-size:17px;letter-spacing:.14em}.login-card input::placeholder{font-size:14px;letter-spacing:normal}.login-card .host{margin:0;font-size:13px}.login-address{padding:9px 11px;border:1px solid #353d53;border-radius:8px;background:#141825}.login-card .action-row{margin-top:3px}.login-card [aria-invalid="true"]{border-color:var(--danger)}.login-card .error-text{color:var(--danger);font-size:13px;margin-top:4px}.task-return{display:none!important}
+  @keyframes fade-in{from{opacity:0}to{opacity:1}}@keyframes modal-in{from{opacity:0;transform:translateY(8px) scale(.985)}to{opacity:1;transform:none}}@keyframes slide-in{from{transform:translateX(27px);opacity:.65}to{transform:none;opacity:1}}@keyframes slide-left-in{from{transform:translateX(-25px);opacity:.65}to{transform:none;opacity:1}}@keyframes sheet-in{from{transform:translateY(24px);opacity:.75}to{transform:none;opacity:1}}@keyframes spin{to{transform:rotate(360deg)}}.spin{animation:spin 900ms linear infinite}
+  @container (min-width:1300px){.wall-grid{grid-template-columns:repeat(5,minmax(0,1fr))}.work{grid-template-columns:minmax(0,1fr) 294px;gap:23px}}
+  @container (max-width:1050px){.wall-grid{grid-template-columns:repeat(3,minmax(0,1fr))}.app{grid-template-columns:165px minmax(0,1fr)}.content{padding:23px 23px 30px}.work{gap:14px}}
+  @container (max-width:790px){.app{display:block}.sidebar{display:none}.content{padding:15px 15px 86px}.heading{margin-bottom:16px}.heading h2{font-size:24px}.heading p{font-size:13px}.menu-open,.mobile-only{display:inline-flex!important}.work{display:block}.panel{display:none}.wall-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.scrim.edge{padding:0;justify-items:end}.panel-open .work::after{content:"";position:absolute;inset:0;background:#080a12be;z-index:2;animation:fade-in 160ms var(--out) both}.panel-open .panel{display:block;position:absolute;z-index:3;inset:auto 0 0;border-radius:15px 15px 0 0;max-height:calc(100% - 42px);overflow:auto;padding:16px 16px max(20px,env(safe-area-inset-bottom));animation:sheet-in 220ms var(--out) both}.panel-close{display:inline-flex!important}.task-return{display:flex!important;position:absolute;z-index:1;left:15px;right:15px;bottom:max(13px,env(safe-area-inset-bottom));justify-content:space-between;background:#2b2442;border-color:#6a599c;box-shadow:0 8px 24px #090a11bb;text-align:left}.source-row{grid-template-columns:minmax(120px,1fr) minmax(90px,auto);gap:6px 10px}.source-row.header{display:none}.source-actions{grid-column:2;grid-row:1/span 2;align-self:center}.source-row .status-text:nth-of-type(3){grid-column:1}.source-row .status-text:nth-of-type(2){grid-column:1}.source-actions .btn,.btn.compact{min-height:44px}.login-brand{left:17px}.login{min-height:730px}}
+  @container (max-width:460px){.wall-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.game-info{min-height:65px}.scrim{padding:9px}.scrim.edge .drawer{width:100%;border-radius:10px 0 0 10px}.editor,.drawer{padding:13px}.source-actions{max-width:110px}.source-row{padding-inline:10px}.sources-toolbar .primary{margin-inline-start:0}.login-card{padding:20px}}
+  @media(max-width:730px){.review{padding:16px 12px 10px}.review-main{padding:0 10px 20px}.review-tools .device{margin-inline-start:0}.stage{border-radius:12px}}
+  .stage{height:750px;min-height:0}.stage.phone{height:730px;min-height:0}.stage .app,.stage.phone .app,.login{height:100%;min-height:0}.content{height:100%;overflow:auto}.panel{position:sticky;top:0}
+  .tile img,.tile-thumb{height:56px}.filebox .btn{flex:none;white-space:nowrap}.filebox>span{flex:1}.editor .panel-head,.drawer .panel-head{align-items:flex-start}
+  .scrim.left{z-index:4}
+  @container(max-width:790px){.panel-open .panel{top:auto}.panel-open .task-return{display:none!important}.login{min-height:0}}
+  @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
+</style>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" style="position:absolute">
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 7v5h-5M20 12a8 8 0 1 0-2 5.3"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10Zm0 0v7h7M8 15h8m-8 3h5"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V4m-5 5 5-5 5 5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 4.8 3 18a1.4 1.4 0 0 0 1.2 2h15.6a1.4 1.4 0 0 0 1.2-2L13.7 4.8a2 2 0 0 0-3.4 0ZM12 9v4m0 3h.01"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8" cy="9" r="1.5"/><path d="m4 17 5-4 3 3 3-4 6 5"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24"><path d="m8 6-6 6 6 6m8-12 6 6-6 6m-3-15-2 18"/></symbol>
+</svg>
+<header class="review">
+  <h1>PatchHub Remote · UX 示意图</h1>
+  <p>选择界面状态，或直接操作海报墙和表单。海报来自 Steam，连接、文件与任务均为模拟。</p>
+  <div class="review-tools" aria-label="示意图控制">
+    <label for="view">界面状态</label><select id="view" class="field"></select>
+    <div class="device" aria-label="视口"><button class="btn compact" data-device="desktop" aria-pressed="true">桌面</button><button class="btn compact" data-device="phone" aria-pressed="false">手机</button></div>
+  </div>
+</header>
+<main class="review-main"><div id="stage" class="stage" aria-label="Remote 网页示意图"></div></main>
+<script>
+  'use strict';
+  const stages = {
+    '连接': { 'login': '输入访问密钥', 'login-check': '正在连接', 'login-invalid': '访问密钥错误', 'login-network': '宿主无法连接' },
+    '安装补丁': { 'gallery': '真实海报墙', 'games-loading': '正在读取游戏', 'games-empty': '搜索无结果', 'library-empty': '宿主没有游戏', 'games-error': '游戏读取失败', 'patch-select': '已选游戏，等待文件', 'patch-ready': '确认上传并安装', 'patch-invalid': '补丁文件类型错误', 'uploading': '正在上传与取消', 'receipt': '上传中断与回执重查', 'receipt-missing': '未找到本次回执', 'install-busy': '宿主正在处理其他补丁', 'installing': '安装进度与取消', 'cancelling': '正在取消安装', 'task-error': '安装状态读取失败', 'completed': '安装完成', 'failed': '安装失败与部分写入', 'cancelled': '安装已取消' },
+    '订阅源': { 'sources': '来源管理与更新状态', 'sources-loading': '正在读取来源', 'sources-empty': '当前没有来源', 'sources-error': '读取来源失败', 'sources-warning': '已保存但首次更新未启动', 'sources-refresh-warning': '已保存但列表刷新失败', 'manage': '自定义来源设置', 'manage-builtin': '内置来源设置', 'manage-error': '来源设置保存失败', 'import': '导入 Lua 脚本', 'prompt': 'AI 提示词与复制', 'prompt-error': 'AI 提示词读取失败', 'edit': '编辑 Lua 脚本', 'edit-error': '脚本保存失败', 'readonly': '查看内置 Lua 脚本', 'delete': '确认删除自定义来源' },
+    '导航': { 'mobile-menu': '手机左侧菜单' }
+  };
+  const games = [
+    {id:'1145360', name:'Hades', meta:'AppID 1145360', cover:true},
+    {id:'367520', name:'Hollow Knight', meta:'AppID 367520 · 主库', cover:true},
+    {id:'1057090', name:'Ori and the Will of the Wisps', meta:'AppID 1057090', cover:true},
+    {id:'413150', name:'Stardew Valley', meta:'AppID 413150', cover:true},
+    {id:'620', name:'Portal 2', meta:'AppID 620', cover:true},
+    {id:'264710', name:'Subnautica', meta:'AppID 264710', cover:true},
+    {id:'367520', name:'Hollow Knight', meta:'AppID 367520 · microSD', cover:true},
+    {id:'211420', name:'Dark Souls: Prepare to Die Edition', meta:'AppID 211420', cover:false}
+  ];
+  const installStates = {
+    'uploading': {title:'正在上传', detail:'上传完成后自动安装。', progress:'126 MiB / 242 MiB', percent:52, action:'取消上传', next:'cancelled'},
+    'receipt': {title:'上传连接已中断', detail:'还没有确认宿主是否接收成功。', kind:'warn', action:'重查回执', next:'installing'},
+    'receipt-missing': {title:'未找到本次上传回执', detail:'请确认宿主状态，再手动重新提交文件。', kind:'warn', action:'重查回执', next:'receipt'},
+    'install-busy': {title:'宿主正在处理其他补丁', detail:'等宿主的当前任务结束，再重新提交文件。', kind:'warn', action:'返回文件确认', next:'patch-ready'},
+    'installing': {title:'正在写入文件', detail:'正在应用补丁文件。', progress:'文件 42 / 67', percent:63, action:'取消安装', next:'cancelling'},
+    'cancelling': {title:'正在取消安装', detail:'等待宿主完成取消操作。'},
+    'task-error': {title:'无法读取安装状态', detail:'宿主可能仍在安装，请重查状态。', kind:'warn', action:'重查状态', next:'installing'},
+    'completed': {title:'安装完成', detail:'补丁已写入宿主游戏目录。', kind:'good', action:'返回海报墙', next:'gallery'},
+    'failed': {title:'安装失败', detail:'宿主磁盘空间不足。已写入的文件可能保留。', kind:'bad', action:'返回海报墙', next:'gallery'},
+    'cancelled': {title:'安装已取消', detail:'任务已停止。若已开始写入，已写入的文件可能保留。', kind:'warn', action:'返回海报墙', next:'gallery'}
+  };
+  const sourceRows = [
+    {name:'示例索引源', origin:'内置 · 官方发布者', enabled:true, state:'匹配游戏 8 / 12', style:'info', action:'取消', panel:'manage-builtin'},
+    {name:'补丁发布站', origin:'自定义 · 官方发布者', enabled:true, state:'最近检查 14:26', style:'good', action:'更新', panel:'manage'},
+    {name:'离线索引源', origin:'自定义 · 官方发布者', enabled:false, state:'离线，缓存可用', style:'warn', action:'重查', panel:'manage'},
+    {name:'站点检索', origin:'自定义 · 补查源', enabled:true, state:'等待站点验证', style:'warn', action:'', panel:'manage'}
+  ];
+  const view = document.getElementById('view');
+  const stage = document.getElementById('stage');
+  const deviceButtons = [...document.querySelectorAll('[data-device]')];
+  const all = Object.assign({}, ...Object.values(stages));
+  let state = 'gallery';
+  let installView = 'gallery';
+  let selected = null;
+  let panelOpen = true;
+  let phone = false;
+  let menuOpen = false;
+  let searchValue = '';
+  let returnFocus;
+  let installDemoTimer;
+  for (const [group, options] of Object.entries(stages)) {
+    const optgroup = document.createElement('optgroup'); optgroup.label = group;
+    for (const [id, name] of Object.entries(options)) optgroup.append(new Option(name,id));
+    view.add(optgroup);
+  }
+  const icon = (id, cls='') => `<svg class="icon ${cls}" aria-hidden="true"><use href="#i-${id}"/></svg>`;
+  const brand = () => `<div class="brand"><img src="../../images/branding/logo.png" alt="" width="32" height="32"><div>PatchHub <span>Remote</span></div></div>`;
+  const btn = (text, to='', design='', glyph='') => `<button type="button" class="btn ${design}"${to ? ` data-go="${to}"` : ''}>${glyph ? icon(glyph) : ''}${text}</button>`;
+  const close = (to, label='关闭') => `<button type="button" class="btn icon-btn ghost" aria-label="${label}" data-go="${to}">${icon('close')}</button>`;
+  const msg = (title, detail, kind='info') => `<div class="status ${kind}" ${kind==='bad'?'role="alert"':'role="status"'}>${icon(kind==='good'?'check':kind==='info'?'file':'alert')}<div><strong>${title}</strong>${detail?`<p>${detail}</p>`:''}</div></div>`;
+  const cover = (game) => game.cover ? `<img src="ux-assets/${game.id}.webp" alt="" width="300" height="450">` : `<div class="poster-missing">${icon('image')}<strong>${game.name}</strong><small>无海报</small></div>`;
+  const nav = (source) => `<nav class="nav-list" aria-label="一级菜单"><button class="nav-item" data-page="install" ${source?'':'aria-current="page"'}>${icon('grid')}安装补丁</button><button class="nav-item" data-page="sources" ${source?'aria-current="page"':''}>${icon('list')}订阅源</button></nav>`;
+  const host = () => `<span class="host"><span class="dot"></span>192.168.1.36:47625</span>`;
+  function login() {
+    const invalid = state === 'login-invalid', busy = state === 'login-check', network = state === 'login-network';
+    return `<div class="login"><div class="login-brand">${brand()}</div><form class="login-card stack" aria-label="连接到宿主"><div><h2>连接到宿主</h2><p class="muted small">输入 PatchHub 上显示的访问密钥。</p></div><div class="login-address">${host()}</div><div><label class="label" for="key">访问密钥</label><input id="key" class="field" type="password" inputmode="numeric" autocomplete="current-password" placeholder="输入 6 位密钥" value="${invalid||busy?'385091':''}" ${invalid?'aria-invalid="true" aria-describedby="key-error"':''}>${invalid?'<p class="error-text" id="key-error" role="alert">密钥不正确，请核对宿主显示的数字。</p>':''}</div>${network?msg('连接不到宿主','检查宿主上的 Remote 是否开启，然后重试。','bad'):''}<button type="submit" class="btn block primary" ${busy?'disabled':''}>${busy?`${icon('refresh','spin')}正在连接`:network?'重新连接':'连接'}</button></form></div>`;
+  }
+  function showGames() {
+    if (state === 'games-loading') return `<div class="wall-grid" aria-label="正在读取游戏" aria-busy="true">${Array.from({length:4},()=>'<div><div class="skeleton"></div><div class="skeleton-line"></div></div>').join('')}</div>`;
+    if (state === 'games-empty') return `<div class="box empty-wall">${icon('search')}<h3>找不到「RimWorld」</h3><p>可尝试其他名称或 AppID。</p>${btn('清除搜索','gallery')}</div>`;
+    if (state === 'library-empty') return `<div class="box empty-wall">${icon('grid')}<h3>宿主上没有已安装游戏</h3><p>在宿主 Steam 安装游戏后刷新列表。</p>${btn('刷新游戏','gallery')}</div>`;
+    if (state === 'games-error') return `<div class="box empty-wall">${icon('alert')}<h3>无法读取游戏</h3><p>请确认宿主上的 Steam 库可用。</p>${btn('重新读取','gallery')}</div>`;
+    const current = state === 'gallery' ? selected : selected ?? 1;
+    return `<p class="count" role="status">${games.length} 个已安装实例</p><div class="wall-grid" id="wall-grid">${games.map((game, i)=>`<button class="game" data-game="${i}" aria-pressed="${i===current}" aria-label="${game.name}，${game.meta}"><span class="cover" style="display:block">${cover(game)}${i===current?`<span class="selected-tag">${icon('check')}已选</span>`:''}</span><span class="game-info"><strong>${game.name}</strong><small>${game.meta}</small></span></button>`).join('')}</div><div id="search-empty" class="box empty-wall" hidden>${icon('search')}<h3>没有匹配的游戏</h3><p>可尝试其他名称或 AppID。</p></div>`;
+  }
+  function patchPanel() {
+    const empty = selected === null && !installStates[state] && !state.startsWith('patch-');
+    const game = games[selected ?? 1];
+    const running = installStates[state];
+    return `<aside class="panel" id="patch-panel" aria-labelledby="patch-title"><div class="panel-head"><h3 id="patch-title" tabindex="-1">${running?'安装状态':'安装到所选游戏'}</h3><button type="button" class="btn icon-btn ghost panel-close" aria-label="收起安装面板" data-collapse>${icon('close')}</button></div>${empty?`<div class="empty-panel">${icon('grid')}<p>从海报墙选择一个游戏。</p></div>`:`<div class="stack"><div class="tile">${game.cover?cover(game):`<div class="tile-thumb">${icon('image')}</div>`}<div><strong>${game.name}</strong><small>${game.meta}</small></div></div><div class="stack patch-body">${running?taskPanel(running):submitPanel()}</div></div>`}</aside>`;
+  }
+  function submitPanel() {
+    const ready = state === 'patch-ready', invalid = state === 'patch-invalid';
+    return `<div><label class="label">补丁文件</label><div class="filebox">${icon('file')}<span><strong>${ready?'hollow-knight-patch.zip':invalid?'patch.rar':'EXE 或 ZIP'}</strong><small class="muted">${ready?'242 MiB':invalid?'不支持此格式':'从当前设备上传'}</small></span>${btn(ready?'更换':'选择文件','patch-ready','compact')}</div></div>${invalid?msg('请选择 EXE 或 ZIP 文件','','bad'):''}${msg('将覆盖同名文件','覆盖发生在宿主的游戏目录。','warn')}<button type="button" class="btn primary block" ${ready?'data-start-install':'disabled'}>${icon('upload')}确认上传并安装</button>`;
+  }
+  function taskPanel(task) {
+    return `<div class="filebox">${icon('file')}<span><strong>hollow-knight-patch.zip</strong><small class="muted">242 MiB</small></span></div>${msg(task.title,task.detail,task.kind)}${task.percent?`<div class="progress" role="progressbar" aria-label="${task.title}" aria-valuenow="${task.percent}"><i style="transform:scaleX(${task.percent/100})"></i></div><div class="progress-meta"><span>${task.progress}</span><span>${task.percent}%</span></div>`:''}${task.action?btn(task.action,task.next,'block'):''}`;
+  }
+  function advanceInstallDemo(next) {
+    installView=next;
+    if (!Object.hasOwn(stages['安装补丁'],state)) return;
+
+    state=next;
+    if (!menuOpen) {
+      view.value=next;
+      history.replaceState(null,'',`#${next}`);
+    }
+
+    const task=installStates[next];
+    const heading=stage.querySelector('#patch-title');
+    const details=stage.querySelector('.patch-body');
+    const hadFocus=details.contains(document.activeElement);
+    heading.textContent='安装状态';
+    details.innerHTML=taskPanel(task);
+    stage.querySelector('.task-return span').textContent=`${games[selected ?? 1].name} · ${task.title}`;
+    if (hadFocus) heading.focus({preventScroll:true});
+  }
+  function startInstallDemo() {
+    clearTimeout(installDemoTimer);
+    advanceInstallDemo('uploading');
+    installDemoTimer=setTimeout(()=>{
+      advanceInstallDemo('installing');
+      installDemoTimer=setTimeout(()=>advanceInstallDemo('completed'),2000);
+    },1600);
+  }
+  function installation() {
+    const task = installStates[state];
+    const target = games[selected ?? 1].name;
+    return `<div class="work"><section class="wall" aria-label="已安装 Steam 游戏"><div class="toolbar"><label class="search">${icon('search')}<input class="field" id="game-search" aria-label="搜索游戏名或 AppID" placeholder="搜索游戏名或 AppID" ${state==='games-empty'?'value="RimWorld"':''}></label>${btn('刷新','gallery','','refresh')}</div>${showGames()}</section>${patchPanel()}</div>${(task||selected!==null)?`<button class="btn task-return" data-expand><span>${target} · ${task?task.title:'查看安装面板'}</span>${icon('arrow')}</button>`:''}`;
+  }
+  function sourceGroup(title, entries) {
+    return `<section class="source-group"><h3>${title}</h3><div class="source-table"><div class="source-row header" aria-hidden="true"><span>来源</span><span>启用状态</span><span>最近状态</span><span>操作</span></div>${entries.map((row)=>`<div class="source-row"><div class="source-name"><strong>${row.name}</strong><small>${row.origin}</small></div><span class="status-text"><span class="dot ${row.enabled?'':'off'}"></span>${row.enabled?'已启用':'已停用'}</span><span class="status-text ${row.style}">${row.state}</span><div class="source-actions">${row.action?btn(row.action,'sources','compact'):''}${btn('管理',row.panel,'compact ghost')}</div></div>`).join('')}</div></section>`;
+  }
+  function sources() {
+    const publishers = state === 'sources-warning' ? sourceRows.slice(0,3).map((row,i)=>i===1?{...row,state:'首次更新未启动',style:'warn'}:row) : sourceRows.slice(0,3);
+    let groups = `${sourceGroup('索引源',publishers)}${sourceGroup('补查源',sourceRows.slice(3))}`;
+    if (state === 'sources-loading') groups = `<div class="source-table" aria-label="正在读取来源" aria-busy="true">${Array.from({length:3},()=>'<div class="source-row"><div class="source-sk"></div><div class="source-sk"></div><div class="source-sk"></div></div>').join('')}</div>`;
+    if (state === 'sources-empty') groups = `<div class="box empty-wall">${icon('list')}<h3>还没有订阅源</h3><p>导入 Lua 脚本添加一个来源。</p>${btn('导入脚本','import','primary','plus')}</div>`;
+    if (state === 'sources-error') groups = `<div class="box empty-wall">${icon('alert')}<h3>无法读取来源</h3><p>检查宿主连接后重新读取列表。</p>${btn('重新读取','sources')}</div>`;
+    if (state === 'sources-warning') groups = msg('脚本已保存','首次更新未能启动，可以在该来源手动点「更新」。','warn') + groups;
+    if (state === 'sources-refresh-warning') groups = msg('设置已保存','暂时无法刷新列表，可点击「刷新」核对结果。','warn') + groups;
+    return `<div class="sources-toolbar">${btn('刷新','sources','','refresh')}${btn('更新全部','sources')}${state==='sources-empty'?'':btn('导入脚本','import','primary','plus')}</div><div class="source-groups">${groups}</div>`;
+  }
+  function manage() {
+    const builtin = state === 'manage-builtin';
+    return `<div class="scrim edge"><section class="drawer" role="dialog" aria-modal="true" aria-labelledby="dialog-title"><div class="panel-head"><div><h3 id="dialog-title">${builtin?'示例索引源':'补丁发布站'}</h3><p class="muted small">${builtin?'内置':'自定义'} · 索引源</p></div>${close('sources')}</div><div class="stack"><div class="box small muted"><p>页面域名　patches.example.net</p><p>下载域名　files.example.net</p><p>索引条目　26</p></div><label class="switch-row">启用来源<input class="switch" type="checkbox" role="switch" checked></label><label class="label">来源名称<input class="field" value="${builtin?'示例索引源':'补丁发布站'}"></label><label class="label">自动更新间隔（小时）<input class="field" type="number" min="0" value="168"><span class="small muted">填 0 关闭自动更新</span></label>${state==='manage-error'?msg('设置未保存','宿主暂时无法处理修改。表单内容已保留。','bad'):''}${btn('保存设置','sources','primary block')}</div><div class="stack"><div class="action-row">${btn(builtin?'查看脚本':'编辑脚本',builtin?'readonly':'edit','','code')}${builtin?'':btn('删除来源','delete','ghost')}</div></div></section></div>`;
+  }
+  function editor() {
+    const promptFailed=state==='prompt-error';
+    const adding = state === 'import' || state === 'prompt' || promptFailed, readOnly = state === 'readonly', failed = state === 'edit-error';
+    const title = adding?'导入 Lua 脚本':readOnly?'查看内置脚本':'编辑 Lua 脚本';
+    const back = adding?'sources':readOnly?'manage-builtin':'manage';
+    return `<div class="scrim"><section class="editor" role="dialog" aria-modal="true" aria-labelledby="dialog-title"><div class="panel-head"><div><h3 id="dialog-title">${title}</h3><p class="muted small">${adding?'选择 .lua 文件，或粘贴完整 Lua 代码。':readOnly?'示例索引源 · 只读':'补丁发布站'}</p></div>${close(back)}</div><div class="stack">${adding?`<div class="filebox">${icon('file')}<span>从当前设备选择 .lua 文件</span>${btn('选择文件','import','compact')}</div><details class="disclosure" ${state==='prompt'||promptFailed?'open':''}><summary>AI 提示词</summary>${promptFailed?msg('无法读取提示词','你仍然可以直接导入 Lua 脚本。','warn'):''}<div class="action-row" style="margin:8px 0">${btn(promptFailed?'重试读取':'复制提示词','prompt','compact')}</div>${promptFailed?'':'<p class="copy prompt-text" tabindex="0">请根据 PatchHub 的 Lua 来源接口编写一个独立脚本。提供页面域名、下载域名和对应的来源入口函数。</p>'}${state==='prompt'?'<p class="muted small drawer-note" style="margin-bottom:8px">若浏览器限制自动复制，可选中文字后手动复制。</p>':''}</details>`:''}<label class="label" for="lua">Lua 源码</label><textarea class="field mono" id="lua" spellcheck="false" ${readOnly?'readonly':''} ${failed?'aria-invalid="true" aria-describedby="script-error"':''}>${adding?'':readOnly?'return {\n  id = "sample_index",\n  name = "示例索引源",\n}':failed?'return {\n  id = "patches",\n  name =\n}':'return {\n  id = "patches",\n  name = "补丁发布站",\n}'}</textarea>${failed?`<div id="script-error">${msg('脚本未保存','第 4 行缺少 name 的值，修正后可重试。','bad')}</div>`:''}<div class="action-row right">${readOnly?btn('关闭',back,'primary'):btn('取消',back,'ghost')+btn(adding?'导入脚本':'保存脚本',adding?'sources':failed?'sources':'edit-error','primary')}</div></div></section></div>`;
+  }
+  function confirmDelete() {
+    return `<div class="scrim"><section class="editor confirm stack" role="alertdialog" aria-modal="true" aria-labelledby="dialog-title" aria-describedby="delete-detail"><div class="panel-head"><h3 id="dialog-title">删除「补丁发布站」？</h3>${close('manage')}</div><p id="delete-detail" class="muted">将从此宿主移除该来源及其设置。</p><div class="action-row right">${btn('取消','manage')}${btn('删除来源','sources','danger')}</div></section></div>`;
+  }
+  function workspace() {
+    const source = Object.hasOwn(stages['订阅源'],state);
+    const title = source?'订阅源':'安装补丁';
+    const sub = source?'管理宿主的索引源和补查源。':'从宿主的 Steam 游戏库选择安装目标。';
+    const overlay = menuOpen ? `<div class="scrim left"><section class="drawer" role="dialog" aria-modal="true" aria-label="左侧一级菜单"><div class="panel-head">${brand()}${close('close-menu','关闭菜单')}</div>${nav(source)}</section></div>` : ['manage','manage-builtin','manage-error'].includes(state) ? manage() : state==='delete' ? confirmDelete() : ['import','prompt','prompt-error','edit','edit-error','readonly'].includes(state) ? editor() : '';
+    return `<div class="app ${panelOpen&&(selected!==null||state.startsWith('patch-')||installStates[state])?'panel-open':''}"><aside class="sidebar" ${overlay?'inert':''}>${brand()}${menuOpen?'':nav(source)}${host()}</aside><div class="content" ${overlay?'inert':''}><div class="heading"><button type="button" class="btn icon-btn menu-open" data-go="mobile-menu" aria-label="打开一级菜单" aria-expanded="${menuOpen}">${icon('menu')}</button><div><h2>${title}</h2><p>${sub}</p></div></div>${source?sources():installation()}</div>${overlay}</div>`;
+  }
+  function applyDevice() {
+    stage.classList.toggle('phone',phone);
+    for (const button of deviceButtons) button.setAttribute('aria-pressed', `${phone === (button.dataset.device==='phone')}`);
+  }
+  function render() {
+    applyDevice();
+    view.value=menuOpen?'mobile-menu':state;
+    stage.innerHTML=state.startsWith('login')?login():workspace();
+    const search = document.getElementById('game-search');
+    if (search && document.getElementById('wall-grid')) {
+      search.value=searchValue;
+      const filter=()=>{
+        searchValue=search.value;
+        const query=search.value.trim().toLowerCase();
+        let count=0;
+        for (const card of stage.querySelectorAll('[data-game]')) {
+          const game=games[Number(card.dataset.game)];
+          card.hidden=!`${game.name} ${game.meta}`.toLowerCase().includes(query);
+          if (!card.hidden) count++;
+        }
+        stage.querySelector('.count').textContent=`${count} 个${query?'匹配的':'已安装'}实例`;
+        document.getElementById('search-empty').hidden=count!==0;
+      };
+      search.addEventListener('input',filter);
+      filter();
+    }
+  }
+  function go(next, save=true) {
+    if (!Object.hasOwn(all,next)) return;
+    if (next==='mobile-menu' && state.startsWith('login')) state=installView;
+    menuOpen=next==='mobile-menu';
+    if (!menuOpen) {
+      if (next!==installView && Object.hasOwn(stages['安装补丁'],next)) clearTimeout(installDemoTimer);
+      if (next!==installView && (next.startsWith('patch-')||installStates[next])) {
+        selected??=1;
+        panelOpen=true;
+      }
+      state=next;
+      if (Object.hasOwn(stages['安装补丁'],next)) installView=next;
+    }
+    if (save) history.replaceState(null,'',`#${next}`);
+    render();
+  }
+  view.addEventListener('change',()=>{
+    clearTimeout(installDemoTimer);
+    if (view.value==='mobile-menu') phone=true;
+    if (Object.hasOwn(stages['安装补丁'],view.value)) {
+      searchValue='';
+      selected=view.value==='gallery'?null:1;
+      panelOpen=true;
+    }
+    go(view.value);
+  });
+  for (const button of deviceButtons) button.addEventListener('click',()=>{
+    phone=button.dataset.device==='phone';
+    if (!phone && menuOpen) go(state); else applyDevice();
+  });
+  stage.addEventListener('click',(event)=>{
+    const control=event.target.closest('button');
+    if (!control) {
+      if (event.target.classList.contains('scrim')) event.target.querySelector('.icon-btn')?.click();
+      return;
+    }
+    if (control.hasAttribute('data-start-install')) {
+      startInstallDemo();
+    } else if (control.dataset.page) {
+      go(control.dataset.page==='install'?installView:'sources');
+      const active=stage.querySelector('.nav-item[aria-current=page]');
+      (active?.getClientRects().length?active:stage.querySelector('.menu-open'))?.focus();
+      returnFocus=undefined;
+    } else if (control.hasAttribute('data-game')) {
+      if (['uploading','receipt','installing','cancelling','task-error'].includes(state)) {
+        panelOpen=true;render();return;
+      }
+      selected=Number(control.dataset.game); panelOpen=true; render();
+      stage.querySelector('.panel-close')?.getClientRects().length ? stage.querySelector('.panel-close').focus() : stage.querySelector(`[data-game="${selected}"]`).focus();
+    } else if (control.hasAttribute('data-collapse') || control.hasAttribute('data-expand')) {
+      panelOpen=control.hasAttribute('data-expand');render();
+      stage.querySelector(panelOpen?'.panel-close':'.task-return')?.focus();
+    } else if (control.dataset.go) {
+      if (control.dataset.go==='mobile-menu') returnFocus='.menu-open';
+      if (control.dataset.go==='gallery' && (state==='games-empty'||state==='library-empty')) searchValue='';
+      go(control.dataset.go==='close-menu'?state:control.dataset.go);
+      const target=stage.querySelector('[aria-modal="true"] button') || (returnFocus&&stage.querySelector(returnFocus));
+      if (target) target.focus();
+      if (!stage.querySelector('[aria-modal="true"]')) returnFocus=undefined;
+    }
+  });
+  stage.addEventListener('submit',(event)=>{event.preventDefault();go('gallery');});
+  stage.addEventListener('keydown',(event)=>{
+    if (event.key!=='Escape') return;
+    const closeButton=stage.querySelector('[aria-modal="true"] .icon-btn');
+    if (closeButton) closeButton.click(); else if (panelOpen) stage.querySelector('.panel-close')?.click();
+  });
+  window.addEventListener('hashchange',()=>go(location.hash.slice(1)||'gallery',false));
+  if (location.hash==='#mobile-menu') phone=true;
+  go(Object.hasOwn(all,location.hash.slice(1))?location.hash.slice(1):'gallery',false);
+</script>
+</body>
+</html>

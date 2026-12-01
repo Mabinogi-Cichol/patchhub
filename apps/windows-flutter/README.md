@@ -11,13 +11,16 @@ Windows 需要 Visual Studio 的“使用 C++ 的桌面开发”与 CMake。
 从仓库根目录执行：
 
 ```powershell
+npm ci
+
 # 完整检查并构建携带核心和资源的候选目录；不发布、不安装、不改旧数据。
 pwsh -NoProfile -File scripts/build-windows-flutter.ps1
 
 # 只在已有匹配版本的 release CLI/worker 时跳过 Rust 构建。
 pwsh -NoProfile -File scripts/build-windows-flutter.ps1 -SkipRust
 
-# 开发模式，资源位置通过显式绝对路径注入，不依赖启动工作目录。
+# 开发模式，先生成 Flutter 要打包的 Remote 静态资源。
+npm run build:remote
 cd apps/windows-flutter
 ../../.tools/flutter/bin/flutter.bat run -d windows --dart-define=PATCHHUB_ROOT=E:/ProjectFiles/Git/patchhub
 ```
@@ -27,6 +30,7 @@ cd apps/windows-flutter
 旧品牌请先卸载，再安装 PatchHub；旧数据由用户保留。
 
 ```powershell
+npm run build:remote
 cd apps/windows-flutter
 ../../.tools/flutter/bin/flutter.bat analyze
 ../../.tools/flutter/bin/flutter.bat test

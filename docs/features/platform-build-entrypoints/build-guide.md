@@ -2,7 +2,9 @@
 
 [设计](design.md) · [施工记录](progress.md)
 
-仓库固定 Rust 1.94，使用 Cargo.lock 和 package-lock.json。共享 TS/Decky 使用 `npm ci`、`npm run typecheck` 与 `npm run build:decky`；Windows 使用固定 Flutter 3.47.7 和 `npm run build:windows`。Flutter 依赖由 `apps/windows-flutter/pubspec.lock` 固定。
+仓库固定 Rust 1.94，使用 Cargo.lock 和 package-lock.json。双端从根目录运行 `npm ci` 安装锁定的 Remote 依赖。共享 TS/Decky 使用 `npm run typecheck` 与 `npm run build:decky`。Windows 使用固定 Flutter 3.47.7 和 `npm run build:windows`。Flutter 依赖由 `apps/windows-flutter/pubspec.lock` 固定。
+
+Windows 标准脚本和 Decky 的 `package:plugin` 会自动执行 Remote 构建。直接使用 `flutter run`、`flutter test`、`flutter build` 或调用 Decky 暂存脚本前，从仓库根目录先运行 `npm run build:remote`。Remote 浏览器验证执行 `npx playwright install chromium`，再运行 `npm test -w apps/remote-web`。
 
 ## 应用版本
 
