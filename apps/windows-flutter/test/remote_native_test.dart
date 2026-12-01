@@ -38,7 +38,7 @@ void main() {
         await temp.delete(recursive: true);
       });
       await server.start('127.0.0.1', port: 0);
-      Future<({int status, dynamic body})> request(
+      Future<({int status, dynamic body, String? csp})> request(
         String method,
         String path, [
         Object? body,
@@ -60,21 +60,32 @@ void main() {
           body: response.headers.contentType?.mimeType == 'application/json'
               ? jsonDecode(text)
               : text,
+          csp: response.headers.value('Content-Security-Policy'),
         );
       }
 
-      for (final path in [
-        '/',
-        '/app.js',
-        '/style.css',
-        '/tabler.min.css',
-        '/LICENSE-tabler.txt',
-      ]) {
+      final nonces = <String>{};
+      for (final path in ['/', '/index.html', '/app.js', '/style.css']) {
         final asset = await request('GET', path);
         expect(asset.status, 200, reason: path);
         final filename = path == '/' ? 'index.html' : path.substring(1);
-        expect(asset.body, File('../remote-web/$filename').readAsStringSync());
+        final expected = File('../remote-web/dist/$filename')
+            .readAsStringSync();
+        expect(asset.csp, isNot(contains('unsafe-inline')));
+        if (filename == 'index.html') {
+          final nonce = RegExp(r"'nonce-([^']+)'")
+              .firstMatch(asset.csp!)!
+              .group(1)!;
+          expect(
+            asset.body,
+            expected.replaceFirst('__PATCHHUB_STYLE_NONCE__', nonce),
+          );
+          nonces.add(nonce);
+        } else {
+          expect(asset.body, expected);
+        }
       }
+      expect(nonces, hasLength(2));
       const code =
           'return { meta = { name = "远程来源", role = "fallback_indexer", pages = {"https://example.com/"} }, discover = function() error("save must not execute discover") end }';
       final imported = await request('POST', '/api/sources', {'code': code});

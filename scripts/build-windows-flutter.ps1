@@ -23,6 +23,8 @@ $taskPython = Get-Command python,py -CommandType Application -ErrorAction Silent
 if (-not $taskPython) { throw 'Python 3.11 or newer is required (python or py)' }
 [string[]]$taskPythonArgs = if ($taskPython.Name -eq 'py.exe') { @('-3') } else { @() }
 Invoke-Checked $taskPython.Source ($taskPythonArgs + @((Join-Path $PSScriptRoot 'project_version.py'), '--sync'))
+$taskNpm = (Get-Command npm.cmd -ErrorAction Stop).Source
+Invoke-Checked $taskNpm @('--prefix', $taskRoot, 'run', 'build:remote')
 $taskExpected = (Get-Content (Join-Path $taskApp '.flutter-version') -Raw).Trim()
 # A fresh SDK bootstraps its tool before machine output is usable as JSON.
 Invoke-Checked $Flutter @('--version')
@@ -71,6 +73,12 @@ try {
     }
 } finally { Pop-Location }
 $taskOutput = Join-Path $taskApp 'build/windows/x64/runner/Release'
+# Incremental Flutter builds leave the former Remote asset paths in the bundle.
+$taskRemoteAssets = Join-Path $taskOutput 'data/flutter_assets/packages/patchhub_remote_web'
+foreach ($name in @('index.html','app.js','style.css','tabler.min.css','LICENSE-tabler.txt')) {
+    $taskLegacyAsset = Join-Path $taskRemoteAssets $name
+    if (Test-Path -LiteralPath $taskLegacyAsset -PathType Leaf) { Remove-Item -LiteralPath $taskLegacyAsset -Force }
+}
 foreach ($taskBinary in @('patchhub-core.exe','patchhub-worker.exe')) {
     Copy-Item -LiteralPath (Join-Path $taskRoot "target/release/$taskBinary") -Destination $taskOutput
 }
@@ -86,6 +94,7 @@ if (Test-Path -LiteralPath $taskObsoletePicker) { Remove-Item -LiteralPath $task
 Copy-Item -LiteralPath (Join-Path $taskRoot 'LICENSE') -Destination $taskResources
 New-Item -ItemType Directory -Path (Join-Path $taskResources 'licenses') -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $taskRoot 'scripts/licenses/sfextract-MIT.txt') -Destination (Join-Path $taskResources 'licenses')
+Copy-Item -LiteralPath (Join-Path $taskRoot 'apps/remote-web/dist/licenses.md') -Destination (Join-Path $taskResources 'licenses/Remote-Web-LICENSES.md')
 New-Item -ItemType Directory -Path (Join-Path $taskOutput 'licenses') -Force | Out-Null
 foreach ($taskLicense in @('Lua-5.4-LICENSE.txt','mlua-MIT.txt')) {
     Copy-Item -LiteralPath (Join-Path $taskRoot "scripts/licenses/$taskLicense") -Destination (Join-Path $taskOutput 'licenses')

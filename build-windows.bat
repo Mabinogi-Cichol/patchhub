@@ -28,6 +28,14 @@ if errorlevel 1 (
 )
 set "PUSHED=1"
 set "CARGO_TARGET_DIR=%CD%\target"
+if not exist "node_modules\@patchhub\remote-web\package.json" (
+    echo Installing locked npm dependencies for Remote...
+    call npm ci
+    if errorlevel 1 (
+        set "RESULT=1"
+        goto build_failed
+    )
+)
 echo Building a local preview without tests or release packaging...
 call pwsh -NoProfile -File scripts/build-windows-flutter.ps1 -Preview
 set "RESULT=%errorlevel%"

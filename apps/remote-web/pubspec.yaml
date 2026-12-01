@@ -6,8 +6,6 @@ environment:
   sdk: ^3.13.0
 flutter:
   assets:
-    - index.html
-    - app.js
-    - style.css
-    - tabler.min.css
-    - LICENSE-tabler.txt
+    - dist/index.html
+    - dist/app.js
+    - dist/style.css

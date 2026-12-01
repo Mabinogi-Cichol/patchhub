@@ -17,6 +17,9 @@ from source_service import TERMINAL
 from state_host import clean_orphan_uploads
 
 PREFERRED_PORT = 47625
+ASSETS = {"/": "index.html", "/index.html": "index.html", "/app.js": "app.js", "/style.css": "style.css"}
+CSP = ("default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; "
+       "img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'")
 
 
 def local_ipv4_addresses():
@@ -71,7 +74,7 @@ class RemoteServer:
             if not isinstance(address, str) or address not in local_ipv4_addresses():
                 raise ValueError("invalid_remote_address")
             # Catch incomplete packaging before publishing a listening address.
-            for name in ("index.html", "app.js", "tabler.min.css", "LICENSE-tabler.txt", "style.css"):
+            for name in dict.fromkeys(ASSETS.values()):
                 if not (self.assets / name).is_file():
                     raise FileNotFoundError(f"remote_asset_missing: {name}")
             app = web.Application(client_max_size=0)
@@ -126,14 +129,18 @@ class RemoteServer:
         if self._url is None or request.headers.get("Host") != self._url.removeprefix("http://"):
             return error(403, "invalid_host")
         headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
-                   "Content-Security-Policy": "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'"}
+                   "Content-Security-Policy": CSP}
         if not request.path.startswith("/api/"):
-            static = {"/": "index.html", "/index.html": "index.html", "/app.js": "app.js",
-                      "/tabler.min.css": "tabler.min.css", "/style.css": "style.css",
-                      "/LICENSE-tabler.txt": "LICENSE-tabler.txt"}
-            if request.method not in ("GET", "HEAD") or request.path not in static:
+            name = ASSETS.get(request.path)
+            if request.method not in ("GET", "HEAD") or name is None:
                 return error(404, "not_found")
-            return web.FileResponse(self.assets / static[request.path], headers=headers)
+            asset = self.assets / name
+            if name == "index.html":
+                nonce = secrets.token_urlsafe(18)
+                headers["Content-Security-Policy"] = CSP.replace("style-src 'self'", f"style-src 'self' 'nonce-{nonce}'")
+                html = asset.read_text(encoding="utf-8").replace("__PATCHHUB_STYLE_NONCE__", nonce, 1)
+                return web.Response(text=html, content_type="text/html", headers=headers)
+            return web.FileResponse(asset, headers=headers)
         authorization = request.headers.get("Authorization", "")
         if not hmac.compare_digest(authorization.encode(), f"Bearer {self._key}".encode()):
             return error(401, "unauthorized")

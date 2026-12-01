@@ -7,7 +7,7 @@
     "build": "node ../../scripts/sync-project-version.mjs && rollup -c",
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --test tests/*.test.ts",
-    "package:plugin": "npm run build && node scripts/package-plugin.mjs"
+    "package:plugin": "npm run build && npm run build -w @patchhub/remote-web && node scripts/package-plugin.mjs"
   },
   "dependencies": {
     "@decky/api": "^1.1.3",

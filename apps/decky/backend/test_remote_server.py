@@ -28,8 +28,9 @@ class RemoteServerTests(unittest.IsolatedAsyncioTestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         root = Path(self.temp.name)
-        for name in ("index.html", "app.js", "tabler.min.css", "LICENSE-tabler.txt", "style.css"):
+        for name in ("index.html", "app.js", "style.css"):
             (root / name).write_text(f"static {name}", encoding="utf-8")
+        (root / "index.html").write_text('<meta name="patchhub-style-nonce" content="__PATCHHUB_STYLE_NONCE__">', encoding="utf-8")
         self.plugin = types.SimpleNamespace(
             sources=types.SimpleNamespace(settings_revision=9, task_status=Mock(return_value=[dict(TASK)])),
             list_sources=AsyncMock(return_value=[dict(SOURCE)]),
@@ -128,11 +129,20 @@ class RemoteServerTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((response.status, (await response.json())["code"]), expected)
 
     async def test_static_resources_are_local_and_never_contain_key(self):
-        for path in ("/", "/index.html", "/app.js", "/tabler.min.css", "/style.css", "/LICENSE-tabler.txt"):
+        nonces = []
+        for path in ("/", "/index.html", "/app.js", "/style.css"):
             async with self.client.get(self.status["url"] + path) as response:
                 self.assertEqual(response.status, 200)
-                self.assertNotIn(self.status["access_key"], await response.text())
+                body = await response.text()
+                self.assertNotIn(self.status["access_key"], body)
                 self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
+                policy = response.headers["Content-Security-Policy"]
+                self.assertNotIn("unsafe-inline", policy)
+                if path in ("/", "/index.html"):
+                    nonce = policy.split("'nonce-", 1)[1].split("'", 1)[0]
+                    self.assertIn(f'content="{nonce}"', body)
+                    nonces.append(nonce)
+        self.assertEqual(len(set(nonces)), 2)
         status, _ = await self.request("GET", "/main.py")
         self.assertEqual(status, 404)
 
