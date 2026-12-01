@@ -1891,6 +1891,7 @@
       "enum": [
         "get_capabilities",
         "scan",
+        "steam_library_artwork",
         "project_instances",
         "preview",
         "install_patch",
@@ -1926,6 +1927,9 @@
         },
         {
           "$ref": "#/$defs/ScanReport"
+        },
+        {
+          "$ref": "#/$defs/SteamLibraryArtworkResult"
         },
         {
           "$ref": "#/$defs/ProjectInstancesResult"
@@ -2500,6 +2504,30 @@
             },
             "params": {
               "$ref": "#/$defs/HostParams"
+            },
+            "protocol_version": {
+              "const": 5
+            },
+            "request_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "protocol_version",
+            "request_id",
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "steam_library_artwork"
+            },
+            "params": {
+              "$ref": "#/$defs/SteamLibraryArtworkParams"
             },
             "protocol_version": {
               "const": 5
@@ -4201,6 +4229,66 @@
         "appid"
       ],
       "type": "object"
+    },
+    "SteamLibraryArtworkParams": {
+      "additionalProperties": false,
+      "properties": {
+        "appids": {
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "host": {
+          "$ref": "#/$defs/HostInputs"
+        }
+      },
+      "required": [
+        "host",
+        "appids"
+      ],
+      "type": "object"
+    },
+    "SteamLibraryArtworkResult": {
+      "additionalProperties": false,
+      "properties": {
+        "posters": {
+          "additionalProperties": {
+            "$ref": "#/$defs/SteamLibraryPoster"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "posters"
+      ],
+      "type": "object"
+    },
+    "SteamLibraryPoster": {
+      "additionalProperties": false,
+      "properties": {
+        "base64": {
+          "type": "string"
+        },
+        "mime": {
+          "$ref": "#/$defs/SteamPosterMime"
+        }
+      },
+      "required": [
+        "mime",
+        "base64"
+      ],
+      "type": "object"
+    },
+    "SteamPosterMime": {
+      "enum": [
+        "image/jpeg",
+        "image/png",
+        "image/webp"
+      ],
+      "type": "string"
     },
     "SuccessResponse": {
       "additionalProperties": false,

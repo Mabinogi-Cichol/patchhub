@@ -712,6 +712,25 @@
       "task_channel": false
     },
     {
+      "name": "steam_library_artwork-request",
+      "request": {
+        "method": "steam_library_artwork",
+        "params": {
+          "appids": [
+            42
+          ],
+          "host": {
+            "platform": "windows",
+            "roots": [],
+            "state_dir": null
+          }
+        },
+        "protocol_version": 5,
+        "request_id": "fixture"
+      },
+      "task_channel": false
+    },
+    {
       "name": "project_instances-request",
       "request": {
         "method": "project_instances",
@@ -2448,6 +2467,7 @@
           "methods": [
             "get_capabilities",
             "scan",
+            "steam_library_artwork",
             "project_instances",
             "preview",
             "install_patch",
@@ -2601,6 +2621,36 @@
     {
       "method": "scan",
       "name": "scan-failure",
+      "response": {
+        "error": {
+          "code": "io_error",
+          "detail": "固定诊断"
+        },
+        "ok": false,
+        "protocol_version": 5,
+        "request_id": "fixture"
+      }
+    },
+    {
+      "method": "steam_library_artwork",
+      "name": "steam_library_artwork-success",
+      "response": {
+        "ok": true,
+        "protocol_version": 5,
+        "request_id": "fixture",
+        "result": {
+          "posters": {
+            "42": {
+              "base64": "aW1hZ2U=",
+              "mime": "image/png"
+            }
+          }
+        }
+      }
+    },
+    {
+      "method": "steam_library_artwork",
+      "name": "steam_library_artwork-failure",
       "response": {
         "error": {
           "code": "io_error",
@@ -3729,6 +3779,7 @@
           "methods": [
             "get_capabilities",
             "scan",
+            "steam_library_artwork",
             "project_instances",
             "preview",
             "install_patch",
@@ -3827,6 +3878,7 @@
           "methods": [
             "get_capabilities",
             "scan",
+            "steam_library_artwork",
             "project_instances",
             "preview",
             "install_patch",
@@ -5247,6 +5299,7 @@
           "methods": [
             "get_capabilities",
             "scan",
+            "steam_library_artwork",
             "project_instances",
             "preview",
             "install_patch",
@@ -5416,6 +5469,7 @@
           "methods": [
             "get_capabilities",
             "scan",
+            "steam_library_artwork",
             "project_instances",
             "preview",
             "install_patch",
@@ -5515,6 +5569,7 @@
           "methods": [
             "get_capabilities",
             "scan",
+            "steam_library_artwork",
             "project_instances",
             "preview",
             "install_patch",
@@ -5614,6 +5669,7 @@
           "methods": [
             "get_capabilities",
             "scan",
+            "steam_library_artwork",
             "project_instances",
             "preview",
             "install_patch",
@@ -5713,6 +5769,7 @@
           "methods": [
             "get_capabilities",
             "scan",
+            "steam_library_artwork",
             "project_instances",
             "preview",
             "install_patch",
@@ -5807,6 +5864,7 @@
           "methods": [
             "get_capabilities",
             "scan",
+            "steam_library_artwork",
             "project_instances",
             "preview",
             "install_patch",
@@ -5903,6 +5961,7 @@
           "methods": [
             "get_capabilities",
             "scan",
+            "steam_library_artwork",
             "project_instances",
             "preview",
             "install_patch",
@@ -6006,6 +6065,7 @@
           "methods": [
             "get_capabilities",
             "scan",
+            "steam_library_artwork",
             "project_instances",
             "preview",
             "install_patch",

@@ -3,13 +3,15 @@
   "private": true,
   "workspaces": [
     "apps/decky",
+    "apps/remote-web",
     "packages/ui"
   ],
   "scripts": {
     "build:windows": "pwsh -NoProfile -File scripts/build-windows-flutter.ps1",
     "build:decky": "npm run build -w apps/decky",
-    "test:contracts": "node scripts/test-ui-contract.mjs && node scripts/test-flutter-presentation.mjs --check && node apps/remote-web/build.cjs --check && node apps/remote-web/test.cjs",
-    "typecheck": "npm run typecheck -w apps/decky"
+    "build:remote": "npm run build -w apps/remote-web",
+    "test:contracts": "node scripts/test-ui-contract.mjs && node scripts/test-flutter-presentation.mjs --check && npm run typecheck -w apps/remote-web",
+    "typecheck": "npm run typecheck -w apps/decky && npm run typecheck -w apps/remote-web"
   },
   "devDependencies": {
     "esbuild": "0.25.12"

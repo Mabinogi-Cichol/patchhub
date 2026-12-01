@@ -70,6 +70,9 @@ pub fn success_result(method: Method) -> Value {
     match method {
         Method::GetCapabilities => capabilities(),
         Method::Scan => scan(),
+        Method::SteamLibraryArtwork => {
+            json!({"posters":{"42":{"mime":"image/png","base64":"aW1hZ2U="}}})
+        }
         Method::ProjectInstances => {
             json!({"settings_revision":1,"instances":[scan()["installs"][0].clone()]})
         }
@@ -129,6 +132,7 @@ pub fn success_result(method: Method) -> Value {
 pub fn request(method: Method) -> Value {
     let mut p = json!({"host":host()});
     match method {
+        Method::SteamLibraryArtwork => p["appids"] = json!([42]),
         Method::ProjectInstances => p["instance_ids"] = json!(["instance"]),
         Method::Preview => {
             p["instance_id"] = json!("instance");

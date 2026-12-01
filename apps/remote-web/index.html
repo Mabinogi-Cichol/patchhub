@@ -2,98 +2,12 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="patchhub-style-nonce" content="__PATCHHUB_STYLE_NONCE__">
   <title>PatchHub Remote</title>
-  <link rel="stylesheet" href="/tabler.min.css">
-  <link rel="stylesheet" href="/style.css">
-  <script type="module" src="/app.js"></script>
 </head>
-<body class="page">
-  <header class="navbar">
-    <div class="container-xl"><span class="navbar-brand">PatchHub Remote</span></div>
-  </header>
-  <main class="page-wrapper">
-    <div class="container-xl py-4">
-      <h1 class="visually-hidden">PatchHub Remote</h1>
-      <div id="notice" role="status" aria-live="polite"></div>
-      <section id="login" class="card mt-3">
-        <div class="card-body">
-          <h2 class="card-title">连接设备</h2>
-          <form id="login-form">
-            <label class="form-label" for="key">访问密钥</label>
-            <div class="input-group">
-              <input id="key" class="form-control" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="六位数字" autocomplete="off" required>
-              <button class="btn btn-primary">连接</button>
-            </div>
-          </form>
-        </div>
-      </section>
-      <div id="workspace" hidden>
-        <nav class="nav nav-tabs mt-3" aria-label="功能">
-          <button id="sources-tab" class="nav-link active" type="button" aria-current="page">全局来源</button>
-          <button id="games-tab" class="nav-link" type="button">Steam 游戏</button>
-        </nav>
-        <div id="sources-page">
-        <div class="d-flex flex-wrap gap-2 my-3">
-          <button id="import" class="btn btn-primary">导入脚本来源</button>
-          <button id="update-all" class="btn">更新全部</button>
-          <button id="refresh" class="btn">刷新列表</button>
-        </div>
-        <dialog id="editor" class="editor-drawer" aria-labelledby="editor-title">
-          <div class="card-body p-3 p-sm-4">
-            <div class="d-flex justify-content-between align-items-start gap-3 mb-3">
-              <h2 id="editor-title" class="h3 m-0"></h2>
-              <button id="close-editor" class="btn editor-action" autofocus>关闭</button>
-            </div>
-            <div id="editor-notice" role="status"></div>
-            <div id="import-tools">
-              <label class="form-label" for="file">选择 Lua 文件</label>
-              <input id="file" class="form-control mb-3" type="file" accept=".lua,text/plain">
-              <button id="prompt-copy" class="btn btn-outline-secondary editor-action mb-2" aria-live="polite">复制 AI 提示词</button>
-              <details id="prompt-box" class="mb-3">
-                <summary id="prompt-label">查看 AI 提示词</summary>
-                <div id="prompt-feedback" role="status"></div>
-                <textarea id="prompt" class="form-control mt-2" aria-labelledby="prompt-label" rows="8" readonly></textarea>
-              </details>
-            </div>
-            <label class="form-label" for="code">Lua 源码</label>
-            <textarea id="code" class="form-control code" rows="16" spellcheck="false"></textarea>
-            <div class="d-flex gap-2 mt-3">
-              <button id="save" class="btn btn-primary editor-action">保存</button>
-            </div>
-          </div>
-        </dialog>
-        <div id="sources">
-          <section class="mb-4"><h2 class="h3">索引源</h2><p id="publisher-empty" class="text-secondary">暂无来源</p><div id="publisher"></div></section>
-          <section class="mb-4"><h2 class="h3">补查源</h2><p id="fallback_indexer-empty" class="text-secondary">暂无来源</p><div id="fallback_indexer"></div></section>
-        </div>
-        </div>
-        <section id="games-page" hidden>
-          <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 my-3">
-            <h2 class="h3 m-0">Steam 游戏</h2><button id="games-refresh" class="btn" type="button">刷新游戏</button>
-          </div>
-          <label class="form-label" for="games-search">搜索游戏名或 AppID</label>
-          <input id="games-search" class="form-control mb-3" type="search">
-          <div id="games-list" class="games-list" aria-label="已安装游戏"></div>
-          <p id="games-empty" class="text-secondary" hidden>没有找到游戏</p>
-          <div id="install-form" class="card mt-3" hidden><div class="card-body">
-            <h3 class="card-title">上传补丁</h3>
-            <p id="selected-game"></p>
-            <label class="form-label" for="patch-file">选择 EXE 或 ZIP 文件</label>
-            <input id="patch-file" class="form-control" type="file" accept=".exe,.zip">
-            <p id="file-summary" class="mt-2"></p>
-            <p>会覆盖游戏目录中的同名文件。</p>
-            <button id="install-submit" class="btn btn-primary" type="button" disabled>上传并安装</button>
-          </div></div>
-          <div id="install-status" class="card mt-3" hidden><div class="card-body">
-            <p id="install-label" role="status" aria-live="polite"></p>
-            <progress id="install-progress" class="w-100" hidden></progress>
-            <p id="install-detail" class="mt-2"></p>
-            <button id="install-action" class="btn" type="button" hidden></button>
-          </div></div>
-        </section>
-      </div>
-    </div>
-  </main>
+<body>
+  <div id="app"></div>
+  <script type="module" src="/src/main.ts"></script>
 </body>
 </html>

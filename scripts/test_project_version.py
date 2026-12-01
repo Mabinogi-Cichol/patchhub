@@ -158,7 +158,7 @@ class ProjectVersionTests(unittest.TestCase):
             target = self.root / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(versions.ROOT / relative, target)
-        for relative in ('LICENSE', 'packages/contracts/generated/v5.schema.json',
+        for relative in ('LICENSE', 'packages/contracts/generated/v5.schema.json', 'apps/remote-web/dist/licenses.md',
                          'target/release/patchhub-core.exe', 'target/release/patchhub-worker.exe'):
             target = self.root / relative
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -172,8 +172,15 @@ class ProjectVersionTests(unittest.TestCase):
             '@echo off\nif "%1"=="--version" (\n'
             '  if "%2"=="--machine" (echo {"frameworkVersion":"3.47.7"}) else (echo Flutter 3.47.7)\n'
             ')\nexit /b 0\n', encoding='utf-8')
+        (sdk / 'bin/npm.cmd').write_text('@echo off\nexit /b 0\n', encoding='utf-8')
         bundle = self.root / 'apps/windows-flutter/build/windows/x64/runner/Release'
         bundle.mkdir(parents=True)
+        remote_bundle = bundle / 'data/flutter_assets/packages/patchhub_remote_web'
+        (remote_bundle / 'dist').mkdir(parents=True)
+        (remote_bundle / 'dist/app.js').write_text('vue', encoding='utf-8')
+        obsolete_remote = ('index.html', 'app.js', 'style.css', 'tabler.min.css', 'LICENSE-tabler.txt')
+        for name in obsolete_remote:
+            (remote_bundle / name).write_text('obsolete', encoding='utf-8')
         stale = ('catalog.json', 'signed-catalog.json', 'trust-keys.json')
         (bundle / 'resources').mkdir()
         for name in stale:
@@ -182,9 +189,12 @@ class ProjectVersionTests(unittest.TestCase):
         self.bump('9.8.7')
         result = subprocess.run(['pwsh', '-NoProfile', '-File', str(self.root / 'scripts/build-windows-flutter.ps1'),
                                  '-Flutter', str(sdk / 'bin/flutter.bat'), '-SkipRust', '-Preview'],
-                                capture_output=True, text=True, encoding='utf-8')
+                                capture_output=True, text=True, encoding='utf-8',
+                                env={**os.environ, 'PATH': str(sdk / 'bin') + os.pathsep + os.environ['PATH']})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue(all(not (bundle / 'resources' / name).exists() for name in stale))
+        self.assertEqual([path.name for path in remote_bundle.iterdir()], ['dist'])
+        self.assertEqual((remote_bundle / 'dist/app.js').read_text(encoding='utf-8'), 'vue')
         self.assertFalse((self.root / 'catalog').exists())
         self.assertEqual(versions.check(self.root), '9.8.7')
         self.assertEqual(json.loads((bundle / 'app-version.json').read_text())['version'], '9.8.7')
@@ -203,8 +213,10 @@ class ProjectVersionTests(unittest.TestCase):
             target = app / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text('fixture', encoding='utf-8')
-        for name in ('index.html', 'app.js', 'style.css', 'tabler.min.css', 'LICENSE-tabler.txt'):
-            target = self.root / 'apps/remote-web' / name
+        remote_assets = ('index.html', 'app.js', 'style.css')
+        remote_dist = self.root / 'apps/remote-web/dist'
+        for name in (*remote_assets, 'licenses.md'):
+            target = remote_dist / name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(name, encoding='utf-8')
         for relative in ('LICENSE', 'scripts/install-decky.py', 'scripts/licenses/sfextract-MIT.txt',
@@ -224,8 +236,9 @@ class ProjectVersionTests(unittest.TestCase):
         result = subprocess.run(['node', str(app / 'scripts/package-plugin.mjs')], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(json.loads((app / 'plugin-output/package.json').read_text())['version'], '9.8.7')
-        for asset in (self.root / 'apps/remote-web').iterdir():
-            self.assertEqual((app / 'plugin-output/remote' / asset.name).read_bytes(), asset.read_bytes())
+        for name in remote_assets:
+            self.assertEqual((app / 'plugin-output/remote' / name).read_bytes(), (remote_dist / name).read_bytes())
+        self.assertEqual((app / 'plugin-output/licenses/Remote-Web-LICENSES.md').read_text(encoding='utf-8'), 'licenses.md')
         self.assertFalse((self.root / 'catalog').exists())
         self.assertEqual({p.name for p in (app / 'plugin-output/bin').iterdir()}, {'patchhub-core', 'patchhub-worker', 'runtime.json'})
         self.assertEqual(versions.check(self.root), '9.8.7')

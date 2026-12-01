@@ -39,7 +39,7 @@ class RemoteServer extends ChangeNotifier {
       Directory('${model.client.paths.stateDirectory}/host-v3/remote-uploads');
 
   static Future<Uint8List> _bundleAsset(String name) async =>
-      (await rootBundle.load('packages/patchhub_remote_web/$name')).buffer
+      (await rootBundle.load('packages/patchhub_remote_web/dist/$name')).buffer
           .asUint8List();
 
   static Future<List<({String name, String address})>> addresses() async {
@@ -144,10 +144,13 @@ class RemoteServer extends ChangeNotifier {
     '/': ('index.html', 'text/html; charset=utf-8'),
     '/index.html': ('index.html', 'text/html; charset=utf-8'),
     '/app.js': ('app.js', 'application/javascript; charset=utf-8'),
-    '/tabler.min.css': ('tabler.min.css', 'text/css; charset=utf-8'),
     '/style.css': ('style.css', 'text/css; charset=utf-8'),
-    '/LICENSE-tabler.txt': ('LICENSE-tabler.txt', 'text/plain; charset=utf-8'),
   };
+
+  static const _csp =
+      "default-src 'self'; script-src 'self'; style-src 'self'; "
+      "img-src 'self' data:; font-src 'self' data:; "
+      "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'";
 
   Future<void> _handle(HttpRequest request, HttpServer server) async {
     final response = request.response;
@@ -155,12 +158,7 @@ class RemoteServer extends ChangeNotifier {
       ..set('X-Content-Type-Options', 'nosniff')
       ..set('Cache-Control', 'no-store')
       ..set('Referrer-Policy', 'no-referrer')
-      ..set(
-        'Content-Security-Policy',
-        "default-src 'self'; script-src 'self'; style-src 'self'; "
-            "img-src 'self' data:; font-src 'self' data:; "
-            "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
-      );
+      ..set('Content-Security-Policy', _csp);
     try {
       final currentUrl = url;
       if (!identical(_server, server) ||
@@ -176,7 +174,29 @@ class RemoteServer extends ChangeNotifier {
           throw const _HttpError(404, 'not_found');
         }
         response.headers.set(HttpHeaders.contentTypeHeader, asset.$2);
-        response.add(await _loadAsset(asset.$1));
+        final bytes = await _loadAsset(asset.$1);
+        if (asset.$1 == 'index.html') {
+          final random = Random.secure();
+          final nonce = base64Url.encode(
+            List.generate(18, (_) => random.nextInt(256)),
+          );
+          response.headers.set(
+            'Content-Security-Policy',
+            _csp.replaceFirst(
+              "style-src 'self'",
+              "style-src 'self' 'nonce-$nonce'",
+            ),
+          );
+          response.add(
+            utf8.encode(
+              utf8
+                  .decode(bytes)
+                  .replaceFirst('__PATCHHUB_STYLE_NONCE__', nonce),
+            ),
+          );
+        } else {
+          response.add(bytes);
+        }
       } else {
         if (request.headers.value(HttpHeaders.authorizationHeader) !=
             'Bearer $accessKey') {
@@ -318,6 +338,34 @@ class RemoteServer extends ChangeNotifier {
     return {
       'games': [for (final entry in _games.values) entry.game],
     };
+  }
+
+  Future<Object?> _gameArtwork(Uri uri, HttpServer server) async {
+    final query = uri.queryParametersAll['appids'];
+    if (query == null || query.length != 1 || query.single.isEmpty) {
+      throw const _HttpError(400, 'invalid_request');
+    }
+    final allowed = {
+      for (final entry in _games.values) entry.game['appid'] as int,
+    };
+    final appids = <int>{};
+    for (final value in query.single.split(',')) {
+      final appid = int.tryParse(value, radix: 10);
+      if (appid == null || !RegExp(r'^[0-9]+$').hasMatch(value)) {
+        throw const _HttpError(400, 'invalid_request');
+      }
+      if (!allowed.contains(appid)) {
+        throw const _HttpError(404, 'game_not_found');
+      }
+      appids.add(appid);
+    }
+    final result = await model.client.call('steam_library_artwork', {
+      'appids': appids.toList(),
+    });
+    if (!identical(_server, server)) {
+      throw const _HttpError(409, 'remote_closed');
+    }
+    return result;
   }
 
   static final _uuid = RegExp(
@@ -601,6 +649,12 @@ class RemoteServer extends ChangeNotifier {
             'tasks': tasks,
           };
       }
+    }
+    if (method == 'GET' &&
+        parts.length == 3 &&
+        parts[1] == 'games' &&
+        parts[2] == 'artwork') {
+      return _gameArtwork(request.uri, server);
     }
     if (parts.length == 4 && parts[1] == 'games') {
       if (method == 'GET' &&

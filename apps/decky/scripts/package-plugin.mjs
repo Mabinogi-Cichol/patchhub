@@ -30,9 +30,11 @@ copyFileSync(join(root, "packages/contracts/generated/protocol.py"), join(output
 copyFileSync(join(root, "packages/contracts/generated/v5.schema.json"), join(output, "backend/v5.schema.json"));
 cpSync(join(app, "dist"), join(output, "dist"), { recursive: true });
 mkdirSync(join(output, "remote"));
-for (const name of ["index.html", "app.js", "style.css", "tabler.min.css", "LICENSE-tabler.txt"])
-  copyFileSync(join(root, "apps/remote-web", name), join(output, "remote", name));
+const remoteDist = join(root, "apps/remote-web/dist");
+for (const name of ["index.html", "app.js", "style.css"])
+  copyFileSync(join(remoteDist, name), join(output, "remote", name));
 mkdirSync(join(output, "licenses"), { recursive: true });
+copyFileSync(join(remoteDist, "licenses.md"), join(output, "licenses/Remote-Web-LICENSES.md"));
 copyFileSync(join(root, "scripts/licenses/sfextract-MIT.txt"), join(output, "licenses/sfextract-MIT.txt"));
 for (const name of ["Lua-5.4-LICENSE.txt", "mlua-MIT.txt"])
   copyFileSync(join(root, "scripts/licenses", name), join(output, "licenses", name));

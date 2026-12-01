@@ -65,6 +65,11 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
       - uses: dtolnay/rust-toolchain@1.94.0
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-python@v5
@@ -182,7 +187,6 @@ jobs:
         with:
           python-version: '3.12'
       - run: npm ci
-      - run: node apps/remote-web/build.cjs --check
       - run: npm run typecheck
       - run: cargo build --release --locked -p patchhub-cli -p patchhub-installer-worker --bin patchhub-core --bin patchhub-worker
       - name: Check Decky protocol and real Core RPC

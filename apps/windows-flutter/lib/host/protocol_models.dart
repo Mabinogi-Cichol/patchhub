@@ -11,6 +11,7 @@ class CoreError implements Exception {
 const coreMethods = [
   'get_capabilities',
   'scan',
+  'steam_library_artwork',
   'project_instances',
   'preview',
   'install_patch',
@@ -159,6 +160,7 @@ class WireProtocol {
   static const results = {
     'get_capabilities': 'Capabilities',
     'scan': 'ScanReport',
+    'steam_library_artwork': 'SteamLibraryArtworkResult',
     'project_instances': 'ProjectInstancesResult',
     'preview': 'PreviewReport',
     'install_patch': 'InstallerOutcome',

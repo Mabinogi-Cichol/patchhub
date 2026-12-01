@@ -1,3 +1,4 @@
+use base64::Engine;
 #[cfg(test)]
 use patchhub_core::catalog;
 use patchhub_core::projection::DomainError;
@@ -19,6 +20,7 @@ pub struct Params {
     /// AppID alternative to `instance_id` for game-scoped source methods
     /// (P5 §1; resolution priority `instance_id` → `appid`).
     pub appid: Option<u32>,
+    pub appids: Vec<u32>,
     pub state_dir: Option<PathBuf>,
     pub plan_id: Option<String>,
     /// Exactly one of selection_id, manual_download and local_archive is used.
@@ -58,6 +60,10 @@ impl Params {
             request_id: Some(request.request_id.clone()),
             instance_id: text("instance_id"),
             appid: v.get("appid").and_then(Value::as_u64).map(|n| n as u32),
+            appids: v
+                .get("appids")
+                .map(|value| serde_json::from_value(value.clone()).expect("validated AppIDs"))
+                .unwrap_or_default(),
             selection_id: text("selection_id"),
             manual_download: v.get("manual_download").filter(|v| !v.is_null()).map(|v| {
                 serde_json::from_value(v.clone()).expect("validated manual download input")
@@ -444,6 +450,13 @@ pub fn execute_controlled(
     }
     if method == "get_capabilities" {
         return Ok(capabilities(&params));
+    }
+    if method == "steam_library_artwork" {
+        let posters: std::collections::BTreeMap<_, _> = patchhub_core::steam_artwork::library_posters(&params.roots, &params.appids)
+            .into_iter()
+            .map(|(appid, poster)| (appid.to_string(), json!({"mime": poster.mime, "base64": base64::engine::general_purpose::STANDARD.encode(poster.bytes)})))
+            .collect();
+        return Ok(json!({"posters": posters}));
     }
     if method == "get_script_source_prompt" {
         return Ok(json!({ "prompt": sources::script::AI_SOURCE_PROMPT }));

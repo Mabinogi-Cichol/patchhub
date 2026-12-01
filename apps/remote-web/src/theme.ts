@@ -1,0 +1,32 @@
+import type { GlobalThemeOverrides } from 'naive-ui'
+
+export const themeOverrides: GlobalThemeOverrides = {
+  common: {
+    primaryColor: '#b9a8ff',
+    primaryColorHover: '#c9bcff',
+    primaryColorPressed: '#aa95fa',
+    primaryColorSuppl: '#c9bcff',
+    textColorBase: '#f4f2ff',
+    textColor1: '#f4f2ff',
+    textColor2: '#f4f2ff',
+    textColor3: '#b6bccf',
+    placeholderColor: '#a3aac0',
+    bodyColor: '#10131b',
+    cardColor: '#191e2a',
+    modalColor: '#191e2a',
+    popoverColor: '#232a39',
+    inputColor: '#171c28',
+    borderColor: '#414b61',
+    dividerColor: '#323a4c',
+    successColor: '#8be1ba',
+    warningColor: '#f6ce8a',
+    errorColor: '#ff9cab',
+    borderRadius: '8px',
+    fontSize: '15px',
+    lineHeight: '1.5',
+    heightMedium: '44px',
+    heightLarge: '48px',
+    fontFamily: 'system-ui, "Microsoft YaHei", sans-serif',
+  },
+  Drawer: { color: '#191e2a' },
+}
