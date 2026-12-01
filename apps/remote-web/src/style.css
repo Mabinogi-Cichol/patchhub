@@ -360,11 +360,20 @@ summary:focus-visible,
   margin: auto 5px 0;
 }
 .remote-main {
+  display: flex;
+  flex-direction: column;
   height: 100%;
   min-width: 0;
   padding: 28px 28px 34px;
   overflow: auto;
   scrollbar-gutter: stable;
+}
+body:has(.n-drawer-mask:not(.n-drawer-mask--invisible), .n-modal-mask) .remote-main {
+  overflow: hidden;
+}
+.n-drawer-mask,
+.n-modal-mask {
+  touch-action: none;
 }
 .remote-page-header {
   display: flex;
@@ -507,7 +516,7 @@ summary:focus-visible,
     display: block;
   }
   .remote-main {
-    padding: 15px 15px max(86px, env(safe-area-inset-bottom));
+    padding: 15px 15px max(15px, env(safe-area-inset-bottom));
   }
   .remote-page-header {
     margin-bottom: 16px;

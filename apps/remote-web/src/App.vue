@@ -7,6 +7,7 @@ import {
   ref,
   shallowRef,
   useId,
+  watch,
 } from 'vue'
 import { darkTheme, NConfigProvider, NDrawer } from 'naive-ui'
 import type { SourceSummary } from '../../../packages/contracts/generated/protocol'
@@ -31,6 +32,7 @@ const compactScreen = window.matchMedia('(max-width: 790px)')
 const narrow = ref(compactScreen.matches)
 
 const accessKey = ref('')
+const keyInput = ref<HTMLInputElement | null>(null)
 const connecting = ref(false)
 const loginError = ref('')
 const keyError = ref(false)
@@ -113,6 +115,9 @@ function restoreMenuFocus(): void {
     void nextTick(() => menuButton.value?.focus({ preventScroll: true }))
 }
 
+watch(keyError, (invalid) => {
+  if (invalid) keyInput.value?.focus()
+}, { flush: 'post' })
 onMounted(() => compactScreen.addEventListener('change', updateWidth))
 onUnmounted(() => {
   compactScreen.removeEventListener('change', updateWidth)
@@ -140,6 +145,7 @@ onUnmounted(() => {
           <label class="label" for="remote-key">访问密钥</label>
           <input
             id="remote-key"
+            ref="keyInput"
             v-model="accessKey"
             class="field"
             type="password"
@@ -242,6 +248,7 @@ onUnmounted(() => {
             </div>
             <button
               type="button"
+              tabindex="0"
               class="btn ghost icon-btn"
               aria-label="关闭菜单"
               @click="menuOpen = false"

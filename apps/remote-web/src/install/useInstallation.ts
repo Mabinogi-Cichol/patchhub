@@ -42,6 +42,11 @@ export type InstallationStatus = {
     | 'return'
   allowRetry?: boolean
 }
+type InstallationActivity = {
+  game: RemoteGame
+  stage: 'uploading' | 'installing' | 'recheck' | 'finished'
+  status: InstallationStatus
+}
 export function bytes(value: number) {
   if (value < 1024) return `${value} B`
   const units = ['KiB', 'MiB', 'GiB', 'TiB']
@@ -71,7 +76,21 @@ export function useInstallation(api: RemoteApi, onCompleted: () => void) {
     status = ref<InstallationStatus>(),
     submittedFormat = ref<PatchFormat>()
   const tracking = ref(false)
-  const taskInProgress = computed(() => busy.value && tracking.value)
+  const taskGame = ref<RemoteGame>()
+  const taskFile = ref<File>()
+  const activity = computed<InstallationActivity | undefined>(() => {
+    const game = taskGame.value
+    const current = status.value
+    if (!game || !current) return
+    const stage = !busy.value
+      ? 'finished'
+      : current.action === 'cancel-upload'
+        ? 'uploading'
+        : !tracking.value || current.action === 'recheck-task' || current.action === 'recheck-receipt'
+          ? 'recheck'
+          : 'installing'
+    return { game, stage, status: current }
+  })
   let request = 0,
     generation = 0,
     pollRequest = 0,
@@ -100,27 +119,30 @@ export function useInstallation(api: RemoteApi, onCompleted: () => void) {
       if (selected.value)
         selected.value =
           games.value.find((g) => g.game_id === selected.value?.game_id) ||
-          (status.value ? selected.value : undefined)
+          (selected.value.game_id === taskGame.value?.game_id ? taskGame.value : undefined)
     } catch (error) {
       if (current === request) gamesError.value = errorText(error)
     } finally {
       if (current === request) loading.value = false
     }
   }
-  function reviewFile() {
+  function clearActivity() {
     generation++
     window.clearTimeout(timer)
     submission = undefined
     taskId = undefined
     submittedFormat.value = undefined
     status.value = undefined
+    taskGame.value = undefined
+    taskFile.value = undefined
     tracking.value = false
   }
+  function reviewFile() {
+    file.value = taskFile.value
+    clearActivity()
+  }
   function selectGame(game: RemoteGame) {
-    if (selected.value?.game_id !== game.game_id) {
-      reviewFile()
-      file.value = undefined
-    }
+    if (selected.value?.game_id !== game.game_id) file.value = undefined
     selected.value = game
   }
   async function loadPosters(ids: readonly number[]) {
@@ -279,12 +301,13 @@ export function useInstallation(api: RemoteApi, onCompleted: () => void) {
         return
       }
       submission = installation.submission_id
-      selected.value = installation.game
+      taskGame.value = installation.game
       submittedFormat.value = installation.format
       if (installation.state === 'started') {
         // The first poll may return a historical result.
         taskId = installation.task_id
         busy.value = true
+        status.value = { label: '正在读取安装状态' }
         void poll()
         return
       }
@@ -327,6 +350,8 @@ export function useInstallation(api: RemoteApi, onCompleted: () => void) {
       id = uuid()
     submission = id
     taskId = undefined
+    taskGame.value = game
+    taskFile.value = chosen
     submittedFormat.value = format
     tracking.value = true
     busy.value = true
@@ -341,14 +366,15 @@ export function useInstallation(api: RemoteApi, onCompleted: () => void) {
       { gameId: game.game_id, format, file: chosen, submissionId: id },
       {
         onProgress(p) {
-          if (current === generation)
-            status.value = {
-              label: '正在上传',
-              detail: '上传完成后自动安装。',
-              progressText: `${bytes(p.sent)} / ${bytes(p.total ?? chosen.size)}`,
-              progress: p.total ? (p.sent / p.total) * 100 : undefined,
-              action: 'cancel-upload',
-            }
+          if (current !== generation) return
+          const sent = p.total !== null && p.sent === p.total
+          status.value = {
+            label: sent ? '等待宿主确认' : '正在上传',
+            detail: sent ? '补丁文件传输完毕，正在等待安装回执。' : '上传完成后自动安装。',
+            progressText: `${bytes(p.sent)} / ${bytes(p.total ?? chosen.size)}`,
+            progress: sent ? 100 : p.total ? (p.sent / p.total) * 100 : undefined,
+            action: 'cancel-upload',
+          }
         },
       },
     )
@@ -440,8 +466,8 @@ export function useInstallation(api: RemoteApi, onCompleted: () => void) {
     loading,
     gamesError,
     busy,
-    taskInProgress,
-    status,
+    activity,
+    taskFile,
     submittedFormat,
     refreshGames,
     selectGame,
@@ -449,6 +475,7 @@ export function useInstallation(api: RemoteApi, onCompleted: () => void) {
     restoreCurrent: () => reconcile(),
     submit,
     reviewFile,
+    clearActivity,
     cancel,
     recheck,
   }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import { NDrawer, NModal } from 'naive-ui'
 import type { SourceSummary } from '../../../../packages/contracts/generated/protocol'
 import { errorText, type RemoteApi } from '../remote-api'
@@ -8,18 +8,55 @@ import ScriptEditor from './ScriptEditor.vue'
 import { lastCheck, sourceWarning, useSources } from './useSources'
 
 const props = defineProps<{ api: RemoteApi; initialSources: SourceSummary[] }>()
-const { sources, feedback, notice, loading, listError, refreshList, mutate, act, updateAll, saved, clear } = useSources(props.api, props.initialSources)
+const { sources, feedback, notice, loading, updatingAll, listError, refreshList, mutate, act, updateAll, saved, clear } = useSources(props.api, props.initialSources)
 const managedId = ref<string | null>(null)
 const drawer = ref(false), editor = ref(false), deleting = ref(false), settingBusy = ref(false)
+const drawerCovered = ref(false)
 const editorSource = ref<SourceSummary | null>(null)
 const name = ref(''), interval = ref<number | null>(0), enabled = ref(false), settingError = ref('')
 const partialSave = ref(false)
+const deleteError = ref('')
+const deleteTarget = ref('')
+const cancelDelete = ref<HTMLButtonElement | null>(null)
+const confirmDelete = ref<HTMLButtonElement | null>(null)
+const scriptButton = ref<HTMLButtonElement | null>(null)
+const deleteButton = ref<HTMLButtonElement | null>(null)
+const toolbar = ref<HTMLButtonElement | null>(null)
+let drawerFocus: 'script' | 'delete' | null = null
+let manageOpener: HTMLButtonElement | undefined
+let importOpener: HTMLButtonElement | undefined
+let deletedNeighbor: string | null | undefined
+function focusDrawer() {
+  if (drawerFocus === 'script') scriptButton.value?.focus({ preventScroll: true })
+  if (drawerFocus === 'delete') deleteButton.value?.focus({ preventScroll: true })
+  drawerFocus = null
+}
+function restoreDrawerFocus() {
+  if (!drawer.value && manageOpener?.isConnected)
+    manageOpener.focus({ preventScroll: true })
+}
+function restoreEditorFocus() {
+  if (editor.value) return
+  if (editorSource.value) {
+    drawerFocus = 'script'
+    drawerCovered.value = false
+  } else {
+    (importOpener?.isConnected ? importOpener : toolbar.value)?.focus()
+  }
+}
+
 const managed = computed(() => sources.value.find((s) => s.id === managedId.value))
+const invalidInterval = computed(() =>
+  managed.value?.role === 'publisher' &&
+  (interval.value === null || !Number.isInteger(interval.value) || interval.value < 0),
+)
+const fieldNames = { name: '来源名称', interval: '自动更新间隔', enabled: '启用状态' }
 const groups = computed(() => [
   { role: 'publisher', title: '索引源', entries: sources.value.filter((s) => s.role === 'publisher') },
   { role: 'fallback_indexer', title: '补查源', entries: sources.value.filter((s) => s.role === 'fallback_indexer') },
 ])
-function manage(source: SourceSummary) {
+function manage(source: SourceSummary, event: MouseEvent) {
+  manageOpener = event.currentTarget as HTMLButtonElement
   managedId.value = source.id
   name.value = source.name
   interval.value = source.interval_hours
@@ -28,13 +65,21 @@ function manage(source: SourceSummary) {
   partialSave.value = false
   drawer.value = true
 }
-function script(source: SourceSummary | null) {
+function script(source: SourceSummary | null, event: MouseEvent) {
+  if (source) drawerCovered.value = true
+  else importOpener = event.currentTarget as HTMLButtonElement
   editorSource.value = source
   editor.value = true
 }
+function askDelete(target: string) {
+  deleteError.value = ''
+  deleteTarget.value = target
+  drawerCovered.value = true
+  deleting.value = true
+}
 async function saveSettings() {
   const hours = interval.value
-  if (settingBusy.value || !managed.value || hours === null || !Number.isInteger(hours) || hours < 0) return
+  if (settingBusy.value || !managed.value || invalidInterval.value) return
   const source = managed.value
   const base = `/sources/${encodeURIComponent(source.id)}`
   settingBusy.value = true
@@ -45,36 +90,54 @@ async function saveSettings() {
   if (source.role === 'publisher' && hours !== source.interval_hours)
     changes.push(['interval', { interval_hours: hours }] as const)
   if (enabled.value !== source.enabled) changes.push(['enabled', { enabled: enabled.value }] as const)
-  let savedCount = 0
   try {
     for (const [field, body] of changes) {
-      await mutate(`${base}/${field}`, 'PUT', body)
-      savedCount++
+      try {
+        const refreshed = await mutate(`${base}/${field}`, 'PUT', body)
+        if (!refreshed && managed.value) Object.assign(managed.value, body)
+        partialSave.value = true
+      } catch (e) {
+        settingError.value = `${fieldNames[field]}未保存。 ${errorText(e)}`
+        return
+      }
     }
     drawer.value = false
-  } catch (e) {
-    partialSave.value = savedCount > 0
-    settingError.value = errorText(e)
   } finally {
     settingBusy.value = false
   }
 }
 async function remove() {
-  if (!managedId.value) return
+  if (!managedId.value || settingBusy.value) return
   const id = managedId.value
+  const rows = groups.value.flatMap((group) => group.entries)
+  const index = rows.findIndex((source) => source.id === id)
+  const neighborId = rows[index + 1]?.id ?? rows[index - 1]?.id
   settingBusy.value = true
-  settingError.value = ''
+  deleteError.value = ''
   try {
-    await mutate(`/sources/${encodeURIComponent(id)}`, 'DELETE')
+    const refreshed = await mutate(`/sources/${encodeURIComponent(id)}`, 'DELETE')
+    if (!refreshed) sources.value = sources.value.filter((source) => source.id !== id)
     clear(id)
+    deletedNeighbor = neighborId ?? null
     deleting.value = false
     drawer.value = false
   } catch (e) {
-    settingError.value = errorText(e)
-    deleting.value = false
+    deleteError.value = errorText(e)
+    void nextTick(() => confirmDelete.value?.focus({ preventScroll: true }))
   } finally {
     settingBusy.value = false
   }
+}
+function focusAfterDelete() {
+  if (deleting.value) return
+  if (drawer.value) drawerFocus = 'delete'
+  drawerCovered.value = false
+  if (deletedNeighbor === undefined) return
+  const buttons = document.querySelectorAll<HTMLButtonElement>('[data-manage-id]')
+  const neighbor = Array.from(buttons).find((button) => button.dataset.manageId === deletedNeighbor)
+  const target = neighbor ?? toolbar.value
+  target?.focus()
+  deletedNeighbor = undefined
 }
 function stateClass(source: SourceSummary) {
   const state = feedback[source.id]
@@ -90,11 +153,11 @@ function rowAction(source: SourceSummary) {
 <template>
   <section class="sources">
     <div class="sources-toolbar">
-      <button class="btn" :disabled="loading" @click="refreshList">
+      <button ref="toolbar" class="btn" :disabled="loading" @click="refreshList">
         <RemoteIcon name="refresh" />刷新
       </button>
-      <button class="btn" @click="updateAll">更新全部</button>
-      <button v-if="sources.length" class="btn primary" @click="script(null)">
+      <button class="btn" :disabled="updatingAll" @click="updateAll">{{ updatingAll ? '正在启动更新' : '更新全部' }}</button>
+      <button v-if="sources.length" class="btn primary" @click="script(null, $event)">
         <RemoteIcon name="plus" />导入脚本
       </button>
     </div>
@@ -119,13 +182,13 @@ function rowAction(source: SourceSummary) {
       <RemoteIcon name="alert" />
       <h3>无法读取来源</h3>
       <p>检查宿主连接后重新读取列表。</p>
-      <button class="btn" @click="refreshList">重新读取</button>
+      <button class="btn" @click="refreshList">重新读取来源</button>
     </div>
     <div v-else-if="!sources.length" class="box empty-wall">
       <RemoteIcon name="list" />
       <h3>还没有订阅源</h3>
       <p>导入 Lua 脚本添加一个来源。</p>
-      <button class="btn primary" @click="script(null)">
+      <button class="btn primary" @click="script(null, $event)">
         <RemoteIcon name="plus" />导入脚本
       </button>
     </div>
@@ -163,14 +226,15 @@ function rowAction(source: SourceSummary) {
               >
                 {{ rowAction(source) }}
               </button>
-              <button class="btn compact ghost" @click="manage(source)">管理</button>
+              <button class="btn compact ghost" :data-manage-id="source.id" :aria-label="`管理：${source.name}`" @click="manage(source, $event)">管理</button>
             </div>
           </div>
         </div>
       </section>
     </div>
     <NDrawer
-      :show="drawer && !editor && !deleting"
+      :show="drawer && !drawerCovered"
+      display-directive="show"
       width="var(--source-drawer-width)"
       placement="right"
       class="source-drawer"
@@ -178,6 +242,8 @@ function rowAction(source: SourceSummary) {
       :mask-closable="!settingBusy"
       :close-on-esc="!settingBusy"
       @update:show="drawer = $event"
+      @after-enter="focusDrawer"
+      @after-leave="restoreDrawerFocus"
     >
       <section v-if="managed" class="source-panel">
         <div class="panel-head">
@@ -190,7 +256,7 @@ function rowAction(source: SourceSummary) {
           </div>
           <button
             class="btn icon-btn ghost"
-            aria-label="关闭"
+            aria-label="关闭来源管理"
             :disabled="settingBusy"
             @click="drawer = false"
           >
@@ -211,11 +277,22 @@ function rowAction(source: SourceSummary) {
             来源名称
             <input v-model="name" class="field" type="text" :disabled="settingBusy" />
           </label>
-          <label v-if="managed.role === 'publisher'" class="label">
-            自动更新间隔（小时）
-            <input v-model.number="interval" class="field" type="number" min="0" step="1" :disabled="settingBusy" />
-            <span class="small muted">填 0 关闭自动更新</span>
-          </label>
+          <div v-if="managed.role === 'publisher'" class="interval-field">
+            <label class="label" for="source-interval">自动更新间隔（小时）</label>
+            <input
+              id="source-interval"
+              v-model.number="interval"
+              class="field"
+              type="number"
+              min="0"
+              step="1"
+              :disabled="settingBusy"
+              :aria-invalid="invalidInterval"
+              :aria-describedby="invalidInterval ? 'source-interval-error' : 'source-interval-hint'"
+            />
+            <span v-if="invalidInterval" id="source-interval-error" class="small field-error" role="alert">请输入大于或等于 0 的整数。</span>
+            <span v-else id="source-interval-hint" class="small muted">填 0 关闭自动更新</span>
+          </div>
           <div v-if="settingError" class="status bad" role="alert">
             <RemoteIcon name="alert" />
             <div>
@@ -226,22 +303,23 @@ function rowAction(source: SourceSummary) {
           </div>
           <button
             class="btn primary block"
-            :disabled="settingBusy || interval === null || !Number.isInteger(interval) || interval < 0"
+            :disabled="settingBusy || invalidInterval"
             @click="saveSettings"
           >
-            保存设置
+            {{ settingBusy ? '正在保存' : '保存设置' }}
           </button>
         </div>
         <div class="stack drawer-actions">
           <div class="action-row">
-            <button v-if="managed.script" class="btn" :disabled="settingBusy" @click="script(managed)">
+            <button v-if="managed.script" ref="scriptButton" class="btn" :disabled="settingBusy" @click="script(managed, $event)">
               <RemoteIcon name="code" />{{ managed.origin === 'builtin' ? '查看脚本' : '编辑脚本' }}
             </button>
             <button
               v-if="managed.origin !== 'builtin'"
+              ref="deleteButton"
               class="btn ghost"
               :disabled="settingBusy"
-              @click="deleting = true"
+              @click="askDelete(managed.name)"
             >
               删除来源
             </button>
@@ -249,22 +327,27 @@ function rowAction(source: SourceSummary) {
         </div>
       </section>
     </NDrawer>
-    <NModal v-model:show="deleting" :mask-closable="!settingBusy" :close-on-esc="!settingBusy">
-      <section class="confirm stack" role="alertdialog" aria-modal="true" aria-labelledby="delete-title" aria-describedby="delete-detail">
+    <NModal v-model:show="deleting" :mask-closable="!settingBusy" :close-on-esc="!settingBusy" @after-enter="cancelDelete?.focus()" @after-leave="focusAfterDelete">
+      <div class="confirm stack" role="alertdialog" aria-modal="true" aria-labelledby="delete-title" aria-describedby="delete-detail">
         <div class="panel-head">
-          <h3 id="delete-title">删除「{{ managed?.name }}」？</h3>
-          <button class="btn icon-btn ghost" aria-label="关闭" :disabled="settingBusy" @click="deleting = false">
+          <h3 id="delete-title">删除「{{ deleteTarget }}」？</h3>
+          <button class="btn icon-btn ghost" tabindex="0" aria-label="关闭删除确认" :disabled="settingBusy" @click="deleting = false">
             <RemoteIcon name="close" />
           </button>
         </div>
         <p id="delete-detail" class="muted">将从此宿主移除该来源及其设置。</p>
-        <div class="action-row right">
-          <button class="btn" :disabled="settingBusy" @click="deleting = false">取消</button>
-          <button class="btn danger" :disabled="settingBusy" @click="remove">删除来源</button>
+        <div v-if="deleteError" class="status bad" role="alert">
+          <RemoteIcon name="alert" /><div><strong>来源未删除</strong><p>{{ deleteError }}</p></div>
         </div>
-      </section>
+        <div class="action-row right">
+          <button ref="cancelDelete" class="btn" tabindex="0" :disabled="settingBusy" @click="deleting = false">取消</button>
+          <button ref="confirmDelete" class="btn danger" tabindex="0" :disabled="settingBusy" @click="remove">
+            {{ settingBusy ? '正在删除' : '删除来源' }}
+          </button>
+        </div>
+      </div>
     </NModal>
-    <ScriptEditor v-model:show="editor" :source="editorSource" :api="api" @saved="saved" />
+    <ScriptEditor v-model:show="editor" :source="editorSource" :api="api" @saved="saved" @after-leave="restoreEditorFocus" />
   </section>
 </template>
 <style scoped>
@@ -391,6 +474,13 @@ function rowAction(source: SourceSummary) {
 }
 .label .field {
   width: 100%;
+}
+.interval-field {
+  display: grid;
+  gap: 5px;
+}
+.field-error {
+  color: var(--danger);
 }
 .field[type="number"] {
   appearance: textfield;

@@ -71,6 +71,7 @@ export function useSources(api: RemoteApi, initialSources: SourceSummary[]) {
   const feedback = reactive<Record<string, Feedback>>({})
   const notice = ref<{ title: string; warning: boolean; detail?: string }>()
   const loading = ref(false)
+  const updatingAll = ref(false)
   const listError = ref('')
   let listRequest = 0
   function message(title: string, warning = false, detail?: string) {
@@ -112,8 +113,10 @@ export function useSources(api: RemoteApi, initialSources: SourceSummary[]) {
     try {
       await refresh()
       message(title)
+      return true
     } catch (e) {
       message(title, true, `暂时无法刷新列表，可点击「刷新」核对结果。${errorText(e)}`)
+      return false
     }
   }
   function schedule(id: string, state: Feedback) {
@@ -257,6 +260,9 @@ export function useSources(api: RemoteApi, initialSources: SourceSummary[]) {
     }
   }
   async function updateAll() {
+    if (updatingAll.value) return
+    updatingAll.value = true
+    notice.value = undefined
     try {
       const result = await api.request<{ tasks: TaskRef[] }>(
         '/updates',
@@ -266,7 +272,9 @@ export function useSources(api: RemoteApi, initialSources: SourceSummary[]) {
       result.tasks.forEach(track)
       if (!result.tasks.length) message('没有需要更新的来源')
     } catch (e) {
-      message(errorText(e), true)
+      message('批量更新未启动', true, errorText(e))
+    } finally {
+      updatingAll.value = false
     }
   }
   async function saved(result: SavedSource) {
@@ -295,6 +303,7 @@ export function useSources(api: RemoteApi, initialSources: SourceSummary[]) {
     feedback,
     notice,
     loading,
+    updatingAll,
     listError,
     refreshList,
     mutate,

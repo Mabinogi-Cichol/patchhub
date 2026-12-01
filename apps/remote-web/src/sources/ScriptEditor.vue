@@ -14,10 +14,16 @@ const props = defineProps<{
   source: SourceSummary | null
   api: RemoteApi
 }>()
-const emit = defineEmits<{ 'update:show': [boolean]; saved: [SavedSource] }>()
+const emit = defineEmits<{
+  'update:show': [boolean]
+  saved: [SavedSource]
+  'after-leave': []
+}>()
 const code = ref(''),
   prompt = ref(''),
   error = ref(''),
+  readError = ref(''),
+  fileError = ref(''),
   promptMessage = ref('')
 const loading = ref(false),
   saving = ref(false),
@@ -26,62 +32,82 @@ const loading = ref(false),
 const promptArea = ref<HTMLElement | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
 let version = 0
+let promptVersion = 0
+let fileVersion = 0
 watch(
   () => props.show,
-  async (show) => {
-    const current = ++version
+  (show) => {
+    version++
     loading.value = false
+    promptLoading.value = false
     if (!show) return
     code.value = ''
     error.value = ''
+    fileError.value = ''
     promptMessage.value = ''
     promptOpen.value = false
-    if (props.source) {
-      loading.value = true
-      try {
-        const doc = await props.api.request<ScriptSourceDocument>(
-          `/sources/${encodeURIComponent(props.source.id)}/script`,
-        )
-        if (version === current) code.value = doc.code
-      } catch (e) {
-        if (version === current) error.value = errorText(e)
-      } finally {
-        if (version === current) loading.value = false
-      }
-    } else if (!prompt.value) void loadPrompt()
+    readError.value = ''
+    if (props.source) void loadScript()
+    else if (!prompt.value) void loadPrompt()
   },
 )
+async function loadScript() {
+  if (!props.source || loading.value) return
+  const current = version
+  loading.value = true
+  readError.value = ''
+  try {
+    const doc = await props.api.request<ScriptSourceDocument>(
+      `/sources/${encodeURIComponent(props.source.id)}/script`,
+    )
+    if (version === current) code.value = doc.code
+  } catch (e) {
+    if (version === current) readError.value = errorText(e)
+  } finally {
+    if (version === current) loading.value = false
+  }
+}
 async function loadPrompt() {
+  const current = version
+  const operation = ++promptVersion
   promptLoading.value = true
   promptMessage.value = ''
   try {
-    prompt.value = (
-      await props.api.request<ScriptSourcePromptResult>('/script-prompt')
-    ).prompt
+    const result = await props.api.request<ScriptSourcePromptResult>('/script-prompt')
+    if (version === current && promptVersion === operation) prompt.value = result.prompt
   } catch (e) {
-    promptMessage.value = `提示词读取失败：${errorText(e)}`
-    promptOpen.value = true
+    if (version === current && promptVersion === operation) {
+      promptMessage.value = `提示词读取失败：${errorText(e)}`
+      promptOpen.value = true
+    }
   } finally {
-    promptLoading.value = false
+    if (version === current && promptVersion === operation) promptLoading.value = false
   }
 }
-async function copyPrompt() {
+async function copyPrompt(event: MouseEvent) {
   if (!prompt.value) {
     await loadPrompt()
     return
   }
+  const current = version
+  const operation = ++promptVersion
+  const button = event.currentTarget as HTMLButtonElement
+  promptMessage.value = ''
+  button.focus({ preventScroll: true })
   try {
     if (navigator.clipboard) {
       await navigator.clipboard.writeText(prompt.value)
-      promptMessage.value = '已复制'
+      if (version === current && promptVersion === operation) promptMessage.value = '已复制'
       return
     }
   } catch {
     /* HTTP or denied clipboard: select below. */
   }
+  if (version !== current || promptVersion !== operation) return
   const wasOpen = promptOpen.value
   promptOpen.value = true
   await nextTick()
+  if (version !== current || promptVersion !== operation) return
   promptArea.value?.focus()
   if (promptArea.value) {
     const range = document.createRange()
@@ -93,27 +119,36 @@ async function copyPrompt() {
   try {
     if (document.execCommand('copy')) {
       promptOpen.value = wasOpen
+      button.focus({ preventScroll: true })
       promptMessage.value = '已复制'
       return
     }
   } catch {
     /* Selected text remains available. */
   }
-  promptMessage.value = '自动复制失败，已选中提示词，可手动复制。'
+  promptMessage.value = '自动复制失败，已选中提示词。请按 Ctrl/Cmd+C，或使用系统的复制操作。'
 }
 async function readFile(event: Event) {
-  const file = (event.target as HTMLInputElement).files?.[0]
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
   if (!file) return
-  const current = ++version
+  const current = version
+  const operation = ++fileVersion
+  loading.value = true
+  fileError.value = ''
+  error.value = ''
   try {
     const text = await file.text()
-    if (version === current) code.value = text
+    if (version === current && fileVersion === operation) code.value = text
   } catch (e) {
-    if (version === current) error.value = errorText(e)
+    if (version === current && fileVersion === operation) fileError.value = errorText(e)
+  } finally {
+    if (version === current && fileVersion === operation) loading.value = false
   }
 }
 async function save() {
-  if (saving.value || loading.value) return
+  if (saving.value || loading.value || readError.value) return
   saving.value = true
   error.value = ''
   try {
@@ -143,8 +178,9 @@ function close() {
     :mask-closable="!saving"
     :close-on-esc="!saving"
     @update:show="(value) => !value && close()"
+    @after-leave="emit('after-leave')"
   >
-    <section class="editor" role="dialog" aria-modal="true" aria-labelledby="script-dialog-title">
+    <div class="editor" role="dialog" aria-modal="true" aria-labelledby="script-dialog-title">
       <div class="panel-head">
         <div>
           <h3 id="script-dialog-title">
@@ -154,7 +190,7 @@ function close() {
             {{ !source ? '选择 .lua 文件，或粘贴完整 Lua 代码。' : source.name + (source.origin === 'builtin' ? ' · 只读' : '') }}
           </p>
         </div>
-        <button type="button" class="btn icon-btn ghost" aria-label="关闭" :disabled="saving" @click="close">
+        <button type="button" tabindex="0" class="btn icon-btn ghost" aria-label="关闭脚本窗口" :disabled="saving" @click="close">
           <RemoteIcon name="close" />
         </button>
       </div>
@@ -165,7 +201,10 @@ function close() {
               <RemoteIcon name="file" />
               <span>从当前设备选择 .lua 文件</span>
               <input ref="fileInput" class="file-input" type="file" accept=".lua,text/plain" @change="readFile" />
-              <button type="button" class="btn compact" @click="fileInput?.click()">选择文件</button>
+              <button type="button" class="btn compact" :disabled="loading || saving" @click="fileInput?.click()">选择文件</button>
+            </div>
+            <div v-if="fileError" class="status bad" role="alert">
+              <RemoteIcon name="alert" /><div><strong>文件读取失败</strong><p>{{ fileError }}</p></div>
             </div>
             <details
               class="disclosure"
@@ -182,7 +221,7 @@ function close() {
               </div>
               <div class="action-row prompt-actions">
                 <button type="button" class="btn compact" :disabled="promptLoading" @click="copyPrompt">
-                  {{ promptLoading ? '读取中…' : !prompt ? '重试读取' : '复制提示词' }}
+                  {{ promptLoading ? '读取中…' : !prompt ? '重新读取提示词' : '复制提示词' }}
                 </button>
               </div>
               <p v-if="prompt" ref="promptArea" class="copy prompt-text" tabindex="0">{{ prompt }}</p>
@@ -196,26 +235,33 @@ function close() {
             v-model="code"
             class="field mono"
             spellcheck="false"
-            :readonly="source?.origin === 'builtin'"
+            :readonly="source?.origin === 'builtin' || !!readError || loading || saving"
             :aria-invalid="error ? 'true' : undefined"
             :aria-describedby="error ? 'script-error' : undefined"
           />
+          <div v-if="readError" class="status bad" role="alert">
+            <RemoteIcon name="alert" />
+            <div>
+              <strong>脚本读取失败</strong><p>{{ readError }}</p>
+              <button type="button" class="btn compact" @click="loadScript">重新读取脚本</button>
+            </div>
+          </div>
           <div v-if="error" id="script-error" class="status bad" role="alert">
             <RemoteIcon name="alert" />
             <div><strong>脚本未保存</strong><p>{{ error }}</p></div>
           </div>
           <div class="action-row right">
-            <button v-if="source?.origin === 'builtin'" type="button" class="btn primary" @click="close">关闭</button>
+            <button v-if="source?.origin === 'builtin'" type="button" tabindex="0" class="btn primary" @click="close">关闭</button>
             <template v-else>
-              <button type="button" class="btn ghost" :disabled="saving" @click="close">取消</button>
-              <button type="button" class="btn primary" :disabled="saving || loading" @click="save">
+              <button type="button" tabindex="0" class="btn ghost" :disabled="saving" @click="close">取消</button>
+              <button type="button" tabindex="0" class="btn primary" :disabled="saving || loading || !!readError" @click="save">
                 {{ saving ? '保存中…' : source ? '保存脚本' : '导入脚本' }}
               </button>
             </template>
           </div>
         </div>
       </NSpin>
-    </section>
+    </div>
   </NModal>
 </template>
 <style scoped>
@@ -235,7 +281,7 @@ function close() {
 .label { font-size: 13px; font-weight: 650; display: block; }
 .file-input { display: none; }
 .disclosure { border: 1px solid var(--line); border-radius: 9px; background: #1f2636; padding: 0 11px; }
-.disclosure summary { cursor: pointer; padding: 10px 0; font-weight: 650; }
+.disclosure summary { cursor: pointer; padding: 10px 0; min-height: 44px; font-weight: 650; }
 .prompt-actions { margin: 8px 0; }
 .copy { padding: 10px; background: #121623; border: 1px solid var(--line); border-radius: 8px; color: var(--muted); max-height: 112px; overflow: auto; margin-bottom: 8px; }
 .prompt-text { white-space: pre-wrap; }

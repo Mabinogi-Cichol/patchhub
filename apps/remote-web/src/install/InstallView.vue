@@ -13,13 +13,14 @@ const props = defineProps<{
 const query = ref('')
 const drawer = ref(false)
 const library = ref<HTMLElement>()
+const searchInput = ref<HTMLInputElement>()
 const drawerTitle = ref<HTMLElement>()
 const taskEntry = ref<HTMLButtonElement>()
 const titleId = useId()
 let opener: HTMLElement | undefined
 let returningToLibrary = false
 const state = useInstallation(props.api, () => {
-  if (props.active && !drawer.value) openDrawer()
+  if (props.active && (!drawer.value || !panelActivity.value)) openTask()
 })
 const {
   games,
@@ -29,10 +30,13 @@ const {
   loading,
   gamesError,
   busy,
-  status,
+  activity,
+  taskFile,
   submittedFormat,
-  taskInProgress,
 } = state
+const panelActivity = computed(() =>
+  selected.value?.game_id === activity.value?.game.game_id ? activity.value : undefined,
+)
 const drawerShown = computed(
   () => props.active && !props.menuVisible && drawer.value && !!selected.value,
 )
@@ -41,13 +45,27 @@ const highlighted = computed(
 )
 const showTaskEntry = computed(
   () =>
-    props.active && !props.menuVisible && !drawer.value && taskInProgress.value,
+    props.active && !props.menuVisible && !drawer.value && !!activity.value,
 )
 const matches = computed(() => {
   const q = query.value.trim().toLocaleLowerCase()
   return games.value.filter((g) =>
     `${g.name} ${g.appid}`.toLocaleLowerCase().includes(q),
   )
+})
+const taskGameId = computed(() => activity.value?.game.game_id)
+const taskInList = computed(() =>
+  !gamesError.value && games.value.some((game) => game.game_id === taskGameId.value),
+)
+const taskInFilter = computed(() =>
+  matches.value.some((game) => game.game_id === taskGameId.value),
+)
+const taskBadge = computed(() => {
+  switch (activity.value?.stage) {
+    case 'uploading': return '上传中'
+    case 'installing': return '安装中'
+    case 'recheck': return '待重查'
+  }
 })
 let observer: IntersectionObserver | undefined,
   pending = new Set<number>(),
@@ -72,8 +90,44 @@ function openDrawer(trigger?: HTMLElement) {
   drawer.value = true
 }
 function select(game: RemoteGame, event: MouseEvent) {
+  if (busy.value) return
   state.selectGame(game)
   openDrawer(event.currentTarget as HTMLButtonElement)
+}
+function openTask(trigger?: HTMLElement) {
+  if (!activity.value) return
+  state.selectGame(activity.value.game)
+  openDrawer(trigger)
+}
+function findCard(gameId: string) {
+  return library.value?.querySelector<HTMLButtonElement>(
+    `[data-game-id="${CSS.escape(gameId)}"]`,
+  )
+}
+async function locateGame(gameId: string, clearSearch: boolean) {
+  if (clearSearch) query.value = ''
+  await nextTick()
+  const card = findCard(gameId)
+  if (!card) return
+  card.scrollIntoView({ block: 'center' })
+  card.focus({ preventScroll: true })
+}
+async function clearSearch() {
+  query.value = ''
+  await nextTick()
+  searchInput.value?.focus()
+}
+async function dismissTask() {
+  const gameId = taskGameId.value
+  if (selected.value?.game_id === gameId) file.value = undefined
+  state.clearActivity()
+  await nextTick()
+  // The focused entry disappears. Return to the search when its card is offscreen.
+  const card = gameId && findCard(gameId)
+  const bounds = card ? card.getBoundingClientRect() : undefined
+  if (card && bounds && bounds.top >= 0 && bounds.bottom <= window.innerHeight) {
+    card.focus({ preventScroll: true })
+  } else searchInput.value?.focus()
 }
 function focusDrawer() {
   if (drawerShown.value) drawerTitle.value?.focus({ preventScroll: true })
@@ -85,10 +139,10 @@ function returnToLibrary() {
 function finishClosing() {
   if (returningToLibrary) {
     returningToLibrary = false
+    state.clearActivity()
     file.value = undefined
-    state.reviewFile()
   }
-  restoreFocus()
+  void nextTick(restoreFocus)
 }
 const statusActions = {
   'cancel-upload': state.cancel,
@@ -101,20 +155,17 @@ const statusActions = {
 function restoreFocus() {
   if (!props.active || props.menuVisible || drawer.value) return
   const card =
-    selected.value &&
-    library.value?.querySelector<HTMLButtonElement>(
-      `[data-game-id="${CSS.escape(selected.value.game_id)}"]`,
-    )
+    selected.value && findCard(selected.value.game_id)
   const target = [
     opener,
     showTaskEntry.value ? taskEntry.value : undefined,
     card,
   ].find(
     (element) =>
-      element?.getClientRects().length && !element.matches(':disabled'),
+      element?.getClientRects().length && !element.matches(':disabled, [aria-disabled="true"]'),
   )
-  const focusTarget = target ?? library.value?.querySelector('input')
-  focusTarget?.focus({ preventScroll: true })
+  if (target) target.focus({ preventScroll: true })
+  else searchInput.value?.focus()
   opener = undefined
 }
 function refresh() {
@@ -124,9 +175,9 @@ watch(matches, () => void nextTick(observe))
 watch([() => props.active, selected], ([active, game]) => {
   if (!active || !game) drawer.value = false
 })
-watch(showTaskEntry, (visible) => {
-  if (!visible && taskEntry.value === document.activeElement)
-    void nextTick(restoreFocus)
+watch(activity, (current) => {
+  if (busy.value && drawer.value && !panelActivity.value && current?.status.action)
+    openTask(opener)
 })
 onMounted(() => {
   observer = new IntersectionObserver(
@@ -152,7 +203,6 @@ onUnmounted(() => {
     <section
       ref="library"
       class="library"
-      :class="{ 'with-task-entry': showTaskEntry }"
       aria-label="已安装 Steam 游戏"
       :aria-busy="loading"
     >
@@ -160,6 +210,7 @@ onUnmounted(() => {
         <label class="search">
           <RemoteIcon name="search" />
           <input
+            ref="searchInput"
             v-model="query"
             class="field"
             placeholder="搜索游戏名或 AppID"
@@ -174,13 +225,13 @@ onUnmounted(() => {
         <RemoteIcon name="alert" />
         <h3>无法读取游戏</h3>
         <p>请确认宿主上的 Steam 库可用。</p>
-        <button class="btn" @click="refresh">重新读取</button>
+        <button class="btn" @click="refresh">重新读取游戏</button>
       </div>
       <div v-else-if="!loading && !matches.length" class="box empty-wall">
         <RemoteIcon :name="games.length ? 'search' : 'grid'" />
         <h3>{{ games.length ? `找不到「${query}」` : '宿主上没有已安装游戏' }}</h3>
         <p>{{ games.length ? '可尝试其他名称或 AppID。' : '在宿主 Steam 安装游戏后刷新列表。' }}</p>
-        <button v-if="games.length" class="btn" @click="query = ''">清除搜索</button>
+        <button v-if="games.length" class="btn" @click="clearSearch">清除搜索</button>
         <button v-else class="btn" @click="refresh">刷新游戏</button>
       </div>
       <template v-else>
@@ -200,7 +251,9 @@ onUnmounted(() => {
             class="game"
             :aria-pressed="highlighted === game.game_id"
             :data-game-id="game.game_id"
-            :disabled="busy"
+            :disabled="busy && taskGameId !== game.game_id"
+            :aria-disabled="busy || undefined"
+            :tabindex="busy ? -1 : undefined"
             @click="select(game, $event)"
           >
             <span class="cover" :data-poster-appid="game.appid">
@@ -224,6 +277,7 @@ onUnmounted(() => {
               >
                 <RemoteIcon name="check" />已选
               </span>
+              <span v-if="taskBadge && taskGameId === game.game_id" class="task-tag">{{ taskBadge }}</span>
             </span>
             <span class="game-info">
               <strong>{{ game.name }}</strong>
@@ -251,7 +305,7 @@ onUnmounted(() => {
         <template #header>
           <div class="drawer-head">
             <h3 :id="titleId" ref="drawerTitle" tabindex="-1">
-              {{ status ? '安装状态' : '安装到所选游戏' }}
+              {{ panelActivity ? '安装状态' : '安装到所选游戏' }}
             </h3>
             <button
               class="btn icon-btn ghost"
@@ -266,34 +320,63 @@ onUnmounted(() => {
           v-if="selected"
           :game="selected"
           :poster="posters[selected.appid]"
-          :file="file"
+          :file="panelActivity ? taskFile : file"
           :submitted-format="submittedFormat"
-          :status="status"
+          :status="panelActivity?.status"
+          :busy="busy"
           @file="file = $event"
           @submit="state.submit"
           @action="statusActions[$event]()"
         />
       </NDrawerContent>
     </NDrawer>
-    <button
-      v-if="showTaskEntry && selected && status"
-      ref="taskEntry"
-      type="button"
-      class="btn task-entry"
-      @click="openDrawer(taskEntry)"
+    <aside
+      v-if="activity"
+      class="task-entry"
+      :class="{ 'task-entry-hidden': !showTaskEntry }"
+      aria-label="最近安装任务"
     >
-      <span>{{ selected.name }} · {{ status.label }}</span>
-      <RemoteIcon name="arrow" />
-    </button>
+      <div role="status" class="task-summary">
+        <strong :title="activity.game.name">{{ activity.game.name }}</strong>
+        <small>AppID {{ activity.game.appid }}<template v-if="activity.game.library"> · {{ activity.game.library }}</template></small>
+        <span>{{ activity.status.label }}</span>
+        <small v-if="gamesError">游戏列表暂不可用。</small>
+        <small v-else-if="!loading && !taskInList">当前游戏列表中没有此实例。</small>
+      </div>
+      <div class="task-actions">
+        <button ref="taskEntry" type="button" class="btn compact" @click="openTask(taskEntry)">
+          查看任务 <RemoteIcon name="arrow" />
+        </button>
+        <button
+          v-if="taskInList"
+          type="button"
+          class="btn compact ghost"
+          @click="locateGame(activity.game.game_id, !taskInFilter)"
+        >
+          {{ taskInFilter ? '定位游戏' : '清除搜索并定位' }}
+        </button>
+        <button
+          v-if="activity.stage === 'finished'"
+          type="button"
+          class="btn ghost icon-btn"
+          aria-label="关闭任务提示"
+          @click="dismissTask"
+        >
+          <RemoteIcon name="close" />
+        </button>
+      </div>
+    </aside>
   </div>
 </template>
 <style scoped>
-.library {
-  min-width: 0;
+.install-layout {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
 }
-.library.with-task-entry {
-  padding-bottom: 52px;
-  scroll-padding-bottom: 86px;
+.library {
+  flex: 1;
+  min-width: 0;
 }
 .toolbar {
   display: flex;
@@ -340,7 +423,7 @@ onUnmounted(() => {
   overflow: hidden;
   transition: border-color 120ms ease,background-color 120ms ease;
 }
-.game:hover:not(:disabled) {
+.game:hover:not([aria-disabled="true"]) {
   border-color: #7e70aa;
 }
 .game[aria-pressed="true"] {
@@ -419,6 +502,18 @@ onUnmounted(() => {
   line-height: 1.4;
   margin-top: 4px;
 }
+.task-tag {
+  position: absolute;
+  z-index: 2;
+  bottom: 8px;
+  inset-inline-start: 8px;
+  border-radius: 6px;
+  background: #3b3059;
+  color: #e3daff;
+  padding: 2px 6px;
+  font-size: 12px;
+  font-weight: 650;
+}
 .skeleton {
   border-radius: 8px;
   background: #242c3a;
@@ -444,25 +539,48 @@ onUnmounted(() => {
   line-height: 1.5;
 }
 .task-entry {
-  position: fixed;
+  position: sticky;
+  transition-property: none;
   z-index: 10;
   bottom: max(13px,env(safe-area-inset-bottom));
-  right: 16px;
-  justify-content: space-between;
-  max-width: min(calc(100% - 32px),390px);
+  align-self: flex-end;
+  width: min(100%, 390px);
+  margin-top: calc(12px + max(13px, env(safe-area-inset-bottom)));
+  padding: 10px;
   background: #2b2442;
-  border-color: #6a599c;
+  border: 1px solid #6a599c;
+  border-radius: 10px;
   box-shadow: 0 8px 24px #090a11bb;
-  text-align: left;
 }
-.task-entry span {
-  min-width: 0;
+.task-entry-hidden {
+  /* Keep the scroll range stable when a drawer covers the task entry. */
+  visibility: hidden;
+}
+.task-summary {
+  display: grid;
+  gap: 2px;
+  overflow-wrap: anywhere;
+}
+.task-summary strong {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.task-entry :deep(.icon) {
-  flex: none;
+.task-summary small {
+  color: var(--muted);
+}
+.task-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+.task-actions .btn {
+  padding-inline: 8px;
+}
+.task-actions .icon-btn {
+  margin-inline-start: auto;
 }
 :global(.install-drawer .n-drawer-header) {
   border-bottom: 1px solid var(--line);
@@ -487,15 +605,8 @@ onUnmounted(() => {
   }
 }
 @media (max-width:790px) {
-  .library.with-task-entry {
-    padding-bottom: 0;
-  }
   .wall-grid {
     gap: 12px;
-  }
-  .task-entry {
-    left: 16px;
-    max-width: none;
   }
 }
 @media (max-width:460px) {

@@ -9,6 +9,7 @@ const props = defineProps<{
   file?: File
   submittedFormat?: 'exe' | 'zip'
   status?: InstallationStatus
+  busy: boolean
 }>()
 const emit = defineEmits<{
   file: [file: File | undefined]
@@ -74,7 +75,7 @@ function choose(event: Event) {
           <RemoteIcon name="alert" />
           <div><strong>将覆盖同名文件</strong><p>覆盖发生在宿主的游戏目录。</p></div>
         </div>
-        <button class="btn primary block" :disabled="!valid" @click="emit('submit')">
+        <button class="btn primary block" :disabled="!valid || busy" @click="emit('submit')">
           <RemoteIcon name="upload" />确认上传并安装
         </button>
       </template>
