@@ -36,6 +36,7 @@ class RemoteClient extends ProcessFixtureClient {
   int activeWrites = 0;
   int maxWrites = 0;
   final mutations = <String>[];
+  final artworkRequests = <Object?>[];
   final sources = <Map<String, dynamic>>[
     {'id': 'publisher', 'role': 'publisher', 'enabled': true, 'name': '索引'},
     {
@@ -53,6 +54,14 @@ class RemoteClient extends ProcessFixtureClient {
     Map<String, Object?> args = const {},
   ]) async {
     if (method == 'scan') return {'installs': games, 'diagnostics': <Object>[]};
+    if (method == 'steam_library_artwork') {
+      artworkRequests.add(args['appids']);
+      return {
+        'posters': {
+          '42': {'mime': 'image/png', 'base64': 'AA=='},
+        },
+      };
+    }
     if (method == 'list_transactions') return <Object>[];
     if (method == 'list_sources') {
       return sources.map((source) => {...source}).toList();
@@ -532,6 +541,27 @@ void main() {
     expect(receipt.body['running'], false);
     expect(receipt.body['error']['code'], 'task_cancelled');
   });
+
+  test(
+    'artwork accepts authenticated AppIDs from the active game list',
+    () async {
+      const path = '/api/games/artwork?appids=';
+      expect((await request('GET', '${path}42')).status, 404);
+      expect((await request('GET', '/api/games')).status, 200);
+      expect(
+        (await request('GET', '${path}42', authenticated: false)).status,
+        401,
+      );
+      expect((await request('GET', '${path}42,no')).status, 400);
+      expect((await request('GET', '${path}42,99')).status, 404);
+      final valid = await request('GET', '${path}42,42');
+      expect(valid.status, 200);
+      expect(valid.body['posters']['42']['mime'], 'image/png');
+      expect(client.artworkRequests, [
+        [42],
+      ]);
+    },
+  );
 
   test(
     'stopping Remote forgets handles and leaves the host task running',

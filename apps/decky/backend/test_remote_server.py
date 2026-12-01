@@ -136,6 +136,21 @@ class RemoteServerTests(unittest.IsolatedAsyncioTestCase):
         status, _ = await self.request("GET", "/main.py")
         self.assertEqual(status, 404)
 
+    async def test_artwork_is_scoped_to_authenticated_scanned_appids(self):
+        game = {"instance_id": "one", "appid": 42, "name": "Game", "availability": "installed"}
+        artwork = {"posters": {"42": {"mime": "image/png", "base64": "AA=="}}}
+        bridge = self.plugin.bridge = types.SimpleNamespace(
+            scan=AsyncMock(return_value={"installs": [{"game": game}]}),
+            call_sync=AsyncMock(return_value=artwork),
+        )
+        self.assertEqual((await self.request("GET", "/api/games/artwork?appids=42"))[0], 404)
+        self.assertEqual((await self.request("GET", "/api/games"))[0], 200)
+        self.assertEqual((await self.request("GET", "/api/games/artwork?appids=42", headers={"Authorization": ""}))[0], 401)
+        self.assertEqual((await self.request("GET", "/api/games/artwork?appids=42,no"))[0], 400)
+        self.assertEqual((await self.request("GET", "/api/games/artwork?appids=42,99"))[0], 404)
+        self.assertEqual(await self.request("GET", "/api/games/artwork?appids=42,42"), (200, artwork))
+        bridge.call_sync.assert_awaited_once_with("steam_library_artwork", {"appids": [42]})
+
     async def test_auth_host_origin_and_fixed_route_boundaries(self):
         for authorization in ("", "Bearer wrong"):
             status, error = await self.request("GET", "/api/sources", headers={"Authorization": authorization})

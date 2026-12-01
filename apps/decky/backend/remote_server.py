@@ -144,6 +144,9 @@ class RemoteServer:
             if request.method == "POST" and len(parts) == 5 and parts[2] == "games" and parts[4] == "installations":
                 result = await self._upload(request, parts[3])
                 return web.json_response(result, status=202, headers=headers)
+            if request.method == "GET" and request.path == "/api/games/artwork":
+                result = await self._game_artwork(request.query.getall("appids", []))
+                return web.json_response(result, headers=headers)
             data = {}
             if request.method in ("POST", "PUT") and request.can_read_body:
                 if request.content_type != "application/json":
@@ -262,6 +265,24 @@ class RemoteServer:
             games[game_id] = (item, instance)
         self._games = games
         return {"games": [item for item, _ in games.values()]}
+
+    async def _game_artwork(self, query):
+        if len(query) != 1 or not query[0]:
+            raise ValueError("invalid_request")
+        allowed = {game["appid"] for game, _ in self._games.values()}
+        appids = {}
+        for value in query[0].split(","):
+            if not value.isascii() or not value.isdecimal():
+                raise ValueError("invalid_request")
+            appid = int(value)
+            if appid not in allowed:
+                raise ValueError("game_not_found")
+            appids[appid] = None
+        session = self._key
+        result = await self.plugin.bridge.call_sync("steam_library_artwork", {"appids": list(appids)})
+        if self._key != session or self._runner is None:
+            raise RuntimeError("remote_closed")
+        return result
 
     @staticmethod
     def _install_snapshot(task):

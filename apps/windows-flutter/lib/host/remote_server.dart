@@ -320,6 +320,34 @@ class RemoteServer extends ChangeNotifier {
     };
   }
 
+  Future<Object?> _gameArtwork(Uri uri, HttpServer server) async {
+    final query = uri.queryParametersAll['appids'];
+    if (query == null || query.length != 1 || query.single.isEmpty) {
+      throw const _HttpError(400, 'invalid_request');
+    }
+    final allowed = {
+      for (final entry in _games.values) entry.game['appid'] as int,
+    };
+    final appids = <int>{};
+    for (final value in query.single.split(',')) {
+      final appid = int.tryParse(value, radix: 10);
+      if (appid == null || !RegExp(r'^[0-9]+$').hasMatch(value)) {
+        throw const _HttpError(400, 'invalid_request');
+      }
+      if (!allowed.contains(appid)) {
+        throw const _HttpError(404, 'game_not_found');
+      }
+      appids.add(appid);
+    }
+    final result = await model.client.call('steam_library_artwork', {
+      'appids': appids.toList(),
+    });
+    if (!identical(_server, server)) {
+      throw const _HttpError(409, 'remote_closed');
+    }
+    return result;
+  }
+
   static final _uuid = RegExp(
     r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
   );
@@ -601,6 +629,12 @@ class RemoteServer extends ChangeNotifier {
             'tasks': tasks,
           };
       }
+    }
+    if (method == 'GET' &&
+        parts.length == 3 &&
+        parts[1] == 'games' &&
+        parts[2] == 'artwork') {
+      return _gameArtwork(request.uri, server);
     }
     if (parts.length == 4 && parts[1] == 'games') {
       if (method == 'GET' &&
