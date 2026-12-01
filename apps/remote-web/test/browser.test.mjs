@@ -224,6 +224,12 @@ test('the production package works under a nonce CSP on desktop and phone', asyn
     await page.getByRole('button', { name: '连接', exact: true }).click()
 
     await page.getByRole('heading', { name: '安装补丁', exact: true }).waitFor()
+    const activeNav = page.locator('.remote-nav-item[aria-current="page"]')
+    assert.equal(await activeNav.locator('svg rect').count(), 4)
+    assert.equal(
+      await activeNav.evaluate((el) => getComputedStyle(el).backgroundColor),
+      'rgb(43, 36, 68)',
+    )
     await page.locator('.game img').first().waitFor()
     assert.equal(
       artworkQueries.flatMap((batch) => batch.split(','))
@@ -232,13 +238,14 @@ test('the production package works under a nonce CSP on desktop and phone', asyn
     )
     const drawer = page.locator('.install-drawer')
     const title = drawer.locator('[tabindex="-1"][id]')
-    const closeDrawer = drawer.getByRole('button', { name: 'close', exact: true })
+    const closeDrawer = drawer.getByRole('button', { name: '收起安装面板', exact: true })
     const taskEntry = page.locator('.task-entry')
     const card = page.locator('[data-game-id="current-game"]')
     const otherCard = page.locator('[data-game-id="previous-game"]')
     await drawer.waitFor({ state: 'hidden' })
     await card.scrollIntoViewIfNeeded()
-    const scroll = await page.evaluate(() => window.scrollY)
+    const viewport = page.locator('.remote-main')
+    const scroll = await viewport.evaluate((el) => el.scrollTop)
     assert(scroll > 0)
     const cardWidth = (await card.boundingBox()).width
     await card.click()
@@ -246,19 +253,19 @@ test('the production package works under a nonce CSP on desktop and phone', asyn
     let bounds = await drawer.boundingBox()
     assert(Math.abs(bounds.x + bounds.width - 1440) < 2)
     assert.equal(bounds.y, 0)
-    assert.equal(await page.evaluate(() => window.scrollY), scroll)
+    assert.equal(await viewport.evaluate((el) => el.scrollTop), scroll)
     await page.mouse.move(16, 64)
     await page.mouse.wheel(0, 600)
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)))
-    assert.equal(await page.evaluate(() => window.scrollY), scroll)
+    assert.equal(await viewport.evaluate((el) => el.scrollTop), scroll)
     assert.equal((await card.boundingBox()).width, cardWidth)
     assert.equal(await card.getAttribute('aria-pressed'), 'true')
     await page.keyboard.press('Escape')
     await drawer.waitFor({ state: 'hidden' })
     await card.and(page.locator(':focus')).waitFor()
     assert.equal(await card.getAttribute('aria-pressed'), 'false')
-    assert.equal(await page.locator('.game .badge').count(), 0)
-    assert.equal(await page.evaluate(() => window.scrollY), scroll)
+    assert.equal(await page.locator('.game .selected-tag').count(), 0)
+    assert.equal(await viewport.evaluate((el) => el.scrollTop), scroll)
     assert.equal(await taskEntry.count(), 0)
 
     await card.click()
@@ -293,8 +300,8 @@ test('the production package works under a nonce CSP on desktop and phone', asyn
     releasePreviousReceipt()
     await delay(200)
     assert.equal(
-      await page.locator('.panel .target small').last().textContent(),
-      '主库',
+      await page.locator('.panel .tile small').textContent(),
+      'AppID 367520 · 主库',
     )
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await page.setViewportSize({ width: 375, height: 820 })
@@ -332,7 +339,7 @@ test('the production package works under a nonce CSP on desktop and phone', asyn
     const result = drawer.getByText('安装完成', { exact: true })
     await result.waitFor()
     await drawer.getByText('补丁已写入宿主游戏目录。', { exact: true }).waitFor()
-    const successColors = await drawer.locator('.status[data-tone="success"] .n-alert__icon').evaluate((el) =>
+    const successColors = await drawer.locator('.status[data-tone="success"] .icon').evaluate((el) =>
       getComputedStyle(el).color.match(/\d+/g).map(Number),
     )
     assert(successColors[1] > Math.max(successColors[0], successColors[2]))
@@ -359,32 +366,47 @@ test('the production package works under a nonce CSP on desktop and phone', asyn
     await page.getByRole('button', { name: '打开一级菜单' }).click()
     await page.getByText('订阅源', { exact: true }).click()
     await page.getByRole('heading', { name: '订阅源', exact: true }).waitFor()
+    const sourceToolbar = page.locator('.sources-toolbar')
+    assert.equal(await sourceToolbar.getByRole('button', { name: '刷新' }).locator('svg').count(), 1)
+    assert.equal(
+      await sourceToolbar.locator('.btn').first().evaluate((el) => getComputedStyle(el).backgroundColor),
+      'rgb(35, 42, 57)',
+    )
     await page.getByRole('button', { name: '管理', exact: true }).click()
+    const sourceDrawer = page.getByRole('dialog', { name: source.name })
+    assert((await sourceDrawer.boundingBox()).x >= 0)
+    await sourceDrawer.getByRole('button', { name: '保存设置', exact: true }).waitFor()
     await page.getByRole('button', { name: '查看脚本' }).click()
     const code = page.locator('textarea').last()
     await code.waitFor()
+    await sourceDrawer.waitFor({ state: 'hidden' })
     assert.equal(await code.getAttribute('readonly'), '')
     assert.equal(await code.inputValue(), 'return {}')
     assert.equal(
       await page.getByRole('button', { name: '保存脚本' }).count(),
       0,
     )
-    await page.locator('.editor').getByRole('button', { name: '关闭', exact: true }).click()
+    await page.locator('.editor .action-row').getByRole('button', { name: '关闭', exact: true }).click()
+    await sourceDrawer.waitFor()
     await page.keyboard.press('Escape')
     await page.getByRole('button', { name: '导入脚本', exact: true }).click()
+    const importDialog = page.getByRole('dialog', { name: '导入 Lua 脚本' })
+    await importDialog.locator('.filebox').waitFor()
+    assert.equal((await importDialog.boundingBox()).width, 357)
     await page.evaluate(() => {
       Object.defineProperty(navigator, 'clipboard', { value: undefined })
       document.execCommand = () => false
     })
-    await page.getByRole('button', { name: '复制 AI 提示词' }).click()
+    await page.locator('.editor summary').click()
+    await page.getByRole('button', { name: '复制提示词' }).click()
     await page.getByText('自动复制失败，已选中提示词，可手动复制。').waitFor()
-    const editor = page.locator('.editor .n-input textarea:visible')
+    const editor = page.locator('.editor textarea:visible')
     await editor.fill('bad lua')
-    await page.getByRole('button', { name: '保存脚本', exact: true }).click()
+    await page.locator('.editor').getByRole('button', { name: '导入脚本', exact: true }).click()
     await page.getByText('invalid_lua：语法错误').waitFor()
     assert.equal(await editor.inputValue(), 'bad lua')
     await editor.fill('return {}')
-    await page.getByRole('button', { name: '保存脚本', exact: true }).click()
+    await page.locator('.editor').getByRole('button', { name: '导入脚本', exact: true }).click()
     await page.getByText('脚本已保存').waitFor()
     await page.getByText('首次更新未启动').waitFor()
 

@@ -23,22 +23,10 @@ export const themeOverrides: GlobalThemeOverrides = {
     errorColor: '#ff9cab',
     borderRadius: '8px',
     fontSize: '15px',
+    lineHeight: '1.5',
     heightMedium: '44px',
     heightLarge: '48px',
     fontFamily: 'system-ui, "Microsoft YaHei", sans-serif',
   },
-  Button: {
-    textColorPrimary: '#21163e',
-    textColorHoverPrimary: '#21163e',
-    textColorPressedPrimary: '#21163e',
-    textColorFocusPrimary: '#21163e',
-  },
   Drawer: { color: '#191e2a' },
-  Layout: { color: '#10131b', siderColor: '#151925' },
-  Menu: {
-    itemColorActive: '#2b2444',
-    itemColorActiveHover: '#352b51',
-    itemTextColorActive: '#e3daff',
-    itemTextColorHover: '#f4f2ff',
-  },
 }

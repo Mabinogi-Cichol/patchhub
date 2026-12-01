@@ -30,9 +30,9 @@ export type SavedSource = AddSourceResult & {
 
 export function sourceWarning(status: string) {
   const labels: Record<string, string> = {
-    source_offline_cached: '来源离线，已保留缓存',
-    source_browser_verification_required: '需要站点验证',
-    source_age_verification_required: '需要站点验证',
+    source_offline_cached: '离线，缓存可用',
+    source_browser_verification_required: '等待站点验证',
+    source_age_verification_required: '等待站点验证',
     source_partial: '索引更新不完整',
     failed: '更新失败',
     source_refresh_failed: '更新失败',
@@ -43,9 +43,12 @@ export function sourceWarning(status: string) {
   )
 }
 export function lastCheck(seconds: number | null) {
-  return seconds
-    ? `最近检查 ${new Date(seconds * 1000).toLocaleString('zh-CN')}`
-    : '尚未检查'
+  if (!seconds) return '尚未检查'
+  const date = new Date(seconds * 1000)
+  const time = date.toDateString() === new Date().toDateString()
+    ? date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+    : date.toLocaleString('zh-CN')
+  return `最近检查 ${time}`
 }
 function progressLabel(p: SourceProgressEvent | null) {
   switch (p?.phase) {
@@ -66,13 +69,12 @@ function progressLabel(p: SourceProgressEvent | null) {
 export function useSources(api: RemoteApi, initialSources: SourceSummary[]) {
   const sources = ref(initialSources)
   const feedback = reactive<Record<string, Feedback>>({})
-  const notice = ref('')
-  const noticeError = ref(false)
+  const notice = ref<{ title: string; warning: boolean; detail?: string }>()
   const loading = ref(false)
+  const listError = ref('')
   let listRequest = 0
-  function message(value: string, error = false) {
-    notice.value = value
-    noticeError.value = error
+  function message(title: string, warning = false, detail?: string) {
+    notice.value = { title, warning, detail }
   }
   function clear(id: string) {
     window.clearTimeout(feedback[id]?.timer)
@@ -88,6 +90,7 @@ export function useSources(api: RemoteApi, initialSources: SourceSummary[]) {
     const data = await api.request<{ sources: SourceSummary[] }>('/sources')
     if (request !== listRequest) return
     sources.value = data.sources
+    listError.value = ''
     const present = new Set(data.sources.map((s) => s.id))
     for (const id of Object.keys(feedback)) if (!present.has(id)) clear(id)
   }
@@ -97,18 +100,20 @@ export function useSources(api: RemoteApi, initialSources: SourceSummary[]) {
       await refresh()
       message('列表已刷新')
     } catch (e) {
-      message(errorText(e), true)
+      listError.value = errorText(e)
+      notice.value = undefined
     } finally {
       loading.value = false
     }
   }
   async function mutate(path: string, method: 'PUT' | 'DELETE', body?: object) {
     await api.request(path, method, body)
+    const title = method === 'DELETE' ? '来源已删除' : '设置已保存'
     try {
       await refresh()
-      message('已保存')
+      message(title)
     } catch (e) {
-      message(`已保存，但刷新失败：${errorText(e)}。请点击刷新列表。`, true)
+      message(title, true, `暂时无法刷新列表，可点击「刷新」核对结果。${errorText(e)}`)
     }
   }
   function schedule(id: string, state: Feedback) {
@@ -275,9 +280,11 @@ export function useSources(api: RemoteApi, initialSources: SourceSummary[]) {
       })
     try {
       await refresh()
-      message('脚本已保存')
+      message('脚本已保存', !!result.task_error, result.task_error
+        ? '首次更新未能启动，可以在该来源手动点「更新」。'
+        : undefined)
     } catch (e) {
-      message(`脚本已保存，但刷新失败：${errorText(e)}。请点击刷新列表。`, true)
+      message('脚本已保存', true, `暂时无法刷新列表，可点击「刷新」核对结果。${errorText(e)}`)
     }
   }
   onUnmounted(() => {
@@ -287,9 +294,8 @@ export function useSources(api: RemoteApi, initialSources: SourceSummary[]) {
     sources,
     feedback,
     notice,
-    noticeError,
     loading,
-    message,
+    listError,
     refreshList,
     mutate,
     act,

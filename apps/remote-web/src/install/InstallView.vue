@@ -1,15 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, useId, watch } from 'vue'
-import {
-  NButton,
-  NDrawer,
-  NDrawerContent,
-  NFlex,
-  NGrid,
-  NGridItem,
-  NInput,
-  NSkeleton,
-} from 'naive-ui'
+import { NDrawer, NDrawerContent } from 'naive-ui'
+import RemoteIcon from '../RemoteIcon.vue'
 import type { RemoteApi } from '../remote-api'
 import PatchPanel from './PatchPanel.vue'
 import { useInstallation, type RemoteGame } from './useInstallation'
@@ -160,96 +152,86 @@ onUnmounted(() => {
     <section
       ref="library"
       class="library"
+      :class="{ 'with-task-entry': showTaskEntry }"
       aria-label="已安装 Steam 游戏"
       :aria-busy="loading"
     >
-      <NFlex class="toolbar" :size="8">
-        <NInput
-          v-model:value="query"
-          placeholder="搜索游戏名或 AppID"
-          clearable
-          :input-props="{ 'aria-label': '搜索游戏名或 AppID' }"
-        />
-        <NButton :loading="loading" @click="refresh">刷新</NButton>
-      </NFlex>
-      <div v-if="gamesError" class="notice empty-library" role="alert">
-        <strong>无法读取游戏</strong>
-        <p>请确认宿主上的 Steam 库可用。{{ gamesError }}</p>
-        <NButton @click="refresh">重新读取</NButton>
+      <div class="toolbar">
+        <label class="search">
+          <RemoteIcon name="search" />
+          <input
+            v-model="query"
+            class="field"
+            placeholder="搜索游戏名或 AppID"
+            aria-label="搜索游戏名或 AppID"
+          />
+        </label>
+        <button class="btn" type="button" :disabled="loading" @click="refresh">
+          <RemoteIcon name="refresh" />刷新
+        </button>
       </div>
-      <div v-else-if="!loading && !matches.length" class="notice empty-library">
-        <strong>{{
-          games.length ? '没有匹配的游戏' : '宿主上没有已安装游戏'
-        }}</strong>
-        <p>
-          {{
-            games.length
-              ? '可尝试其他名称或 AppID。'
-              : '在宿主 Steam 安装游戏后刷新列表。'
-          }}
+      <div v-if="gamesError" class="box empty-wall" role="alert" :title="gamesError">
+        <RemoteIcon name="alert" />
+        <h3>无法读取游戏</h3>
+        <p>请确认宿主上的 Steam 库可用。</p>
+        <button class="btn" @click="refresh">重新读取</button>
+      </div>
+      <div v-else-if="!loading && !matches.length" class="box empty-wall">
+        <RemoteIcon :name="games.length ? 'search' : 'grid'" />
+        <h3>{{ games.length ? `找不到「${query}」` : '宿主上没有已安装游戏' }}</h3>
+        <p>{{ games.length ? '可尝试其他名称或 AppID。' : '在宿主 Steam 安装游戏后刷新列表。' }}</p>
+        <button v-if="games.length" class="btn" @click="query = ''">清除搜索</button>
+        <button v-else class="btn" @click="refresh">刷新游戏</button>
+      </div>
+      <template v-else>
+        <p v-if="!loading || games.length" class="count" role="status">
+          {{ matches.length }} 个{{ query.trim() ? '匹配的' : '已安装' }}实例
         </p>
-        <NButton v-if="games.length" @click="query = ''">清除搜索</NButton>
-        <NButton v-else @click="refresh">刷新游戏</NButton>
-      </div>
-      <p
-        v-if="!gamesError && !loading && matches.length"
-        class="game-count"
-        role="status"
-      >
-        {{ matches.length }} 个安装实例
-      </p>
-      <NGrid
-        v-if="!gamesError"
-        cols="2 500:3 650:4 860:5"
-        responsive="self"
-        :x-gap="14"
-        :y-gap="16"
-      >
-        <template v-if="loading && !games.length">
-          <NGridItem v-for="slot in 4" :key="slot"
-            ><NSkeleton class="poster" animated
-          /></NGridItem>
-        </template>
-        <NGridItem v-for="game in matches" :key="game.game_id">
+        <div class="wall-grid">
+          <template v-if="loading && !games.length">
+            <div v-for="slot in 4" :key="slot">
+              <div class="skeleton"></div>
+              <div class="skeleton-line"></div>
+            </div>
+          </template>
           <button
+            v-for="game in matches"
+            :key="game.game_id"
             class="game"
-            :class="{ active: highlighted === game.game_id }"
             :aria-pressed="highlighted === game.game_id"
             :data-game-id="game.game_id"
             :disabled="busy"
             @click="select(game, $event)"
           >
-            <div class="poster" :data-poster-appid="game.appid">
+            <span class="cover" :data-poster-appid="game.appid">
               <img
                 v-if="posters[game.appid]"
                 :key="posters[game.appid]"
                 :src="posters[game.appid]"
                 alt=""
                 loading="lazy"
-                @error="
-                  ($event.target as HTMLImageElement).style.display = 'none'
-                "
+                @error="($event.target as HTMLImageElement).hidden = true"
               />
-              <span class="placeholder" aria-hidden="true">{{
-                game.name
-              }}</span>
+              <span class="poster-missing" aria-hidden="true">
+                <RemoteIcon name="image" />
+                <strong>{{ game.name }}</strong>
+                <small>无海报</small>
+              </span>
               <span
                 v-if="highlighted === game.game_id"
-                class="badge"
+                class="selected-tag"
                 aria-hidden="true"
-                >✓ 已选</span
               >
-            </div>
-            <div class="game-info">
+                <RemoteIcon name="check" />已选
+              </span>
+            </span>
+            <span class="game-info">
               <strong>{{ game.name }}</strong>
-              <small>AppID {{ game.appid }}</small>
-              <small v-if="game.library" class="library-name">{{
-                game.library
-              }}</small>
-            </div>
+              <small>AppID {{ game.appid }}<template v-if="game.library"> · {{ game.library }}</template></small>
+            </span>
           </button>
-        </NGridItem>
-      </NGrid>
+        </div>
+      </template>
     </section>
     <NDrawer
       :show="drawerShown"
@@ -263,14 +245,22 @@ onUnmounted(() => {
       @after-leave="finishClosing"
     >
       <NDrawerContent
-        closable
-        header-style="padding: max(8px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 8px max(16px, env(safe-area-inset-left))"
-        body-content-style="padding: 16px max(16px, env(safe-area-inset-right)) max(20px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left))"
+        header-style="padding: 12px 16px"
+        body-content-style="padding: 16px 16px max(20px, env(safe-area-inset-bottom))"
       >
         <template #header>
-          <span :id="titleId" ref="drawerTitle" tabindex="-1">{{
-            status ? '安装状态' : '安装到所选游戏'
-          }}</span>
+          <div class="drawer-head">
+            <h3 :id="titleId" ref="drawerTitle" tabindex="-1">
+              {{ status ? '安装状态' : '安装到所选游戏' }}
+            </h3>
+            <button
+              class="btn icon-btn ghost"
+              aria-label="收起安装面板"
+              @click="drawer = false"
+            >
+              <RemoteIcon name="close" />
+            </button>
+          </div>
         </template>
         <PatchPanel
           v-if="selected"
@@ -289,164 +279,231 @@ onUnmounted(() => {
       v-if="showTaskEntry && selected && status"
       ref="taskEntry"
       type="button"
-      class="task-entry"
+      class="btn task-entry"
       @click="openDrawer(taskEntry)"
     >
-      <span>{{ selected.name }}</span>
-      <strong>{{ status.label }} <span aria-hidden="true">→</span></strong>
+      <span>{{ selected.name }} · {{ status.label }}</span>
+      <RemoteIcon name="arrow" />
     </button>
   </div>
 </template>
 <style scoped>
 .library {
-  padding-bottom: 80px;
+  min-width: 0;
+}
+.library.with-task-entry {
+  padding-bottom: 52px;
+  scroll-padding-bottom: 86px;
 }
 .toolbar {
+  display: flex;
+  gap: 8px;
   align-items: center;
+  flex-wrap: wrap;
   margin-bottom: 14px;
 }
-.toolbar .n-input {
+.search {
   flex: 1;
-  min-width: 130px;
+  min-width: 135px;
+  position: relative;
 }
-.game-count {
-  margin-bottom: 12px;
-  color: var(--remote-muted);
+.search :deep(.icon) {
+  position: absolute;
+  inset-inline-start: 13px;
+  top: 13px;
+  color: var(--muted);
+  pointer-events: none;
+}
+.search input {
+  padding-inline-start: 38px;
+  width: 100%;
+}
+.count {
   font-size: 12px;
+  color: var(--muted);
+  margin: 0 0 12px;
+}
+.wall-grid {
+  display: grid;
+  grid-template-columns: repeat(4,minmax(0,1fr));
+  gap: 15px;
 }
 .game {
+  min-width: 0;
   display: block;
-  width: 100%;
+  text-align: left;
+  color: var(--text);
   padding: 0;
-  border: 1px solid var(--remote-line);
+  border: 1px solid var(--line);
+  background: #171c28;
   border-radius: 10px;
   overflow: hidden;
-  text-align: left;
-  color: var(--remote-text);
-  background: #171c28;
-  transition:
-    border-color 120ms ease,
-    background-color 120ms ease;
-  cursor: pointer;
+  transition: border-color 120ms ease,background-color 120ms ease;
 }
 .game:hover:not(:disabled) {
   border-color: #7e70aa;
 }
-.game:focus-visible {
-  outline: 2px solid var(--remote-focus);
-  outline-offset: 3px;
-}
-.game.active {
-  border-color: var(--remote-primary);
-  box-shadow: 0 0 0 1px var(--remote-primary);
+.game[aria-pressed="true"] {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 1px var(--primary);
   background: #28223a;
 }
-.game:disabled {
-  cursor: default;
-}
-.poster {
+.cover {
   position: relative;
+  display: block;
   aspect-ratio: 2/3;
-  display: grid;
-  place-items: center;
-  background: var(--remote-control);
   overflow: hidden;
+  background: #232b3a;
 }
-.poster img {
+.cover img {
   position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
   z-index: 1;
 }
-.placeholder {
-  padding: 10px;
+.poster-missing {
+  height: 100%;
+  display: grid;
+  place-content: center;
   text-align: center;
-  font-size: 13px;
-  color: var(--remote-muted);
-  overflow-wrap: anywhere;
+  padding: 8px;
+  color: #e0e5f5;
+  background: radial-gradient(ellipse at 20% 15%,#373651,#232a3a 75%);
 }
-.badge {
+.poster-missing :deep(.icon) {
+  margin: 0 auto 8px;
+  width: 25px;
+  height: 25px;
+}
+.poster-missing strong {
+  font-size: 14px;
+}
+.poster-missing small {
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 4px;
+}
+.selected-tag {
   position: absolute;
   z-index: 2;
   top: 8px;
   right: 8px;
-  background: var(--remote-primary);
-  color: #21163e;
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  background: var(--primary);
+  color: var(--on-primary);
   border-radius: 6px;
-  padding: 2px 7px;
+  padding: 3px 6px;
   font-size: 12px;
-  font-weight: 700;
+  font-weight: 750;
 }
 .game-info {
-  min-height: 67px;
+  display: block;
+  min-height: 74px;
   padding: 8px 9px;
 }
-.game strong,
-.game small {
+.game-info strong,.game-info small {
   display: block;
   overflow-wrap: anywhere;
-  line-height: 1.4;
 }
-.game strong {
+.game-info strong {
   font-size: 13px;
+  line-height: 1.35;
 }
-.game small {
+.game-info small {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
   margin-top: 4px;
-  color: var(--remote-muted);
-  font-size: 12px;
 }
-:global(.install-drawer .n-drawer-header__close) {
-  width: 44px;
-  height: 44px;
+.skeleton {
+  border-radius: 8px;
+  background: #242c3a;
+  aspect-ratio: 2/3;
 }
-.notice {
-  color: var(--remote-muted);
+.skeleton-line {
+  margin: 10px 0 0;
+  height: 12px;
+  width: 72%;
+  border-radius: 6px;
+  background: #252d3d;
 }
-.empty-library {
-  padding: 35px 16px;
-  border: 1px solid var(--remote-line);
-  border-radius: 12px;
-  text-align: center;
+.drawer-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 7px;
+  width: 100%;
 }
-.empty-library strong {
-  color: var(--remote-text);
-}
-.empty-library p {
-  margin: 4px 0 12px;
+.drawer-head h3 {
+  font-size: 18px;
+  letter-spacing: -.02em;
+  line-height: 1.5;
 }
 .task-entry {
   position: fixed;
   z-index: 10;
-  bottom: max(12px, env(safe-area-inset-bottom));
+  bottom: max(13px,env(safe-area-inset-bottom));
   right: 16px;
-  max-width: min(400px, calc(100% - 32px));
-  min-height: 44px;
-  padding: 8px 14px;
-  border: 1px solid #6a599c;
-  border-radius: 8px;
-  background: #2b2442;
-  color: var(--remote-text);
-  display: flex;
   justify-content: space-between;
-  align-items: center;
-  gap: 10px;
+  max-width: min(calc(100% - 32px),390px);
+  background: #2b2442;
+  border-color: #6a599c;
+  box-shadow: 0 8px 24px #090a11bb;
   text-align: left;
 }
-.task-entry > span {
+.task-entry span {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.task-entry strong {
-  color: var(--remote-primary);
-  text-align: right;
+.task-entry :deep(.icon) {
+  flex: none;
 }
-@media (max-width: 879px) {
+:global(.install-drawer .n-drawer-header) {
+  border-bottom: 1px solid var(--line);
+}
+:global(.install-drawer.n-drawer) {
+  border: 1px solid var(--line);
+}
+:global(.install-drawer .n-drawer-header__main) {
+  width: 100%;
+}
+:global(.install-drawer .n-drawer-content) {
+  background: var(--surface);
+}
+@media (min-width:1300px) {
+  .wall-grid {
+    grid-template-columns: repeat(5,minmax(0,1fr));
+  }
+}
+@media (max-width:1050px) {
+  .wall-grid {
+    grid-template-columns: repeat(3,minmax(0,1fr));
+  }
+}
+@media (max-width:790px) {
+  .library.with-task-entry {
+    padding-bottom: 0;
+  }
+  .wall-grid {
+    gap: 12px;
+  }
   .task-entry {
     left: 16px;
     max-width: none;
+  }
+}
+@media (max-width:460px) {
+  .wall-grid {
+    grid-template-columns: repeat(2,minmax(0,1fr));
+  }
+  .game-info {
+    min-height: 65px;
   }
 }
 </style>
