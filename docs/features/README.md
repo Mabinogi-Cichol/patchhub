@@ -9,6 +9,7 @@
 
 | 功能 | 状态 | 设计 | 施工记录 |
 | --- | --- | --- | --- |
+| Core 能力与安装状态同步 | 全仓库调研与复盘完成，设计已确认，P1–P4 待实施与验收 | [设计](core-capability-state-sync/design.md) · [架构调研与复盘](core-capability-state-sync/architecture-review.md) · [Remote 安装专项](core-capability-state-sync/research.md) | [施工记录](core-capability-state-sync/progress.md) |
 | Remote 网页 Vue 3 + Naive UI 重构 | Vue 重构及安装右侧抽屉已实现，共享生产包的浏览器与契约回归通过，双端局域网实机待验收 | [设计](remote-web-vue/design.md) · [UX 预览](remote-web-vue/ux-preview.html) · [流程图](remote-web-vue/ux.md#整体-ux-交互流程图) | [施工记录](remote-web-vue/progress.md) |
 | Remote 局域网全局来源管理 | 来源卡片进度与临时反馈改版已实现，网页契约与桌面、窄屏浏览器验证通过，跨设备实机待验收 | [设计](remote-source-management/design.md) | [施工记录](remote-source-management/progress.md) |
 | Remote 上传补丁安装 | 四阶段验收完成。Windows 与 Steam Deck 双向局域网实测 ZIP/EXE，超过 4 GiB 的 ZIP64 已在 Deck 安装 | [设计](remote-patch-installation/design.md) | [施工记录](remote-patch-installation/progress.md) |
