@@ -188,3 +188,4 @@
 - Windows 使用实际 `RemoteServer`、`AppModel` 和验收包里的 Release Core、worker 运行 `.artifacts/patch-status-simplification/windows_remote_host_test.dart`。保持模型存活，通过真实 HTTP 先向副库上传坏 ZIP，再向主库上传 ZIP、向副库上传 EXE。坏包返回 `local_archive_invalid`，安装标记和筛选计数依次为 0、1、2。两库 AppID 相同，均无来源候选。安装结束后已有模型自动更新，重建模型时恢复两条 `committed` 事务和两项标记，暂存目录为空。证据为 `windows-remote-host-result.json`。
 - WSL 从已核对 SHA-256 的 Decky 候选 ZIP 加载真实 Python 宿主并运行包内 Linux Core、worker。通过 `.artifacts/patch-status-simplification/decky_remote_host_probe.py` 复验同样的三次上传。全量扫描和定向投影的标记一致，安装版本从 0 依次增至 1、2、3。重新加载宿主时安装纪元更新，两项标记和事务恢复，暂存目录为空。证据为 `decky-remote-host-result.json`。
 - 上述两项覆盖真实上传、宿主、进程和事务链路。Windows 窗口交互和 Steam Deck Loader、游戏模式仍需分别验收。
+- 三轮均确认原生验收受环境阻塞。最后一轮复核中，Windows 旧窗口仍持有单实例锁，Devkit 未监听，已有配对的严格 SSH 连接超时。持续目标标为受阻，等待旧窗口释放与 Steam Deck 重新联机后恢复原生验收。
