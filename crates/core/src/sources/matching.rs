@@ -1469,10 +1469,14 @@ pub(crate) fn current_record(
 ) -> GameMatchRecord {
     let mut stale = false;
     record.sources.retain(|source_id, source| {
-        let Some(rule) = rules
-            .iter()
-            .find(|rule| rule.id == *source_id && rule.script.is_some())
-        else {
+        let rule = rules.iter().find(|rule| rule.id == *source_id);
+        if !game_subscribed(overrides, record.appid, source_id)
+            || rule.is_some_and(|rule| !effective_enabled(rule, overrides))
+        {
+            stale = true;
+            return false;
+        }
+        let Some(rule) = rule.filter(|rule| rule.script.is_some()) else {
             // A deleted user source cannot authorize the candidates it produced;
             // entries from the retired Rust publishers keep their old semantics.
             let keep = source

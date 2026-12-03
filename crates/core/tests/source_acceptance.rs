@@ -1877,8 +1877,8 @@ fn matrix8_match_discards_a_result_when_settings_changed_mid_task() {
         "M8: a discarded first attempt is not persisted"
     );
 
-    // Second match: a previous publisher match is kept when the game is
-    // unsubscribed while the forced detail refresh is in flight.
+    // Unsubscribing during a forced refresh preserves the persisted match,
+    // but the returned projection cannot expose that source's candidates.
     let temp = tempfile::tempdir().unwrap();
     let store = Arc::new(SourceStore::open(temp.path()).unwrap());
     let rule = kagura_rule();
@@ -1938,7 +1938,8 @@ fn matrix8_match_discards_a_result_when_settings_changed_mid_task() {
         hooked.call_count(),
         std::fs::read(store.paths().matches(42)).unwrap() == before
     );
-    assert_eq!(result.status, GameMatchStatus::PublisherMatch);
+    assert_eq!(result.status, GameMatchStatus::Pending);
+    assert!(result.candidates.is_empty());
     assert_eq!(hooked.call_count(), 1);
     assert_eq!(
         std::fs::read(store.paths().matches(42)).unwrap(),
