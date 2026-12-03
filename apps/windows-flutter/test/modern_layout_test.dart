@@ -76,29 +76,9 @@ void main() {
             final page = tester.getRect(find.byType(LibraryPage));
             expect(page.right - footer.right, greaterThanOrEqualTo(16));
             expect(page.bottom - footer.bottom, greaterThanOrEqualTo(16));
-            final status = find.byKey(const ValueKey('patch-status-panel'));
-            expect(tester.getSize(status).width, greaterThanOrEqualTo(320));
-            await tester.ensureVisible(find.text('补丁状态'));
-            await tester.pumpAndSettle();
-            final installable = find.descendant(
-              of: status,
-              matching: find.text('可安装补丁'),
-            );
-            final installableColor = tester
-                .widget<Text>(installable)
-                .style
-                ?.color;
             expect(
-              installableColor,
-              Theme.of(tester.element(installable)).colorScheme.secondary,
-            );
-            expect(
-              tester.widget<Text>(find.text('有可用补丁').first).style?.color,
-              installableColor,
-            );
-            expect(
-              find.descendant(of: status, matching: find.text('游戏信息')),
-              findsOneWidget,
+              find.byKey(const ValueKey('patch-status-panel')),
+              findsNothing,
             );
             expect(tester.takeException(), isNull);
             // Scroll the information without moving the persistent action bar.

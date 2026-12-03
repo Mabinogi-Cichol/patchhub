@@ -16,12 +16,7 @@ class GameRow {
 
   Map<String, dynamic>? get discovery =>
       value['discovery'] as Map<String, dynamic>?;
-  Map<String, dynamic>? get installation =>
-      value['installation'] as Map<String, dynamic>?;
-  Map<String, dynamic>? get localArchive =>
-      installation?['local_archive'] as Map<String, dynamic>?;
-  bool get sourcePatchVerified =>
-      installation?['source_patch_verified'] == true;
+  bool get patchInstalled => value['patch_installed'] as bool;
   bool get matched =>
       patches.isNotEmpty ||
       ((discovery?['candidates'] as List?) ?? []).any(

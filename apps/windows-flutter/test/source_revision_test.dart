@@ -13,6 +13,7 @@ Map<String, dynamic> game(int revision, {String marker = 'old'}) => {
     'name': 'Game',
     'availability': 'installed',
   },
+  'patch_installed': false,
   'patches': <dynamic>[],
   'discovery': {
     'status': 'publisher_match',
@@ -170,6 +171,24 @@ void main() {
     );
     model.dispose();
   });
+  test('source projection preserves the cached installation marker', () async {
+    final client = VersionClient();
+    final model = AppModel(client);
+    model.snapshot = ScanSnapshot({
+      'pending_match_instances': <String>[],
+      'installs': [
+        {...game(1), 'patch_installed': true},
+      ],
+      'diagnostics': [],
+    });
+    await model.project({'one'}, updateInstallation: false);
+    expect(model.snapshot!.rows.single.patchInstalled, isTrue);
+    expect(
+      model.snapshot!.rows.single.discovery!['candidates'][0]['candidate_id'],
+      'new',
+    );
+    model.dispose();
+  });
   test('a newer source revision cannot discard the local commit', () async {
     final client = VersionClient()..blockProject = true;
     final model = AppModel(client);
@@ -179,24 +198,16 @@ void main() {
       'diagnostics': [],
     });
     final projection = model.project({'one'});
-    final archive = {'transaction_id': 'local', 'completed_at': 99};
     client.oldProject.complete({
       'settings_revision': 2,
       'instances': [
-        {
-          ...game(2),
-          'installation': {
-            'source_patch_verified': true,
-            'local_archive': archive,
-          },
-        },
+        {...game(2), 'patch_installed': true},
       ],
     });
     await expectLater(projection, throwsStateError);
     final row = model.snapshot!.rows.single;
     expect(row.discovery!['candidates'][0]['candidate_id'], 'newest');
-    expect(row.localArchive, archive);
-    expect(row.sourcePatchVerified, isFalse);
+    expect(row.patchInstalled, isTrue);
     model.dispose();
   });
   test(

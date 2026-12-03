@@ -2444,7 +2444,7 @@
           "contracts": {
             "actions_version": 2,
             "outcome_version": 1,
-            "projection_version": 4,
+            "projection_version": 5,
             "request_validation_version": 3
           },
           "installer": {
@@ -2574,11 +2574,8 @@
                 "name": "Fixture",
                 "name_language": null
               },
-              "installation": {
-                "local_archive": null,
-                "source_patch_verified": false
-              },
               "match_status": "matched",
+              "patch_installed": false,
               "patches": [
                 {
                   "actions": {
@@ -2606,16 +2603,6 @@
                   },
                   "blockers": [],
                   "compatibility": "verified",
-                  "detection": {
-                    "files": [
-                      {
-                        "actual_sha256": null,
-                        "path": "patch.dat",
-                        "status": "missing"
-                      }
-                    ],
-                    "status": "not_detected"
-                  },
                   "name": "Patch",
                   "release_id": "release",
                   "selection_id": "zip-selection-0123456789abcdef01234567-42",
@@ -2705,11 +2692,8 @@
                 "name": "Fixture",
                 "name_language": null
               },
-              "installation": {
-                "local_archive": null,
-                "source_patch_verified": false
-              },
               "match_status": "matched",
+              "patch_installed": false,
               "patches": [
                 {
                   "actions": {
@@ -2737,16 +2721,6 @@
                   },
                   "blockers": [],
                   "compatibility": "verified",
-                  "detection": {
-                    "files": [
-                      {
-                        "actual_sha256": null,
-                        "path": "patch.dat",
-                        "status": "missing"
-                      }
-                    ],
-                    "status": "not_detected"
-                  },
                   "name": "Patch",
                   "release_id": "release",
                   "selection_id": "zip-selection-0123456789abcdef01234567-42",
@@ -3761,18 +3735,88 @@
                 "name": "Fixture",
                 "name_language": null
               },
-              "installation": {
-                "local_archive": {
-                  "completed_at": 1,
-                  "transaction_id": "transaction"
-                },
-                "source_patch_verified": false
-              },
               "match_status": "no_match",
+              "patch_installed": true,
               "patches": []
             }
           ],
           "pending_match_instances": [],
+          "platform": "windows",
+          "roots": [],
+          "steam_languages": {}
+        }
+      }
+    },
+    {
+      "error": "invalid_core_response",
+      "method": "scan",
+      "name": "scan-missing-patch-installed",
+      "response": {
+        "ok": true,
+        "protocol_version": 5,
+        "request_id": "fixture",
+        "result": {
+          "diagnostics": [],
+          "installs": [
+            {
+              "diagnostics": [],
+              "discovery": {
+                "candidates": [],
+                "diagnostics": [],
+                "status": "pending"
+              },
+              "game": {
+                "appid": 42,
+                "availability": "installed",
+                "buildid": null,
+                "install_path": "fixture/library/steamapps/common/game",
+                "instance_id": "instance",
+                "kind": "game",
+                "library_path": "fixture/library",
+                "localized_name": null,
+                "name": "Fixture",
+                "name_language": null
+              },
+              "match_status": "matched",
+              "patches": [
+                {
+                  "actions": {
+                    "automatic": {
+                      "available": true,
+                      "blockers": []
+                    },
+                    "overwrite": {
+                      "available": true,
+                      "blockers": []
+                    },
+                    "primary": {
+                      "input": "automatic",
+                      "label": "install",
+                      "operation": "overwrite"
+                    },
+                    "reinstall": {
+                      "available": false,
+                      "blockers": [
+                        {
+                          "code": "reinstall_unowned_or_incomplete"
+                        }
+                      ]
+                    }
+                  },
+                  "blockers": [],
+                  "compatibility": "verified",
+                  "name": "Patch",
+                  "release_id": "release",
+                  "selection_id": "zip-selection-0123456789abcdef01234567-42",
+                  "source_page": "https://example.com/game",
+                  "support_level": "publisher_zip"
+                }
+              ]
+            }
+          ],
+          "pending_match_instances": [
+            "instance"
+          ],
           "platform": "windows",
           "roots": [],
           "steam_languages": {}
@@ -3822,7 +3866,7 @@
           "contracts": {
             "actions_version": 2,
             "outcome_version": 1,
-            "projection_version": 4,
+            "projection_version": 5,
             "request_validation_version": 3
           },
           "installer": {
@@ -3921,7 +3965,7 @@
           "contracts": {
             "actions_version": 2,
             "outcome_version": 1,
-            "projection_version": 4,
+            "projection_version": 5,
             "request_validation_version": 3
           },
           "installer": {
@@ -4230,11 +4274,8 @@
                 "name": "Fixture",
                 "name_language": null
               },
-              "installation": {
-                "local_archive": null,
-                "source_patch_verified": false
-              },
               "match_status": "matched",
+              "patch_installed": false,
               "patches": [
                 {
                   "actions": {
@@ -4262,16 +4303,6 @@
                   },
                   "blockers": [],
                   "compatibility": "verified",
-                  "detection": {
-                    "files": [
-                      {
-                        "actual_sha256": null,
-                        "path": "patch.dat",
-                        "status": "missing"
-                      }
-                    ],
-                    "status": "not_detected"
-                  },
                   "name": "Patch",
                   "release_id": "release",
                   "selection_id": "zip-selection-0123456789abcdef01234567-42",
@@ -4320,11 +4351,8 @@
                 "name": "Fixture",
                 "name_language": null
               },
-              "installation": {
-                "local_archive": null,
-                "source_patch_verified": false
-              },
               "match_status": "matched",
+              "patch_installed": false,
               "patches": [
                 {
                   "actions": {
@@ -4352,16 +4380,6 @@
                   },
                   "blockers": [],
                   "compatibility": "verified",
-                  "detection": {
-                    "files": [
-                      {
-                        "actual_sha256": null,
-                        "path": "patch.dat",
-                        "status": "missing"
-                      }
-                    ],
-                    "status": "not_detected"
-                  },
                   "name": "Patch",
                   "release_id": "release",
                   "selection_id": "zip-selection-0123456789abcdef01234567-42",
@@ -4533,25 +4551,12 @@
                 "name": "Fixture",
                 "name_language": null
               },
-              "installation": {
-                "local_archive": null,
-                "source_patch_verified": false
-              },
               "match_status": "matched",
+              "patch_installed": false,
               "patches": [
                 {
                   "blockers": [],
                   "compatibility": "verified",
-                  "detection": {
-                    "files": [
-                      {
-                        "actual_sha256": null,
-                        "path": "patch.dat",
-                        "status": "missing"
-                      }
-                    ],
-                    "status": "not_detected"
-                  },
                   "name": "Patch",
                   "release_id": "release",
                   "selection_id": "zip-selection-0123456789abcdef01234567-42",
@@ -5512,7 +5517,7 @@
           "contracts": {
             "actions_version": 2,
             "outcome_version": 1,
-            "projection_version": 4,
+            "projection_version": 5,
             "request_validation_version": 3
           },
           "installer": {
@@ -5582,7 +5587,7 @@
           "contracts": {
             "actions_version": 2,
             "outcome_version": 1,
-            "projection_version": 4,
+            "projection_version": 5,
             "request_validation_version": 3
           },
           "installer": {
@@ -5682,7 +5687,7 @@
           "contracts": {
             "actions_version": 2,
             "outcome_version": 1,
-            "projection_version": 4,
+            "projection_version": 5,
             "request_validation_version": 3
           },
           "installer": {
@@ -5782,7 +5787,7 @@
           "contracts": {
             "actions_version": 2,
             "outcome_version": 1,
-            "projection_version": 4,
+            "projection_version": 5,
             "request_validation_version": 3
           },
           "installer": {
@@ -5882,7 +5887,7 @@
           "contracts": {
             "actions_version": 2,
             "outcome_version": 1,
-            "projection_version": 4,
+            "projection_version": 5,
             "request_validation_version": 3
           },
           "installer": {
@@ -5977,7 +5982,7 @@
           "contracts": {
             "actions_version": 2,
             "outcome_version": 1,
-            "projection_version": 4,
+            "projection_version": 5,
             "request_validation_version": 3
           },
           "installer": {
@@ -6077,7 +6082,7 @@
           "contracts": {
             "actions_version": 2,
             "outcome_version": 1,
-            "projection_version": 4,
+            "projection_version": 5,
             "request_validation_version": 3
           },
           "installer": {
@@ -6174,7 +6179,7 @@
           "contracts": {
             "actions_version": 2,
             "outcome_version": 1,
-            "projection_version": 4,
+            "projection_version": 5,
             "request_validation_version": 3
           },
           "installer": {
@@ -6295,11 +6300,8 @@
                 "name": "Fixture",
                 "name_language": null
               },
-              "installation": {
-                "local_archive": null,
-                "source_patch_verified": false
-              },
               "match_status": "matched",
+              "patch_installed": false,
               "patches": [
                 {
                   "actions": {
@@ -6327,16 +6329,6 @@
                   },
                   "blockers": [],
                   "compatibility": "verified",
-                  "detection": {
-                    "files": [
-                      {
-                        "actual_sha256": null,
-                        "path": "patch.dat",
-                        "status": "missing"
-                      }
-                    ],
-                    "status": "not_detected"
-                  },
                   "name": "Patch",
                   "release_id": "release",
                   "selection_id": "zip-selection-0123456789abcdef01234567-42",
@@ -6475,11 +6467,8 @@
                 "name": "Fixture",
                 "name_language": null
               },
-              "installation": {
-                "local_archive": null,
-                "source_patch_verified": false
-              },
               "match_status": "matched",
+              "patch_installed": false,
               "patches": [
                 {
                   "actions": {
@@ -6507,16 +6496,6 @@
                   },
                   "blockers": [],
                   "compatibility": "verified",
-                  "detection": {
-                    "files": [
-                      {
-                        "actual_sha256": null,
-                        "path": "patch.dat",
-                        "status": "missing"
-                      }
-                    ],
-                    "status": "not_detected"
-                  },
                   "name": "Patch",
                   "release_id": "release",
                   "selection_id": "zip-selection-0123456789abcdef01234567-42",

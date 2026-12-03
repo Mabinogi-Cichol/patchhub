@@ -121,9 +121,14 @@ void main() {
       expect(find.text('暂无补丁结果'), findsWidgets);
       expect(find.text('重新匹配'), findsOneWidget);
       expect(find.text('查看游戏订阅'), findsOneWidget);
-      expect(find.textContaining('安装路径：'), findsOneWidget);
+      final info = find.text('更多游戏信息');
+      await tester.ensureVisible(info);
+      await tester.tap(info);
+      await tester.pumpAndSettle();
+      expect(find.text('安装路径：'), findsOneWidget);
       expect(find.textContaining('secret query error'), findsNothing);
       expect(find.textContaining('查询失败'), findsNothing);
+      await tester.ensureVisible(find.text('查看游戏订阅'));
       await tester.tap(find.text('查看游戏订阅'));
       await tester.pumpAndSettle();
       expect(find.text('仅控制当前游戏使用的来源；全局停用的来源不会参与匹配。'), findsOneWidget);
@@ -150,6 +155,7 @@ void main() {
       };
       client.projected = {
         ...row.value,
+        'patch_installed': false,
         'patches': [],
         'sources': [
           {'id': candidate['source_id'], 'enabled': true, 'subscribed': true},

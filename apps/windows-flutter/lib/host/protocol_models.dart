@@ -73,7 +73,7 @@ void _validateCapabilities(Map<String, dynamic> value) {
   ]) {
     if (contracts[key] !=
         (key == 'projection_version'
-            ? 4
+            ? 5
             : key == 'request_validation_version'
             ? 3
             : key == 'actions_version'

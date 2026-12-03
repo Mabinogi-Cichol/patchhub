@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import { installInput, manualDownloadInput, manualDownloadRequestKey, primaryActionBlockers, primaryInstallAction } from "../src/actions.ts";
-import { installationResult, installSummary, type InstallerOutcome, type ActionBlockerCode, type Patch, type PatchActions, type SourceCandidate, type Transaction } from "@patchhub/ui";
+import { installationResult, installSummary, filterInstalls, type Install, type InstallerOutcome, type ActionBlockerCode, type Patch, type PatchActions, type SourceCandidate, type Transaction } from "@patchhub/ui";
 
 const availability = (available: boolean, blockers: { code: ActionBlockerCode; detail?: string }[] = []) => ({ available, blockers });
 const actions = (values: Partial<PatchActions> = {}): PatchActions => ({
@@ -10,18 +11,33 @@ const actions = (values: Partial<PatchActions> = {}): PatchActions => ({
 });
 const patch = (fields: Partial<Patch> = {}): Patch => ({
   release_id: "r", name: "p", source_page: "https://example.test", support_level: "publisher_zip", actions: actions(),
-  compatibility: "verified_metadata", blockers: [], detection: { status: "not_detected", files: [] }, ...fields,
+  compatibility: "verified_metadata", blockers: [], ...fields,
 });
 
 test("install summary consumes required backend actions", () => {
-  const row = (patches: Patch[]) => ({ game: { instance_id: "g", appid: 1, name: "g", library_path: "", install_path: "", buildid: "1", availability: "installed", kind: "steam" }, match_status: "matched", installation: { source_patch_verified: false, local_archive: null }, patches });
+  const row = (patches: Patch[]) => ({ game: { instance_id: "g", appid: 1, name: "g", library_path: "", install_path: "", buildid: "1", availability: "installed", kind: "steam" }, match_status: "matched", patch_installed: false, patches });
   const guidance = patch({ support_level: "discover_only" });
   const available = patch({ actions: actions({ automatic: availability(true), primary: { operation: "overwrite", label: "install", input: "automatic" } }) });
   assert.equal(installSummary(row([guidance])), "找到补丁来源");
   assert.equal(installSummary(row([guidance, available])), "有可用补丁");
   assert.equal(installSummary(row([{ ...available, compatibility: "manual_selection_required" }])), "有可用补丁");
-  assert.equal(installSummary({ ...row([{ ...available, detection: { status: "installed_managed", files: [] } }]), installation: { source_patch_verified: true, local_archive: null } }), "已安装补丁");
-  assert.equal(installSummary(row([{ ...available, actions: actions({ overwrite: availability(true) }), detection: { status: "partial_or_conflict", files: [] } }])), "补丁文件不完整，可覆盖安装");
+  assert.equal(installSummary({ ...row([available]), patch_installed: true }), "已安装补丁");
+});
+
+test("shared patch status fixture controls summary and installed filter", () => {
+  const cases = JSON.parse(readFileSync(new URL("../../../packages/contracts/fixtures/patch-status.json", import.meta.url), "utf8")) as Array<{
+    name: string; patch_installed: boolean; has_action: boolean; has_source: boolean; status: string; installed_count: number;
+  }>;
+  for (const entry of cases) {
+    const row = {
+      game: { instance_id: entry.name, appid: 1, name: entry.name, library_path: "", install_path: "", availability: "installed", kind: "game" },
+      match_status: "no_match", patch_installed: entry.patch_installed,
+      patches: entry.has_action ? [patch({ actions: actions({ automatic: availability(true) }) })] : [],
+      discovery: { status: "complete", candidates: entry.has_source && !entry.has_action ? [{}] : [], diagnostics: [] },
+    } as Install;
+    assert.equal(installSummary(row), entry.status, entry.name);
+    assert.equal(filterInstalls([row], "installed", "").length, entry.installed_count, entry.name);
+  }
 });
 
 test("automatic primary input requires the core action", () => {
@@ -41,7 +57,7 @@ test("unavailable automatic download keeps the primary action disabled", () => {
 });
 
 test("unavailable external overwrite keeps its label but remains disabled", () => {
-  const value = patch({ detection: { status: "installed_external", files: [] }, actions: actions({
+  const value = patch({ actions: actions({
     overwrite: availability(true), primary: { operation: "overwrite", label: "overwrite", input: "unavailable" },
   }) });
   assert.deepEqual(primaryInstallAction(value), { operation: "overwrite", label: "overwrite", input: "unavailable", available: false });

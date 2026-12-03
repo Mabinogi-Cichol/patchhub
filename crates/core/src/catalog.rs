@@ -117,22 +117,19 @@ pub struct PatchMatch {
     pub actions: crate::actions::PatchActions,
     pub compatibility: String,
     pub blockers: Vec<String>,
-    pub detection: Detection,
 }
 
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema, ts_rs::TS, serde::Deserialize)]
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Detection {
-    #[ts(type = "DetectionStatus")]
     pub status: String,
     pub files: Vec<FileEvidence>,
 }
 
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema, ts_rs::TS, serde::Deserialize)]
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FileEvidence {
     pub path: String,
-    #[ts(type = "EvidenceStatus")]
     pub status: String,
     pub actual_sha256: Option<String>,
 }

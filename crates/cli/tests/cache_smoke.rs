@@ -101,7 +101,7 @@ fn call(binary: &std::path::Path, method: &str, id: &str, params: Value) -> Valu
         response["request_id"].as_str().unwrap(),
         Some(serde_json::from_value(json!(method)).unwrap()),
     )
-    .unwrap();
+    .unwrap_or_else(|error| panic!("{method}: {error:?}\n{response}"));
     response
 }
 #[test]
@@ -202,6 +202,7 @@ fn clean_app_queries_matches_installs_and_replays_without_a_public_catalog() {
         "project",
         json!({"roots":[library],"state_dir":state}),
     );
+    assert_eq!(projected["result"]["installs"][0]["patch_installed"], false);
     assert_eq!(
         projected["result"]["installs"][0]["patches"][0]["source_id"], source_id,
         "{projected}"
@@ -242,6 +243,13 @@ fn clean_app_queries_matches_installs_and_replays_without_a_public_catalog() {
     assert_eq!(result["ok"], true, "{result}");
     server.join().unwrap();
     assert_eq!(result["result"]["state"], "committed");
+    let projected = call(
+        &binary,
+        "scan",
+        "project-installed",
+        json!({"roots":[library],"state_dir":state}),
+    );
+    assert_eq!(projected["result"]["installs"][0]["patch_installed"], true);
     assert_eq!(result["result"]["cleanup"]["status"], "completed");
     assert!(
         result["result"]["cleanup"]["removed_bytes"]

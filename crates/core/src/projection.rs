@@ -198,29 +198,13 @@ pub struct ScanReport {
     pub pending_match_instances: Vec<String>,
     pub diagnostics: Vec<ProjectionDiagnostic>,
 }
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS, schemars::JsonSchema, serde::Deserialize,
-)]
-#[serde(deny_unknown_fields)]
-pub struct InstanceInstallation {
-    pub source_patch_verified: bool,
-    pub local_archive: Option<LocalArchiveCommit>,
-}
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS, schemars::JsonSchema, serde::Deserialize,
-)]
-#[serde(deny_unknown_fields)]
-pub struct LocalArchiveCommit {
-    pub transaction_id: String,
-    pub completed_at: u64,
-}
 #[derive(Debug, Serialize, ts_rs::TS, schemars::JsonSchema, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InstanceProjection {
     pub game: steam::GameInstall,
     pub match_status: MatchStatus,
     pub patches: Vec<PatchMatch>,
-    pub installation: InstanceInstallation,
+    pub patch_installed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub sources: Option<Vec<sources::GameSourceSummary>>,
@@ -341,22 +325,6 @@ fn diagnostics(inputs: &ProjectionInputs<'_>) -> Vec<ProjectionDiagnostic> {
         }));
     }
     diagnostics
-}
-fn evidence_diagnostics(
-    game: &steam::GameInstall,
-    files: Vec<detection::FileEvidence>,
-) -> Vec<ProjectionDiagnostic> {
-    files
-        .into_iter()
-        .filter_map(|file| {
-            file.diagnostic.map(|d| ProjectionDiagnostic {
-                code: d.code,
-                path: Some(PathBuf::from(file.path)),
-                message: d.detail.unwrap_or_default(),
-                instance_id: Some(game.instance_id.clone()),
-            })
-        })
-        .collect()
 }
 pub fn scan(inputs: ProjectionInputs<'_>) -> Result<ScanReport, DomainError> {
     validate(&inputs)?;
@@ -523,11 +491,8 @@ fn project_instance_impl(
                     .to_owned()
             }));
             automatic.extend(capability);
-            let detection =
-                dynamic_detection(inputs, game, &release_id, &selection_id, &mut diagnostics);
             let receipt = receipt_evidence(inputs, game, &release_id, Some(&selection_id));
-            let actions =
-                PatchActions::evaluate(automatic, receipt || installed_evidence(&detection));
+            let actions = PatchActions::evaluate(automatic, receipt);
             patches.push(PatchMatch {
                 download_url,
                 download_label,
@@ -550,7 +515,6 @@ fn project_instance_impl(
                 }
                 .into(),
                 blockers,
-                detection,
             });
         }
         (
@@ -569,7 +533,7 @@ fn project_instance_impl(
         )
     };
     check_cancel(inputs)?;
-    let installation = project_installation(game, &patches, inputs.transactions, &mut diagnostics);
+    let patch_installed = project_installation(game, inputs.transactions, &mut diagnostics);
     Ok(InstanceProjection {
         game: game.clone(),
         match_status: if patches.is_empty() {
@@ -578,7 +542,7 @@ fn project_instance_impl(
             MatchStatus::Matched
         },
         patches,
-        installation,
+        patch_installed,
         sources: source_summaries,
         matches,
         discovery,
@@ -587,48 +551,25 @@ fn project_instance_impl(
 }
 fn project_installation(
     game: &steam::GameInstall,
-    patches: &[PatchMatch],
     snapshot: &TransactionSnapshot,
     diagnostics: &mut Vec<ProjectionDiagnostic>,
-) -> InstanceInstallation {
-    let local_archive = match snapshot.current_commit(&game.instance_id) {
-        Ok(Some(transaction))
-            if transaction.direct
-                && transaction.selection_id.is_none()
-                && transaction
-                    .content_id
-                    .as_deref()
-                    .is_some_and(|id| !id.is_empty()) =>
-        {
-            match transaction_plan(snapshot, game, transaction).filter(|p| !p.changes.is_empty()) {
-                Some(_) => Ok(Some(LocalArchiveCommit {
-                    transaction_id: transaction.transaction_id.clone(),
-                    completed_at: transaction.updated_at,
-                })),
-                None => Err("committed_plan_unreadable"),
-            }
-        }
-        Ok(_) => Ok(None),
-        Err(code) => Err(code),
-    }
-    .unwrap_or_else(|code| {
-        diagnostics.push(ProjectionDiagnostic {
-            code: code.into(),
-            path: None,
-            message: game.instance_id.clone(),
-            instance_id: Some(game.instance_id.clone()),
-        });
-        None
+) -> bool {
+    let (code, message) = match snapshot.current_commit(&game.instance_id) {
+        Ok(Some(transaction)) => match transaction_plan(snapshot, game, transaction) {
+            Some(plan) if !plan.changes.is_empty() => return true,
+            Some(plan) => ("committed_plan_empty", &plan.plan_id),
+            None => ("committed_plan_unreadable", &game.instance_id),
+        },
+        Ok(None) => return false,
+        Err(code) => (code, &game.instance_id),
+    };
+    diagnostics.push(ProjectionDiagnostic {
+        code: code.into(),
+        path: None,
+        message: message.clone(),
+        instance_id: Some(game.instance_id.clone()),
     });
-    InstanceInstallation {
-        source_patch_verified: patches.iter().any(|patch| {
-            matches!(
-                patch.detection.status.as_str(),
-                "installed_managed" | "installed_external"
-            )
-        }),
-        local_archive,
-    }
+    false
 }
 
 // A current committed receipt remains display evidence when its plan is
@@ -645,15 +586,6 @@ fn receipt_evidence(
             && (t.release_id == release
                 || selection.is_some_and(|s| t.selection_id.as_deref() == Some(s)))
     })
-}
-fn installed_evidence(detection: &catalog::Detection) -> bool {
-    matches!(
-        detection.status.as_str(),
-        "installed_managed" | "installed_external" | "partial_or_conflict"
-    ) || detection
-        .files
-        .iter()
-        .any(|f| matches!(f.status.as_str(), "match" | "mismatch"))
 }
 fn capability_blockers(link: &LinkCapability) -> Vec<ActionBlocker> {
     if link.available && link.blockers.is_empty() {
@@ -715,73 +647,6 @@ fn transaction_plan<'a>(
             && p.install.install_path == game.install_path
             && p.install.library_path == game.library_path
     })
-}
-fn dynamic_detection(
-    inputs: &ProjectionInputs<'_>,
-    game: &steam::GameInstall,
-    release: &str,
-    selection: &str,
-    diagnostics: &mut Vec<ProjectionDiagnostic>,
-) -> catalog::Detection {
-    let Some(plan) = latest_plan(inputs, game, release, Some(selection)) else {
-        if inputs.transactions.transactions().iter().any(|t| {
-            t.instance_id == game.instance_id
-                && t.state == "committed"
-                && (t.release_id == release || t.selection_id.as_deref() == Some(selection))
-        }) {
-            diagnostics.push(ProjectionDiagnostic {
-                code: "committed_plan_unreadable".into(),
-                path: None,
-                message: release.into(),
-                instance_id: Some(game.instance_id.clone()),
-            });
-        }
-        return catalog::Detection {
-            status: "unknown".into(),
-            files: vec![],
-        };
-    };
-    if plan.changes.is_empty() {
-        diagnostics.push(ProjectionDiagnostic {
-            code: "committed_plan_empty".into(),
-            path: None,
-            message: plan.plan_id.clone(),
-            instance_id: Some(game.instance_id.clone()),
-        });
-        return catalog::Detection {
-            status: "unknown".into(),
-            files: vec![],
-        };
-    }
-    let mut files = Vec::new();
-    for change in &plan.changes {
-        let file = detection::inspect_file(
-            game,
-            &change.path,
-            change.installed_sha256.as_deref().unwrap_or_default(),
-            None,
-            inputs.cancel,
-        );
-        let status = file.status.as_str().to_owned();
-        let actual_sha256 = file.actual_sha256.clone();
-        diagnostics.extend(evidence_diagnostics(game, vec![file]));
-        files.push(catalog::FileEvidence {
-            path: change.path.clone(),
-            status,
-            actual_sha256,
-        });
-    }
-    let status = if files.iter().any(|f| f.status == "unreadable_or_unsafe") {
-        "unknown"
-    } else if files.iter().all(|f| f.status == "match") {
-        "installed_managed"
-    } else {
-        "partial_or_conflict"
-    };
-    catalog::Detection {
-        status: status.into(),
-        files,
-    }
 }
 pub fn preview(
     inputs: &ProjectionInputs<'_>,

@@ -22,7 +22,7 @@ const add = (name, row) => scenarios.push({name, row,
   matched: ui.hasMatchedPatch(row), attention: ui.needsAttention(row), summary: ui.installSummary(row),
   filters: Object.fromEntries(['matched','all','installed','attention'].map(filter => [filter, ui.filterInstalls([row], filter, '').map(item => item.game.instance_id)]))});
 add('signed-single', clone(original));
-let row = clone(original); row.patches[0].detection.status = 'installed_external'; row.installation.source_patch_verified = true; add('external-install', row);
+let row = clone(original); row.patch_installed = true; add('source-install', row);
 row = clone(original); row.patches = []; row.discovery.candidates = [{...candidate, match_basis: 'title'}]; add('unconfirmed-title', row);
 row = clone(original); row.patches = []; row.discovery.candidates = [{...candidate, match_basis: 'appid'}]; add('strong-source-match', row);
 row = clone(original); row.patches = []; row.discovery.status = 'no_match'; add('no-match', row);

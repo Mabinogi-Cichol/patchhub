@@ -40,9 +40,7 @@ export function hasMatchedPatch(row: Install): boolean {
 }
 
 export function installSummary(row: Install, scanning = false): string {
-  if (row.installation.local_archive) return "本地补丁安装完成";
-  if (row.installation.source_patch_verified) return "已安装补丁";
-  if (row.patches.some(p => p.actions.overwrite.available && p.detection.status === "partial_or_conflict")) return "补丁文件不完整，可覆盖安装";
+  if (row.patch_installed) return "已安装补丁";
   if (row.patches.some(p => p.actions.automatic.available)) return "有可用补丁";
   if (row.patches.length || row.discovery?.candidates.length) return "找到补丁来源";
   if (scanning) return "正在匹配补丁";
@@ -55,19 +53,8 @@ export function gameDisplayName(game: Install["game"]): string {
   return game.localized_name?.trim() || game.name;
 }
 
-export function isManaged(status: string): boolean {
-  return status === "installed_managed";
-}
-
-export function isExternal(status: string): boolean {
-  return status === "installed_external";
-}
-
 export function needsAttention(row: Install): boolean {
-  return row.game.availability !== "installed" || row.patches.some(p =>
-    p.blockers.length > 0 || p.detection.status === "partial_or_conflict"
-    || (p.detection.status === "unknown" && p.support_level !== "discover_only")
-  );
+  return row.game.availability !== "installed" || row.patches.some(p => p.blockers.length > 0);
 }
 
 export function filterInstalls(rows: Install[], filter: Filter, query: string): Install[] {
@@ -75,7 +62,7 @@ export function filterInstalls(rows: Install[], filter: Filter, query: string): 
   return rows.filter(row => {
     if (search && !`${row.game.name} ${row.game.localized_name ?? ""} ${row.game.appid}`.toLocaleLowerCase().includes(search)) return false;
     if (filter === "matched") return hasMatchedPatch(row);
-    if (filter === "installed") return row.installation.source_patch_verified;
+    if (filter === "installed") return row.patch_installed;
     if (filter === "attention") return needsAttention(row);
     return true;
   });
@@ -315,15 +302,6 @@ export function workflowState(value: string): string {
   };
   return labels[value] ?? value;
 }
-
-export function patchState(status: string): string {
-  const labels: Record<string, string> = {
-    not_detected: "未检测到", installed_managed: "已安装 / 托管", installed_external: "已安装 / 外部",
-    partial_or_conflict: "部分安装或文件冲突", unknown: "状态未知"
-  };
-  return labels[status] ?? status;
-}
-
 
 /** Input choice uses authoritative dynamic-selection snapshot facts. */
 export function primaryInstallAction(patch: Patch | null | undefined) {

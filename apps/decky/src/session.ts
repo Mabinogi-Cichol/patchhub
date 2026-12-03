@@ -62,7 +62,7 @@ function retainQueryResults(previous: Install | undefined, next: Install): Insta
   const permitted = (sourceId: string | null | undefined) => activeSources == null || !!sourceId && activeSources.has(sourceId);
   const candidates = new Map((previous.discovery?.candidates ?? []).filter(candidate => permitted(candidate.source_id)).map(candidate => [candidate.candidate_id, candidate]));
   for (const candidate of next.discovery.candidates) candidates.set(candidate.candidate_id, candidate);
-  return { ...next, patches: next.patches.length ? next.patches : previous.patches.filter(patch => permitted(patch.source_id)).map(patch => ({ ...patch, detection: { ...patch.detection, status: "unknown" } })),
+  return { ...next, patches: next.patches.length ? next.patches : previous.patches.filter(patch => permitted(patch.source_id)),
     discovery: { ...next.discovery, candidates: [...candidates.values()] } };
 }
 
@@ -72,11 +72,6 @@ function invalidateRowDiscovery(row: Install, sourceId?: string): Install {
   const patches = row.patches.filter(patch => sourceId ? patch.source_id !== sourceId : patch.source_id == null);
   return {
     ...row, patches, discovery: discovery("pending", candidates, []),
-    installation: {
-      ...row.installation,
-      source_patch_verified: row.installation.source_patch_verified && patches.some(patch =>
-        patch.detection.status === "installed_managed" || patch.detection.status === "installed_external"),
-    },
   };
 }
 
@@ -107,7 +102,7 @@ export function createManagerSession(readSnapshot: () => Promise<Snapshot>, sour
   let readSequence = 0;
   let sourcesSequence = 0;
   const rowSequence = new Map<string, number>();
-  const localArchiveSequence = new Map<string, number>();
+  const installationSequence = new Map<string, number>();
   let pendingSources = false;
   const pendingRows = new Set<string>();
   let pendingSourceRead: Promise<void> | null = null;
@@ -132,17 +127,16 @@ export function createManagerSession(readSnapshot: () => Promise<Snapshot>, sour
     catch (error) { setFeedback({ error: reason(String(error)) }, instance); }
     finally { update({ busy: null, busySince: null }); }
   }
-  function mergeProjection(previous: Install | undefined, incoming: Install, sequence: number) {
+  function mergeProjection(previous: Install | undefined, incoming: Install, sequence: number, updateInstallation = true) {
     const id = incoming.game.instance_id;
     const sourceStale = previous && (sequence < (rowSequence.get(id) ?? 0)
       || olderRevisions(previous, incoming.discovery?.source_revisions));
-    const freshArchive = sequence >= (localArchiveSequence.get(id) ?? 0);
-    if (freshArchive) localArchiveSequence.set(id, sequence);
+    const freshInstallation = !previous || (updateInstallation && sequence >= (installationSequence.get(id) ?? 0));
+    if (freshInstallation) installationSequence.set(id, sequence);
     if (!sourceStale) rowSequence.set(id, sequence);
     const result = sourceStale ? previous : retainQueryResults(previous, incoming);
-    const local_archive = freshArchive ? incoming.installation.local_archive : previous?.installation.local_archive ?? null;
-    return result.installation.local_archive === local_archive ? result
-      : { ...result, installation: { ...result.installation, local_archive } };
+    const patch_installed = previous && !freshInstallation ? previous.patch_installed : incoming.patch_installed;
+    return result.patch_installed === patch_installed ? result : { ...result, patch_installed };
   }
   function acceptSnapshot(snapshot: Snapshot, sequence = ++readSequence) {
     if ((snapshot.report.settings_revision ?? 0) < observedSettings) throw new Error("stale_source_settings");
@@ -249,7 +243,7 @@ export function createManagerSession(readSnapshot: () => Promise<Snapshot>, sour
       const next = byInstance.get(row.game.instance_id);
       if (!next) return row;
       if (olderRevisions(row, next.discovery?.source_revisions)) staleSources = true;
-      return mergeProjection(row, next, sequence);
+      return mergeProjection(row, next, sequence, false);
     }) } });
     return staleSources;
   }

@@ -19,7 +19,6 @@ assert.equal(ui.primaryInstallAction(patch).available, true);
 const blocked = structuredClone(patch);
 blocked.actions.automatic = { available: false, blockers: [{ code: "game_not_ready" }] };
 blocked.actions.primary.input = "unavailable";
-blocked.detection.status = "installed_managed";
 assert.equal(ui.primaryInstallAction(blocked).available, false);
 assert.equal(ui.installInput(blocked), null);
 const committed = success("install_patch");

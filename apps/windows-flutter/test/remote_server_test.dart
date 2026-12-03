@@ -29,6 +29,7 @@ class RemoteClient extends ProcessFixtureClient {
               : 'installed',
           'library_path': library,
         },
+        'patch_installed': false,
         'patches': <Object>[],
       },
   ];

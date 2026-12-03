@@ -7,7 +7,7 @@ import { Button, ButtonItem, DialogButton, DropdownItem, Field, Focusable, Navig
 import { FaGamepad } from "react-icons/fa";
 import brandLogo from "../../../docs/images/branding/logo.png";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from "react";
-import { downloadFileName, candidateMatched, displayPatches, filterInstalls, gameDisplayName, installSummary, patchState, reason, sourceCoverageText, sourceIntervalOptions, sourceLastAttemptText, sourceLastSuccessText, sourceNextDueText, workflowState, type Filter, type GameInstall, type Install, type Patch, type Preview, type ProjectInstancesResult, type ScanResult, type SourceCandidate, type SourceSubscription, type Transaction } from "@patchhub/ui";
+import { downloadFileName, candidateMatched, displayPatches, filterInstalls, gameDisplayName, installSummary, reason, sourceCoverageText, sourceIntervalOptions, sourceLastAttemptText, sourceLastSuccessText, sourceNextDueText, workflowState, type Filter, type GameInstall, type Install, type Patch, type Preview, type ProjectInstancesResult, type ScanResult, type SourceCandidate, type SourceSubscription, type Transaction } from "@patchhub/ui";
 import { getListPreferences, setListPreferences, subscribeListPreferences } from "./preferences";
 import { gamePresentation, matchesGameQuery, transactionGameName } from "./steam";
 import { GameArtwork } from "./game-artwork";
@@ -481,7 +481,7 @@ function GameManager({ item, seg, panel }: { item: Install; seg: string; panel?:
     {common}
     <PanelSection>
       <Row><GameArtwork key={item.game.instance_id} appid={item.game.appid} /></Row>
-      {item.installation.local_archive && <Row><Status>本地补丁安装完成 · {new Date(item.installation.local_archive.completed_at * 1000).toLocaleString()}</Status><Action onClick={() => navigatePanel("records")}>查看操作记录</Action></Row>}
+      <Row><Status>{installSummary(item, !!gameTask)}</Status></Row>
       {owned.some(needsRecovery) && <Row><Status warning>有未完成的操作需要处理。</Status><Action onClick={() => navigatePanel("records")}>查看操作记录</Action></Row>}
     </PanelSection>
     {selection && <PanelSection>{selection}</PanelSection>}
@@ -494,7 +494,7 @@ function GameManager({ item, seg, panel }: { item: Install; seg: string; panel?:
           <Row><Status>请输入可直接下载 ZIP / EXE 文件的 HTTP 或 HTTPS 链接；不支持网盘分享页和提取码。安装时请关闭游戏并暂停 Steam 更新。</Status></Row>
           <Row><Action disabled={!manualDownloadInput(candidate, manualUrl) || !!busy || tasks.isBusy()} onClick={() => void beginManualInstall()}>下载安装补丁</Action></Row>
         </>}
-      </PanelSection></> : !patch ? <PanelSection><Row><Status>暂无补丁结果</Status><Action onClick={() => navigatePanel("sources")}>游戏订阅</Action></Row></PanelSection> : <>
+      </PanelSection></> : !patch ? <PanelSection><Row>{item.patch_installed && <Status>暂无可用来源</Status>}<Action onClick={() => navigatePanel("sources")}>游戏订阅</Action></Row></PanelSection> : <>
       {selected?.kind === "installable" && selected.choices.length > 1 && <PanelSection title="下载文件与镜像"><Row><DropdownItem label="选择下载项" layout="below" selectedOption={patch.selection_id ?? patch.release_id} rgOptions={selected.choices.map(p => ({ data: p.selection_id ?? p.release_id, label: `${p.download_label || "来源下载"} · ${p.download_url ? downloadFileName(p.download_url) : p.name}` }))} onChange={option => { setSelectedDownload(option.data); setPreview(null); }} /></Row></PanelSection>}
       <PanelSection title={installed ? "覆盖安装" : "安装补丁"}>
         <Row><Status>安装时请关闭游戏并暂停 Steam 更新。</Status></Row>
@@ -511,7 +511,6 @@ function GameManager({ item, seg, panel }: { item: Install; seg: string; panel?:
       {candidate ? <CandidateDetails candidate={candidate} game={item.game} /> : patch && <>
         <InfoRow label="补丁">{patch.name}</InfoRow>
         <InfoRow label="匹配源">{sourceInfo(patch, report?.sources)}</InfoRow>
-        <InfoRow label="当前状态">{patchState(patch.detection.status)}</InfoRow>
         <InfoRow label="兼容性">{workflowState(patch.compatibility)}</InfoRow>
         <InfoRow label="安装方式">{workflowState(patch.support_level)}</InfoRow>
         {(patch.support_level === "publisher_exe" || patch.compatibility === "manual_selection_required") && patchCandidate && <>

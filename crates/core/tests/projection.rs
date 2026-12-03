@@ -254,7 +254,7 @@ fn frozen_subscriptions_and_shared_stale_codes() {
         .any(|b| b == "selection_stale"));
 }
 #[test]
-fn selection_instance_live_bytes_and_superseded_binding() {
+fn installation_status_survives_file_changes_and_candidate_removal() {
     let (temp, steam) = fixture();
     let state = temp.path().join("state");
     let candidate = candidate();
@@ -273,39 +273,52 @@ fn selection_instance_live_bytes_and_superseded_binding() {
         &game.instance_id,
     )
     .unwrap();
-    assert_eq!(row.patches[0].detection.status, "installed_managed");
-    assert!(row.installation.source_patch_verified);
-    assert_eq!(row.installation.local_archive, None);
+    assert!(row.patch_installed);
+    assert_eq!(
+        row.patches[0].actions.primary.label,
+        patchhub_core::actions::PrimaryLabel::Overwrite
+    );
     fs::write(game.install_path.join("data.txt"), b"modified").unwrap();
     let row = project_instance(
         &inputs(&steam, Some(&source), &tx, &caps, &cancel),
         &game.instance_id,
     )
     .unwrap();
-    assert_eq!(row.patches[0].detection.status, "partial_or_conflict");
-    assert!(!row.installation.source_patch_verified);
-    assert_eq!(row.patches[0].detection.files[0].status, "mismatch");
+    assert!(row.patch_installed);
     fs::remove_file(game.install_path.join("data.txt")).unwrap();
     let row = project_instance(
         &inputs(&steam, Some(&source), &tx, &caps, &cancel),
         &game.instance_id,
     )
     .unwrap();
-    assert_eq!(row.patches[0].detection.files[0].status, "missing");
-    for other in [false, true] {
-        let (mut t, p) = records(game, "wrong-selection", "committed", 50, "data.txt");
-        if other {
-            t.instance_id = "other-instance".into();
-            t.selection_id = Some(selection.clone());
-        }
-        let tx = TransactionSnapshot::from_records(vec![t], vec![p]);
-        let row = project_instance(
-            &inputs(&steam, Some(&source), &tx, &caps, &cancel),
-            &game.instance_id,
-        )
+    assert!(row.patch_installed);
+
+    let mut handle = sources::Sources::open(&state).unwrap();
+    handle
+        .registry_mut()
+        .set_game_source(game.appid, "kagura-cn", false)
         .unwrap();
-        assert_eq!(row.patches[0].detection.status, "unknown");
-    }
+    let without_source = load(&state, &steam, now);
+    let row = project_instance(
+        &inputs(&steam, Some(&without_source), &tx, &caps, &cancel),
+        &game.instance_id,
+    )
+    .unwrap();
+    assert!(row.patch_installed);
+    assert!(row.patches.is_empty());
+
+    let (other, plan) = records(game, "wrong-selection", "committed", 50, "data.txt");
+    let tx = TransactionSnapshot::from_records(vec![other], vec![plan]);
+    let row = project_instance(
+        &inputs(&steam, Some(&source), &tx, &caps, &cancel),
+        &game.instance_id,
+    )
+    .unwrap();
+    assert!(row.patch_installed);
+    assert_eq!(
+        row.patches[0].actions.primary.label,
+        patchhub_core::actions::PrimaryLabel::Install
+    );
 }
 
 #[test]
@@ -324,10 +337,6 @@ fn local_archive_is_an_instance_commit_without_reading_current_files() {
         plan.plan_id = local_id.clone();
         plan
     };
-    let expected = Some(LocalArchiveCommit {
-        transaction_id: local.transaction_id.clone(),
-        completed_at: local.updated_at,
-    });
     let caps = HostCapabilities::default();
     let cancel = AtomicBool::new(false);
     let project = |snapshot: &TransactionSnapshot| {
@@ -344,24 +353,23 @@ fn local_archive_is_an_instance_commit_without_reading_current_files() {
     let snapshot =
         TransactionSnapshot::from_records(vec![local.clone(), failed], vec![local_plan()]);
     let row = project(&snapshot);
-    assert_eq!(row.installation.local_archive, expected);
-    assert!(!row.installation.source_patch_verified);
+    assert!(row.patch_installed);
     assert!(row.patches.is_empty());
     let report = scan(inputs(&steam, None, &snapshot, &caps, &cancel)).unwrap();
-    assert_eq!(report.installs[0].installation, row.installation);
+    assert_eq!(report.installs[0].patch_installed, row.patch_installed);
     assert_eq!(report.installs[1].game.appid, game.appid);
-    assert_eq!(report.installs[1].installation.local_archive, None);
+    assert!(!report.installs[1].patch_installed);
 
     for state in ["failed", "superseded", "uninstalled", "rolled_back"] {
         let mut receipt = local.clone();
         receipt.state = state.into();
         let snapshot = TransactionSnapshot::from_records(vec![receipt], vec![local_plan()]);
-        assert_eq!(project(&snapshot).installation.local_archive, None);
+        assert!(!project(&snapshot).patch_installed);
     }
     let mut legacy = local.clone();
     legacy.content_id = None;
     let snapshot = TransactionSnapshot::from_records(vec![legacy], vec![local_plan()]);
-    assert_eq!(project(&snapshot).installation.local_archive, None);
+    assert!(project(&snapshot).patch_installed);
 
     let (mut newer, newer_plan) = records(game, "source-selection", "committed", 30, "data.txt");
     newer.direct = true;
@@ -369,13 +377,13 @@ fn local_archive_is_an_instance_commit_without_reading_current_files() {
         vec![local.clone(), newer.clone()],
         vec![local_plan(), newer_plan],
     );
-    assert_eq!(project(&snapshot).installation.local_archive, None);
+    assert!(project(&snapshot).patch_installed);
 
     newer.updated_at = local.updated_at;
     let snapshot =
         TransactionSnapshot::from_records(vec![local.clone(), newer.clone()], vec![local_plan()]);
     let row = project(&snapshot);
-    assert_eq!(row.installation.local_archive, None);
+    assert!(!row.patch_installed);
     assert!(row
         .diagnostics
         .iter()
@@ -385,14 +393,14 @@ fn local_archive_is_an_instance_commit_without_reading_current_files() {
     newer.selection_id = None;
     let snapshot = TransactionSnapshot::from_records(vec![local, newer], vec![local_plan()]);
     let row = project(&snapshot);
-    assert_eq!(row.installation.local_archive, None);
+    assert!(!row.patch_installed);
     assert!(row
         .diagnostics
         .iter()
         .any(|d| d.code == "committed_plan_unreadable"));
 }
 #[test]
-fn newest_unreadable_empty_or_unsafe_plan_is_unknown() {
+fn invalid_current_plan_cannot_mark_installed_but_receipt_still_labels_actions() {
     let (temp, steam) = fixture();
     let state = temp.path().join("state");
     let candidate = candidate();
@@ -403,14 +411,17 @@ fn newest_unreadable_empty_or_unsafe_plan_is_unknown() {
     fs::write(game.install_path.join("data.txt"), b"patched").unwrap();
     let caps = HostCapabilities::default();
     let cancel = AtomicBool::new(false);
-    for mode in 0..3 {
+    for issue in ["unreadable", "empty", "wrong_directory"] {
         let (old, old_plan) = records(game, &selection, "committed", 10, "data.txt");
-        let (new, mut new_plan) = records(game, &selection, "committed", 20, "../escape.txt");
+        let (new, mut new_plan) = records(game, &selection, "committed", 20, "data.txt");
         let mut plans = vec![old_plan];
-        if mode == 1 {
+        if issue == "empty" {
             new_plan.changes.clear();
         }
-        if mode != 0 {
+        if issue == "wrong_directory" {
+            new_plan.install.install_path = game.install_path.join("different");
+        }
+        if issue != "unreadable" {
             plans.push(new_plan);
         }
         let tx = TransactionSnapshot::from_records(vec![old, new], plans);
@@ -419,19 +430,18 @@ fn newest_unreadable_empty_or_unsafe_plan_is_unknown() {
             &game.instance_id,
         )
         .unwrap();
-        assert_eq!(row.patches[0].detection.status, "unknown");
-        assert!(!row.diagnostics.is_empty());
+        assert!(!row.patch_installed);
+        let code = if issue == "empty" {
+            "committed_plan_empty"
+        } else {
+            "committed_plan_unreadable"
+        };
+        assert!(row.diagnostics.iter().any(|d| d.code == code));
         assert_eq!(
             row.patches[0].actions.primary.label,
             patchhub_core::actions::PrimaryLabel::Overwrite
         );
         assert!(row.patches[0].actions.reinstall.available);
-        if mode == 2 {
-            assert_eq!(
-                row.patches[0].detection.files[0].status,
-                "unreadable_or_unsafe"
-            );
-        }
     }
 }
 #[test]
@@ -544,7 +554,13 @@ fn corrupted_latest_database_plan_preserves_receipt_or_suppresses_unknown_identi
             &game.instance_id,
         )
         .unwrap();
-        assert_eq!(row.patches[0].detection.status, "unknown");
+        assert!(!row.patch_installed);
+        let code = if corrupt_receipt {
+            "transaction_snapshot_unreadable"
+        } else {
+            "committed_plan_unreadable"
+        };
+        assert!(row.diagnostics.iter().any(|d| d.code == code));
     }
 }
 #[test]
@@ -673,7 +689,11 @@ fn damaged_newer_overlay_timestamp_never_falls_back_to_older_receipt() {
         &game.instance_id,
     )
     .unwrap();
-    assert_eq!(row.patches[0].detection.status, "unknown");
+    assert!(!row.patch_installed);
+    assert!(row
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "committed_plan_unreadable"));
 }
 
 #[test]
@@ -698,7 +718,7 @@ fn has_action_blocker(
     availability.blockers.iter().any(|b| b.code == code)
 }
 #[test]
-fn publisher_actions_resolve_urls_and_distinguish_format_links_and_unknown_detection() {
+fn publisher_actions_resolve_urls_and_distinguish_format_links() {
     use patchhub_core::actions::{ActionBlockerCode::*, InstallInputKind};
     for case in ["zip", "exe", "bad_url", "ambiguous", "zip_link"] {
         let (temp, steam) = fixture();
@@ -734,7 +754,7 @@ fn publisher_actions_resolve_urls_and_distinguish_format_links_and_unknown_detec
         .unwrap();
         let p = &row.patches[0];
         let a = &p.actions;
-        assert_eq!(p.detection.status, "unknown");
+        assert!(!row.patch_installed);
         assert_eq!(
             a.automatic.available,
             matches!(case, "zip" | "exe"),

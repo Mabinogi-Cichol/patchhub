@@ -135,7 +135,7 @@ void main() {
             .text,
         '未匹配',
       );
-      expect(find.text('游戏信息'), findsOneWidget);
+      expect(find.text('更多游戏信息'), findsOneWidget);
       client.pending!.complete(client.cleanupResult);
       await tester.pumpAndSettle();
       final check = update.check(manual: true);

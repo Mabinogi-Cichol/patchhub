@@ -480,7 +480,7 @@ pub struct ContractVersions {
 impl Default for ContractVersions {
     fn default() -> Self {
         Self {
-            projection_version: 4,
+            projection_version: 5,
             actions_version: 2,
             outcome_version: 1,
             request_validation_version: 3,
@@ -974,27 +974,6 @@ fn validate_projection(v: &Value) -> Result<(), ProtocolError> {
             .as_array()
             .ok_or_else(|| ProtocolError::code("invalid_core_response"))?
         {
-            if ![
-                "unknown",
-                "not_detected",
-                "partial_or_conflict",
-                "installed_external",
-                "installed_managed",
-            ]
-            .contains(&p["detection"]["status"].as_str().unwrap_or(""))
-            {
-                return Err(ProtocolError::code("invalid_core_response"));
-            }
-            for f in p["detection"]["files"]
-                .as_array()
-                .ok_or_else(|| ProtocolError::code("invalid_core_response"))?
-            {
-                if !["match", "mismatch", "missing", "unreadable_or_unsafe"]
-                    .contains(&f["status"].as_str().unwrap_or(""))
-                {
-                    return Err(ProtocolError::code("invalid_core_response"));
-                }
-            }
             if p["actions"]["primary"]["operation"] != "overwrite" {
                 return Err(ProtocolError::code("invalid_core_response"));
             }
@@ -1458,9 +1437,6 @@ pub fn schema() -> Value {
             }
         }
     }
-    defs.get_mut("Detection").unwrap()["properties"]["status"] = serde_json::json!({"enum":["unknown","not_detected","partial_or_conflict","installed_external","installed_managed"]});
-    defs.get_mut("FileEvidence").unwrap()["properties"]["status"] =
-        serde_json::json!({"enum":["match","mismatch","missing","unreadable_or_unsafe"]});
     defs.get_mut("Transaction").unwrap()["properties"]["state"] =
         serde_json::json!({"enum":TRANSACTION_STATES});
     defs.get_mut("PrimaryAction").unwrap()["properties"]["operation"] =
@@ -1531,23 +1507,6 @@ fn required_fields(v: &Value, fields: &[&str]) -> Result<(), ProtocolError> {
     Ok(())
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum DetectionStatus {
-    Unknown,
-    NotDetected,
-    PartialOrConflict,
-    InstalledExternal,
-    InstalledManaged,
-}
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum EvidenceStatus {
-    Match,
-    Mismatch,
-    Missing,
-    UnreadableOrUnsafe,
-}
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum TransactionState {

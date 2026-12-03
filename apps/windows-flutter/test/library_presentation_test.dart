@@ -42,37 +42,89 @@ void main() {
     });
   }
 
-  test('candidateConditions formats related DLC names and local install status', () {
-    final dlcCandidate = {
-      'variant': 'dlc',
-      'requires_dlc': [1390150],
-    };
-    expect(
-      candidateConditions(dlcCandidate, game: {
-        'related_dlc': [
-          {'appid': 1390150, 'name': '夏日狂想曲+'},
-        ],
-        'installed_dlc': [1390150],
-      }),
-      '扩展 / DLC · 需要 DLC 夏日狂想曲+ (1390150)（已安装）',
-    );
-    expect(
-      candidateConditions(dlcCandidate, game: {
-        'related_dlc': [
-          {'appid': 1390150, 'name': '夏日狂想曲+'},
-        ],
-        'installed_dlc': <int>[],
-      }),
-      '扩展 / DLC · 需要 DLC 夏日狂想曲+ (1390150)（未检测到安装）',
-    );
-    expect(
-      candidateConditions(dlcCandidate, game: {
-        'related_dlc': <Map<String, dynamic>>[],
-        'installed_dlc': [1390150],
-      }),
-      '扩展 / DLC · 需要 DLC 1390150（已安装）',
-    );
-  });
+  test(
+    'candidateConditions formats related DLC names and local install status',
+    () {
+      final dlcCandidate = {
+        'variant': 'dlc',
+        'requires_dlc': [1390150],
+      };
+      expect(
+        candidateConditions(
+          dlcCandidate,
+          game: {
+            'related_dlc': [
+              {'appid': 1390150, 'name': '夏日狂想曲+'},
+            ],
+            'installed_dlc': [1390150],
+          },
+        ),
+        '扩展 / DLC · 需要 DLC 夏日狂想曲+ (1390150)（已安装）',
+      );
+      expect(
+        candidateConditions(
+          dlcCandidate,
+          game: {
+            'related_dlc': [
+              {'appid': 1390150, 'name': '夏日狂想曲+'},
+            ],
+            'installed_dlc': <int>[],
+          },
+        ),
+        '扩展 / DLC · 需要 DLC 夏日狂想曲+ (1390150)（未检测到安装）',
+      );
+      expect(
+        candidateConditions(
+          dlcCandidate,
+          game: {
+            'related_dlc': <Map<String, dynamic>>[],
+            'installed_dlc': [1390150],
+          },
+        ),
+        '扩展 / DLC · 需要 DLC 1390150（已安装）',
+      );
+    },
+  );
+
+  final statusCases = jsonDecode(
+    File('../../packages/contracts/fixtures/patch-status.json')
+        .readAsStringSync(),
+  ) as List;
+  for (final item in statusCases) {
+    test('shared patch status: ${item['name']}', () {
+      final row = GameRow({
+        'game': {
+          'instance_id': 'one',
+          'appid': 1,
+          'name': 'Game',
+          'availability': 'installed',
+        },
+        'patch_installed': item['patch_installed'],
+        'patches': item['has_action'] == true
+            ? [
+                {
+                  'actions': {
+                    'automatic': {'available': true},
+                  },
+                  'blockers': <dynamic>[],
+                },
+              ]
+            : <dynamic>[],
+        'discovery': {
+          'candidates': item['has_source'] == true
+              ? [
+                  {'match_basis': 'appid'},
+                ]
+              : <dynamic>[],
+        },
+      });
+      expect(rowStatus(row).label, item['status']);
+      expect(
+        filterGames([row], GameFilter.installed, '').length,
+        item['installed_count'],
+      );
+    });
+  }
 
   test('rowStatus reports querying when game has no installed patch', () {
     final row = GameRow({
@@ -84,6 +136,7 @@ void main() {
         'install_path': r'C:\Games\Summer',
         'library_path': r'C:\Games',
       },
+      'patch_installed': false,
       'patches': <Map<String, dynamic>>[],
       'discovery': {
         'status': 'pending',

@@ -1,0 +1,50 @@
+[
+  {
+    "name": "installed_with_action",
+    "patch_installed": true,
+    "has_action": true,
+    "has_source": true,
+    "status": "已安装补丁",
+    "installed_count": 1
+  },
+  {
+    "name": "installed_without_source",
+    "patch_installed": true,
+    "has_action": false,
+    "has_source": false,
+    "status": "已安装补丁",
+    "installed_count": 1
+  },
+  {
+    "name": "installed_with_source_hint",
+    "patch_installed": true,
+    "has_action": false,
+    "has_source": true,
+    "status": "已安装补丁",
+    "installed_count": 1
+  },
+  {
+    "name": "available",
+    "patch_installed": false,
+    "has_action": true,
+    "has_source": true,
+    "status": "有可用补丁",
+    "installed_count": 0
+  },
+  {
+    "name": "source_hint_only",
+    "patch_installed": false,
+    "has_action": false,
+    "has_source": true,
+    "status": "找到补丁来源",
+    "installed_count": 0
+  },
+  {
+    "name": "no_result",
+    "patch_installed": false,
+    "has_action": false,
+    "has_source": false,
+    "status": "暂无补丁结果",
+    "installed_count": 0
+  }
+]

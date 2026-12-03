@@ -20,11 +20,11 @@ const source = readFileSync(new URL("../src/index.tsx", import.meta.url), "utf8"
 const output = ts.transpileModule(`${source}\nexport { GameManager, QuickAccess, GlobalSources, Manager };`, { compilerOptions: {
   jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
 } }).outputText;
-const game = (): Install => ({ game: { instance_id: "game", appid: 1, name: "测试游戏", library_path: "/library", install_path: "/library/game", buildid: "123", availability: "installed", kind: "game" }, installation: { source_patch_verified: false, local_archive: null }, patches: [], match_status: "no_match", discovery: { status: "failed", candidates: [], diagnostics: [{ code: "source_refresh_failed", detail: "query-secret", source_id: null }] } });
+const game = (): Install => ({ game: { instance_id: "game", appid: 1, name: "测试游戏", library_path: "/library", install_path: "/library/game", buildid: "123", availability: "installed", kind: "game" }, patch_installed: false, patches: [], match_status: "no_match", discovery: { status: "failed", candidates: [], diagnostics: [{ code: "source_refresh_failed", detail: "query-secret", source_id: null }] } });
 const candidate = { source_id: "publisher", candidate_id: "candidate-1", patch_title: "来源补丁", source_page: "https://example.test/source", match_basis: "appid", warnings: ["language_unknown"], format_reported: "unknown", format_observed: "unknown" } as SourceCandidate;
 const available = { available: true, blockers: [] };
 const unavailable = { available: false, blockers: [] };
-const patch = (fields: Partial<Patch> = {}): Patch => ({ release_id: "release", name: "补丁", source_page: "https://example.test/source", support_level: "managed_zip", compatibility: "verified_metadata", blockers: [], detection: { status: "not_detected", files: [] }, actions: { automatic: available, overwrite: available, reinstall: unavailable, primary: { input: "automatic", operation: "overwrite", label: "install" } }, ...fields });
+const patch = (fields: Partial<Patch> = {}): Patch => ({ release_id: "release", name: "补丁", source_page: "https://example.test/source", support_level: "managed_zip", compatibility: "verified_metadata", blockers: [], actions: { automatic: available, overwrite: available, reinstall: unavailable, primary: { input: "automatic", operation: "overwrite", label: "install" } }, ...fields });
 
 // Render the actual page JSX with native Decky controls represented by HTML.
 // Hook state is retained so native control callbacks can be exercised without Steam.
@@ -438,7 +438,8 @@ test("patch language, version, conditions and source link fold together while in
   const expanded = page.render();
   assert.equal(toggle()["aria-expanded"], true);
   assert.match(expanded, /downloads\.example\.test\/patch\.exe/);
-  assert.match(expanded, /当前状态.*兼容性.*安装方式/);
+  assert.match(expanded, /兼容性.*安装方式/);
+  assert.doesNotMatch(expanded, /当前状态/);
   assert.match(expanded, /补丁语言.*补丁版本.*3.*适用条件.*需要 DLC 42/);
   assert.equal(page.button("打开来源网页 ↗").disabled, undefined);
   toggle().onClick();

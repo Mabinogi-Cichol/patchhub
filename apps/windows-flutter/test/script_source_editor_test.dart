@@ -519,6 +519,7 @@ void main() {
       final previous = model.snapshot!.rows.single;
       model.snapshot!.rows[0] = GameRow({
         ...previous.value,
+        'patch_installed': false,
         'patches': [
           {'source_id': 'old-source', 'release_id': 'old-dynamic'},
           {'release_id': 'signed'},

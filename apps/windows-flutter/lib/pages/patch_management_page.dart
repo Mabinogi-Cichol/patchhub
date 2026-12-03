@@ -11,8 +11,51 @@ import '../presentation/game_artwork.dart';
 import '../models/app_model.dart';
 import '../models/library.dart';
 import '../presentation/library_presentation.dart';
-import '../presentation/patch_status_tone.dart';
 import 'install_dialog.dart';
+
+class GameInformation extends StatelessWidget {
+  const GameInformation({super.key, required this.row});
+
+  final GameRow row;
+
+  @override
+  Widget build(BuildContext context) {
+    final labelStyle = Theme.of(context).textTheme.labelLarge
+        ?.copyWith(fontWeight: FontWeight.w600);
+    return ExpansionTile(
+      key: PageStorageKey('${row.id}:game-paths'),
+      tilePadding: EdgeInsets.zero,
+      childrenPadding: const EdgeInsets.only(bottom: 16),
+      expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+      title: const Text('更多游戏信息'),
+      children: [
+        Text('AppID：', style: labelStyle),
+        SelectionArea(child: Text('${row.game['appid']}')),
+        const SizedBox(height: 16),
+        Text('游戏 Build：', style: labelStyle),
+        SelectionArea(child: Text('${row.game['buildid'] ?? '未知'}')),
+        const SizedBox(height: 16),
+        Text('安装路径：', style: labelStyle),
+        const SizedBox(height: 4),
+        SelectionArea(
+          child: Text(
+            displayGamePath(row.game['install_path'] as String),
+            key: const ValueKey('game-install-path'),
+          ),
+        ),
+        const SizedBox(height: 16),
+        Text('库位置：', style: labelStyle),
+        const SizedBox(height: 4),
+        SelectionArea(
+          child: Text(
+            displayGamePath(row.game['library_path'] as String),
+            key: const ValueKey('game-library-path'),
+          ),
+        ),
+      ],
+    );
+  }
+}
 
 Map<String, Object?> selectionArguments(Map<String, dynamic> patch) => {
   'selection_id': patch['selection_id'],
@@ -290,7 +333,6 @@ class _PatchManagementPageState extends State<PatchManagementPage> {
         for (final warning in candidate['warnings'] as List)
           Text(statusLabel(warning)),
       if (patch != null) ...[
-        Text('当前状态：${statusLabel(patch['detection']['status'])}'),
         Text('适用性：${statusLabel(patch['compatibility'])}'),
         if (widget.entry.choices.isNotEmpty)
           Padding(
@@ -394,138 +436,6 @@ class _PatchManagementPageState extends State<PatchManagementPage> {
     ];
     final scheme = Theme.of(context).colorScheme;
     final ready = patch == null ? (!querying && manualReady) : available(patch);
-    final installed =
-        patch != null && installedStatus(patch['detection']['status']);
-    final statusTone = !busy && ready
-        ? (patch == null || installed
-              ? PatchStatusTone.success
-              : PatchStatusTone.accent)
-        : patch == null && querying
-        ? PatchStatusTone.querying
-        : PatchStatusTone.neutral;
-    final statusColor = statusTone.color(scheme);
-    final statusTitle = busy
-        ? '操作进行中'
-        : patch == null
-        ? (querying
-              ? '正在查询'
-              : manualReady
-              ? '已补充下载链接'
-              : '未找到下载链接')
-        : ready
-        ? (installed ? '已安装补丁' : '可安装补丁')
-        : '暂不可安装';
-    final statusDescription = busy
-        ? '请等待当前任务完成'
-        : patch == null
-        ? (querying
-              ? '正在等待订阅源更新与补丁匹配完成'
-              : manualReady
-              ? '安装时读取下载文件'
-              : '可从来源网页补充下载直链')
-        : ready
-        ? (installed ? '可按当前安装路线覆盖安装' : '可按当前安装路线安装此补丁')
-        : '当前没有可用的自动下载项，可查看其他输入方式';
-    final summary = Container(
-      key: const ValueKey('patch-status-panel'),
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: scheme.outlineVariant),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text('补丁状态', style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 12),
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: statusColor.withValues(alpha: .08),
-              border: Border.all(color: statusColor.withValues(alpha: .35)),
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Icon(
-                  busy
-                      ? Icons.hourglass_top
-                      : installed && ready
-                      ? Icons.check_circle_outline
-                      : Icons.download_outlined,
-                  color: statusColor,
-                  size: 26,
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        statusTitle,
-                        style: TextStyle(
-                          color: statusColor,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        statusDescription,
-                        style: TextStyle(
-                          color: scheme.onSurfaceVariant,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 24),
-          Text('游戏信息', style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 12),
-          Text(
-            'AppID',
-            style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12),
-          ),
-          SelectableText('${widget.row.game['appid']}'),
-          const Divider(height: 24),
-          Text(
-            '游戏 Build',
-            style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12),
-          ),
-          SelectableText('${widget.row.game['buildid'] ?? '未知'}'),
-        ],
-      ),
-    );
-    final gamePaths = ExpansionTile(
-      key: PageStorageKey('${widget.row.id}:game-paths'),
-      tilePadding: EdgeInsets.zero,
-      childrenPadding: const EdgeInsets.only(bottom: 16),
-      expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
-      title: const Text('更多游戏信息'),
-      children: [
-        Text('安装路径：', style: fieldTitleStyle),
-        const SizedBox(height: 4),
-        SelectionArea(
-          child: Text(
-            displayGamePath(widget.row.game['install_path'] as String),
-            key: const ValueKey('game-install-path'),
-          ),
-        ),
-        const SizedBox(height: 16),
-        Text('库位置：', style: fieldTitleStyle),
-        const SizedBox(height: 4),
-        SelectionArea(
-          child: Text(
-            displayGamePath(widget.row.game['library_path'] as String),
-            key: const ValueKey('game-library-path'),
-          ),
-        ),
-      ],
-    );
     return LayoutBuilder(
       builder: (context, constraints) {
         final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
@@ -603,21 +513,10 @@ class _PatchManagementPageState extends State<PatchManagementPage> {
                                         ],
                                       ),
                                     ),
-                                    if (wide) ...[
-                                      const SizedBox(width: 24),
-                                      SizedBox(
-                                        width: summaryWidth,
-                                        child: summary,
-                                      ),
-                                    ],
                                   ],
                                 ),
-                                if (!wide) ...[
-                                  const SizedBox(height: 20),
-                                  summary,
-                                ],
                                 const SizedBox(height: 16),
-                                gamePaths,
+                                GameInformation(row: widget.row),
                                 if (technicalDetails != null) ...[
                                   const SizedBox(height: 16),
                                   Material(

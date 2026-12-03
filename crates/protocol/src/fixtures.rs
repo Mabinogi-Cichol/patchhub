@@ -20,7 +20,7 @@ pub fn scan() -> Value {
     let available = json!({"available":true,"blockers":[]});
     let unavailable =
         json!({"available":false,"blockers":[{"code":"reinstall_unowned_or_incomplete"}]});
-    json!({"platform":"windows","roots":[],"steam_languages":{},"pending_match_instances":["instance"],"installs":[{"game":{"instance_id":"instance","appid":42,"name":"Fixture","localized_name":null,"name_language":null,"library_path":"fixture/library","install_path":"fixture/library/steamapps/common/game","buildid":null,"availability":"installed","kind":"game"},"match_status":"matched","installation":{"source_patch_verified":false,"local_archive":null},"patches":[{"release_id":"release","selection_id":"zip-selection-0123456789abcdef01234567-42","name":"Patch","source_page":"https://example.com/game","support_level":"publisher_zip","actions":{"automatic":available,"reinstall":unavailable,"overwrite":available,"primary":{"operation":"overwrite","label":"install","input":"automatic"}},"compatibility":"verified","blockers":[],"detection":{"status":"not_detected","files":[{"path":"patch.dat","status":"missing","actual_sha256":null}]}}],"discovery":discovery(),"diagnostics":[]}] ,"diagnostics":[]})
+    json!({"platform":"windows","roots":[],"steam_languages":{},"pending_match_instances":["instance"],"installs":[{"game":{"instance_id":"instance","appid":42,"name":"Fixture","localized_name":null,"name_language":null,"library_path":"fixture/library","install_path":"fixture/library/steamapps/common/game","buildid":null,"availability":"installed","kind":"game"},"match_status":"matched","patch_installed":false,"patches":[{"release_id":"release","selection_id":"zip-selection-0123456789abcdef01234567-42","name":"Patch","source_page":"https://example.com/game","support_level":"publisher_zip","actions":{"automatic":available,"reinstall":unavailable,"overwrite":available,"primary":{"operation":"overwrite","label":"install","input":"automatic"}},"compatibility":"verified","blockers":[]}],"discovery":discovery(),"diagnostics":[]}] ,"diagnostics":[]})
 }
 pub fn transaction(state: &str) -> Value {
     json!({"transaction_id":"transaction","plan_id":"plan","instance_id":"instance","release_id":"release","state":state,"error":null,"created_at":1,"updated_at":1,"has_replacements":false,"selection_id":null,"content_id":null,"direct":false})
@@ -240,13 +240,18 @@ pub fn cases() -> Value {
     requests.push(json!({"name":"script-import-large-new","request":r,"task_channel":false}));
     let mut local_scan = scan();
     let local_row = &mut local_scan["installs"][0];
-    local_row["installation"]["local_archive"] =
-        json!({"transaction_id":"transaction","completed_at":1});
+    local_row["patch_installed"] = json!(true);
     local_row["match_status"] = json!("no_match");
     local_row["patches"] = json!([]);
     local_row["discovery"]["status"] = json!("no_match");
     local_scan["pending_match_instances"] = json!([]);
     responses.push(json!({"name":"scan-local-archive","method":"scan","response":{"protocol_version":5,"request_id":"fixture","ok":true,"result":local_scan}}));
+    let mut missing_install_marker = scan();
+    missing_install_marker["installs"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("patch_installed");
+    responses.push(json!({"name":"scan-missing-patch-installed","method":"scan","response":{"protocol_version":5,"request_id":"fixture","ok":true,"result":missing_install_marker},"error":"invalid_core_response"}));
     let mut document = success_result(Method::GetScriptSource);
     document["code"] = json!(large_code);
     responses.push(json!({"name":"script-document-large","method":"get_script_source","response":{"protocol_version":5,"request_id":"fixture","ok":true,"result":document}}));

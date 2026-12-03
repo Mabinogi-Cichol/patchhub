@@ -468,8 +468,7 @@ fn script_source_update_to_isolated_zip_and_exe_install() {
             .unwrap()
         };
         let selected = project();
-        assert!(selected.installation.source_patch_verified);
-        assert!(selected.installation.local_archive.is_none());
+        assert!(selected.patch_installed);
 
         let input = LocalArchiveInput {
             upload_id: uuid::Uuid::new_v4().to_string(),
@@ -506,10 +505,7 @@ fn script_source_update_to_isolated_zip_and_exe_install() {
         assert_eq!(local.state, "committed");
         assert!(local.selection_id.is_none());
         let uploaded = project();
-        assert_eq!(
-            uploaded.installation.local_archive.unwrap().transaction_id,
-            local.transaction_id
-        );
+        assert!(uploaded.patch_installed);
         assert_eq!(
             fs::read(game.install_path.join("payload.bin")).unwrap(),
             bytes

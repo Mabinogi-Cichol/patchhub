@@ -672,13 +672,6 @@ mod tests {
             patchhub_protocol::validate_event(event, "local-install").unwrap();
         }
         fs::remove_file(uploads.join(format!("{upload_id}.zip"))).unwrap();
-        let installation = json!({
-            "source_patch_verified":false,
-            "local_archive":{
-                "transaction_id":response["result"]["transaction_id"],
-                "completed_at":response["result"]["updated_at"]
-            }
-        });
         for (method, row) in [
             ("scan", "/result/installs/0"),
             ("project_instances", "/result/instances/0"),
@@ -694,7 +687,7 @@ mod tests {
             let response = respond(&serde_json::to_vec(&request).unwrap());
             assert_eq!(response["ok"], true, "{response}");
             let row = response.pointer(row).unwrap();
-            assert_eq!(row["installation"], installation);
+            assert_eq!(row["patch_installed"], true);
             assert_eq!(row["patches"], json!([]));
         }
     }

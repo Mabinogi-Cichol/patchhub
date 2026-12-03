@@ -17,12 +17,7 @@ Map<String, dynamic> row(bool verified, {int? completed}) => {
     'availability': 'installed',
   },
   'patches': <dynamic>[],
-  'installation': {
-    'source_patch_verified': verified,
-    'local_archive': completed == null
-        ? null
-        : {'transaction_id': 'tx', 'completed_at': completed},
-  },
+  'patch_installed': verified || completed != null,
 };
 
 class ConcurrentClient extends FixtureClient {
@@ -79,10 +74,10 @@ void main() {
       await Future.wait([first, second]);
       expect(client.reads, 2);
       expect(client.projects, 2);
-      expect(model.snapshot!.rows.single.localArchive!['completed_at'], 2);
+      expect(model.snapshot!.rows.single.patchInstalled, isTrue);
       expect(
         filterGames(model.snapshot!.rows, GameFilter.installed, ''),
-        isEmpty,
+        hasLength(1),
       );
       model.dispose();
     },
@@ -97,7 +92,7 @@ void main() {
     });
     await model.refreshInstallation({'one'});
     expect(model.transactionError, isNotNull);
-    expect(model.snapshot!.rows.single.localArchive, isNotNull);
+    expect(model.snapshot!.rows.single.patchInstalled, isTrue);
     model.dispose();
   });
   test('older scan cannot overwrite later installation projection', () async {
@@ -117,7 +112,7 @@ void main() {
       'diagnostics': [],
     });
     await scan;
-    expect(model.snapshot!.rows.single.localArchive!['completed_at'], 1);
+    expect(model.snapshot!.rows.single.patchInstalled, isTrue);
     model.dispose();
   });
   test('missing target waits for in-flight scan and projects only present instances', () async {
@@ -135,7 +130,7 @@ void main() {
     });
     await Future.wait([scan, installation]);
     expect(client.projects, 1);
-    expect(model.snapshot!.rows.single.localArchive!['completed_at'], 1);
+    expect(model.snapshot!.rows.single.patchInstalled, isTrue);
     model.dispose();
   });
   test('missing target without scan starts a library read', () async {
@@ -151,7 +146,7 @@ void main() {
       'diagnostics': [],
     });
     await installation;
-    expect(model.snapshot!.rows.single.localArchive!['completed_at'], 1);
+    expect(model.snapshot!.rows.single.patchInstalled, isTrue);
     model.dispose();
   });
   test('task refresh result excludes unrelated old errors', () async {

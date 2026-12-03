@@ -380,31 +380,6 @@
       ],
       "type": "object"
     },
-    "Detection": {
-      "additionalProperties": false,
-      "properties": {
-        "files": {
-          "items": {
-            "$ref": "#/$defs/FileEvidence"
-          },
-          "type": "array"
-        },
-        "status": {
-          "enum": [
-            "unknown",
-            "not_detected",
-            "partial_or_conflict",
-            "installed_external",
-            "installed_managed"
-          ]
-        }
-      },
-      "required": [
-        "status",
-        "files"
-      ],
-      "type": "object"
-    },
     "Diagnostic": {
       "additionalProperties": false,
       "properties": {
@@ -555,33 +530,6 @@
         "domain_failure"
       ],
       "type": "string"
-    },
-    "FileEvidence": {
-      "additionalProperties": false,
-      "properties": {
-        "actual_sha256": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "path": {
-          "type": "string"
-        },
-        "status": {
-          "enum": [
-            "match",
-            "mismatch",
-            "missing",
-            "unreadable_or_unsafe"
-          ]
-        }
-      },
-      "required": [
-        "path",
-        "status"
-      ],
-      "type": "object"
     },
     "GameDiscovery": {
       "additionalProperties": false,
@@ -1558,28 +1506,6 @@
       ],
       "type": "object"
     },
-    "InstanceInstallation": {
-      "additionalProperties": false,
-      "properties": {
-        "local_archive": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/LocalArchiveCommit"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "source_patch_verified": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "source_patch_verified"
-      ],
-      "type": "object"
-    },
     "InstanceProjection": {
       "additionalProperties": false,
       "properties": {
@@ -1602,9 +1528,6 @@
         "game": {
           "$ref": "#/$defs/GameInstall"
         },
-        "installation": {
-          "$ref": "#/$defs/InstanceInstallation"
-        },
         "match_status": {
           "$ref": "#/$defs/MatchStatus"
         },
@@ -1616,6 +1539,9 @@
             "array",
             "null"
           ]
+        },
+        "patch_installed": {
+          "type": "boolean"
         },
         "patches": {
           "items": {
@@ -1637,7 +1563,7 @@
         "game",
         "match_status",
         "patches",
-        "installation",
+        "patch_installed",
         "diagnostics"
       ],
       "type": "object"
@@ -1689,24 +1615,6 @@
       },
       "required": [
         "host"
-      ],
-      "type": "object"
-    },
-    "LocalArchiveCommit": {
-      "additionalProperties": false,
-      "properties": {
-        "completed_at": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "transaction_id": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "transaction_id",
-        "completed_at"
       ],
       "type": "object"
     },
@@ -2164,9 +2072,6 @@
         "compatibility": {
           "type": "string"
         },
-        "detection": {
-          "$ref": "#/$defs/Detection"
-        },
         "download_label": {
           "type": [
             "string",
@@ -2214,8 +2119,7 @@
         "support_level",
         "actions",
         "compatibility",
-        "blockers",
-        "detection"
+        "blockers"
       ],
       "type": "object"
     },

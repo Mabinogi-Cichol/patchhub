@@ -22,17 +22,9 @@ enum GameFilter {
   final String label;
 }
 
-bool installedStatus(dynamic status) =>
-    ['installed_managed', 'installed_external'].contains(status);
 bool needsAttention(GameRow row) =>
     row.game['availability'] != 'installed' ||
-    row.patches.any(
-      (patch) =>
-          (patch['blockers'] as List).isNotEmpty ||
-          patch['detection']['status'] == 'partial_or_conflict' ||
-          (patch['detection']['status'] == 'unknown' &&
-              patch['support_level'] != 'discover_only'),
-    );
+    row.patches.any((patch) => (patch['blockers'] as List).isNotEmpty);
 
 List<GameRow> filterGames(List<GameRow> rows, GameFilter filter, String query) {
   final search = query.trim().toLowerCase();
@@ -46,7 +38,7 @@ List<GameRow> filterGames(List<GameRow> rows, GameFilter filter, String query) {
     return switch (filter) {
       GameFilter.all => true,
       GameFilter.matched => row.matched,
-      GameFilter.installed => row.sourcePatchVerified,
+      GameFilter.installed => row.patchInstalled,
       GameFilter.attention => needsAttention(row),
     };
   }).toList();
@@ -56,21 +48,11 @@ List<GameRow> filterGames(List<GameRow> rows, GameFilter filter, String query) {
   GameRow row, {
   bool querying = false,
 }) {
-  if (row.sourcePatchVerified) {
+  if (row.patchInstalled) {
     return (label: '已安装补丁', tone: PatchStatusTone.success);
-  }
-  if (row.localArchive != null) {
-    return (label: '本地补丁安装完成', tone: PatchStatusTone.success);
   }
   if (querying) {
     return (label: '正在查询', tone: PatchStatusTone.querying);
-  }
-  if (row.patches.any(
-    (patch) =>
-        patch['actions']['overwrite']['available'] == true &&
-        patch['detection']['status'] == 'partial_or_conflict',
-  )) {
-    return (label: '补丁文件不完整，可覆盖安装', tone: PatchStatusTone.accent);
   }
   if (row.patches.any(
     (patch) => patch['actions']['automatic']['available'] == true,

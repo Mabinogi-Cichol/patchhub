@@ -14,7 +14,7 @@ const report: ScanResult = {
 const game = (instance: string, appid = 1227890): Install => ({
   game: { instance_id: instance, appid, name: "Summer Memories", library_path: instance,
     install_path: `${instance}/game`, buildid: null, availability: "installed", kind: "game" },
-  installation: { source_patch_verified: false, local_archive: null }, patches: [], match_status: "no_match",
+  patch_installed: false, patches: [], match_status: "no_match",
 });
 const rowReport = (): ScanResult => ({ ...report, generation: 3, settings_revision: 4, installs: [game("a")] });
 const match = (fields: Partial<GameMatch> = {}): GameMatch => ({
@@ -298,7 +298,7 @@ test("a failed query logs its domain error without publishing game feedback or p
 
 test("query failure retains patches and source candidates across live updates and projection refresh", async t => {
   t.mock.method(console, "error", () => {});
-  const original = { ...game("a"), patches: [{ release_id: "previous-patch", detection: { status: "installed_managed", files: [] } }] as Install["patches"],
+  const original = { ...game("a"), patches: [{ release_id: "previous-patch" }] as Install["patches"],
     discovery: { status: "publisher_match", candidates: match().candidates, diagnostics: [] } };
   const initial = { ...rowReport(), installs: [original] };
   const failedMatch = match({ status: "failed", candidates: [], diagnostics: [{ code: "source_refresh_failed", detail: "offline", source_id: null }] });
@@ -316,7 +316,6 @@ test("query failure retains patches and source candidates across live updates an
   assert.deepEqual(retained.discovery!.candidates, original.discovery.candidates);
   assert.deepEqual(retained.discovery!.diagnostics, failedMatch.diagnostics);
   assert.equal(retained.patches[0].release_id, "previous-patch");
-  assert.equal(retained.patches[0].detection.status, "unknown");
   assert.deepEqual(session.getSnapshot().sourceTasks, {});
   assert.equal(feedbackFor(session.getSnapshot(), "a").error, null);
   session.acceptSnapshot({ report: { ...initial, settings_revision: 4, installs: [{ ...game("a"), discovery: { status: "no_match", candidates: [], diagnostics: [] } }] }, transactions: [] });
@@ -584,10 +583,9 @@ test("new settings reject late projections and retry failed source and row reads
   let revision = 4, sourceReads = 0, rowReads = 0;
   let release!: (value: ProjectInstancesResult) => void;
   const stale = new Promise<ProjectInstancesResult>(resolve => { release = resolve; });
-  const archive = { transaction_id: "local", completed_at: 23 };
   const old = { ...game("a"),
-    installation: { source_patch_verified: true, local_archive: archive },
-    patches: [{ release_id: "old", source_id: "patchmoe", detection: { status: "installed_managed", files: [] } }] as Install["patches"],
+    patch_installed: true,
+    patches: [{ release_id: "old", source_id: "patchmoe" }] as Install["patches"],
   };
   const { api } = fakeApi([], {
     settingsRevision: async () => revision,
@@ -606,15 +604,14 @@ test("new settings reject late projections and retry failed source and row reads
   assert.match(session.getSnapshot().sourceReadError!, /offline/);
   assert.equal(rowReads, 2);
   assert.equal(session.getSnapshot().report!.installs[0].patches.length, 0);
-  assert.deepEqual(session.getSnapshot().report!.installs[0].installation, {
-    source_patch_verified: false, local_archive: archive,
-  });
+  assert.equal(session.getSnapshot().report!.installs[0].patch_installed, true);
   release({ settings_revision: 4, instances: [old] });
   await assert.rejects(oldRead, /stale_source_settings/);
   await session.pollSourceTasks();
   assert.equal(session.getSnapshot().sourceReadError, null);
   assert.equal(session.getSnapshot().report!.settings_revision, 5);
   assert.equal(session.getSnapshot().report!.installs[0].patches.length, 0);
+  assert.equal(session.getSnapshot().report!.installs[0].patch_installed, true);
   assert.equal(rowReads, 3);
 });
 
@@ -667,42 +664,39 @@ test("same-settings older projection cannot overwrite newer per-source revision"
   assert.equal(session.getSnapshot().report!.installs[0].discovery!.source_revisions!.publisher, 4);
 });
 
-test("an older full scan preserves the local commit from a newer projection", async () => {
+test("an older full scan preserves the commit from a newer installation snapshot", async () => {
   let release!: (value: { report: ScanResult; transactions: [] }) => void;
   const oldScan = new Promise<{ report: ScanResult; transactions: [] }>(resolve => { release = resolve; });
-  const archive = { transaction_id: "local", completed_at: 99 };
-  const installed = { ...game("a"), installation: { source_patch_verified: false, local_archive: archive } };
-  const { api } = fakeApi([], { projectInstances: async () => ({ settings_revision: 4, instances: [installed] }) });
+  const installed = { ...game("a"), patch_installed: true };
   let reads = 0;
-  const session = createManagerSession(async () => ++reads === 1 ? { report: rowReport(), transactions: [] } : oldScan, api);
+  const session = createManagerSession(async () => ++reads === 1 ? { report: rowReport(), transactions: [] } : oldScan);
   await session.refresh();
   const pending = session.refresh();
-  await session.projectRows(["a"]);
+  session.acceptSnapshot({ report: { ...rowReport(), installs: [installed] }, transactions: [] });
   release({ report: rowReport(), transactions: [] });
   await pending;
-  assert.deepEqual(session.getSnapshot().report!.installs[0].installation.local_archive, archive);
+  assert.equal(session.getSnapshot().report!.installs[0].patch_installed, true);
 });
 
-test("a newer match event cannot discard an in-flight local commit", async () => {
-  let release!: (value: ProjectInstancesResult) => void;
-  const projection = new Promise<ProjectInstancesResult>(resolve => { release = resolve; });
+test("a newer match event cannot discard an in-flight installation snapshot", async () => {
+  let release!: (value: { report: ScanResult; transactions: [] }) => void, reads = 0;
+  const snapshot = new Promise<{ report: ScanResult; transactions: [] }>(resolve => { release = resolve; });
   const freshMatch = { ...match({ source_revisions: { publisher: 2 } }), settings_revision: 4 };
-  const { api } = fakeApi([[task({ matches: { a: freshMatch } })]], { projectInstances: async () => projection });
-  const session = createManagerSession(async () => ({ report: rowReport(), transactions: [] }), api);
+  const { api } = fakeApi([[task({ matches: { a: freshMatch } })]]);
+  const session = createManagerSession(async () => ++reads === 1 ? { report: rowReport(), transactions: [] } : snapshot, api);
   await session.refresh();
-  const pending = session.projectRows(["a"]);
+  const pending = session.refresh();
   await session.pollSourceTasks();
-  const archive = { transaction_id: "local", completed_at: 99 };
   const installed = {
     ...game("a"),
-    installation: { source_patch_verified: true, local_archive: archive },
+    patch_installed: true,
     discovery: match({ source_revisions: { publisher: 1 } }),
   };
-  release({ settings_revision: 4, instances: [installed] });
-  await assert.rejects(pending, /stale_source_settings/);
+  release({ report: { ...rowReport(), installs: [installed] }, transactions: [] });
+  await pending;
   const row = session.getSnapshot().report!.installs[0];
   assert.equal(row.discovery!.source_revisions!.publisher, 2);
-  assert.deepEqual(row.installation, { source_patch_verified: false, local_archive: archive });
+  assert.equal(row.patch_installed, true);
 });
 
 test("partial matches from failed and cancelled source updates reproject once", async () => {

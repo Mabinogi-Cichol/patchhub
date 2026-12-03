@@ -57,6 +57,7 @@ class FixtureClient extends CoreClient {
             'availability': 'installed',
             'kind': 'game',
           },
+          'patch_installed': false,
           'patches': [],
           'diagnostics': [],
         },

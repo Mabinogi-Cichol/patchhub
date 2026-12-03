@@ -4,7 +4,7 @@ import { candidateMatched, displayPatches, filterInstalls, installSummary, needs
 import { candidateConditions, candidateSource, safeSourceUrl } from "../src/discovery.ts";
 
 const candidate = (fields: Partial<SourceCandidate> = {}): SourceCandidate => ({ candidate_id: "candidate-1", source_id: "kagura-cn", game_appid: 1227890, game_title: "Summer Memories", patch_title: "夏日狂想曲补丁", source_page: "https://kagurafan.com/patch/", capability: "discover_only", match_basis: "appid", ...fields });
-const row = (candidates: SourceCandidate[] = []): Install => ({ game: { instance_id: "library-a", appid: 1227890, name: "Summer Memories", library_path: "/a", install_path: "/a/game", buildid: null, availability: "installed", kind: "game" }, match_status: "no_match", installation: { source_patch_verified: false, local_archive: null }, patches: [], discovery: { status: "complete", candidates, diagnostics: [] } });
+const row = (candidates: SourceCandidate[] = []): Install => ({ game: { instance_id: "library-a", appid: 1227890, name: "Summer Memories", library_path: "/a", install_path: "/a/game", buildid: null, availability: "installed", kind: "game" }, match_status: "no_match", patch_installed: false, patches: [], discovery: { status: "complete", candidates, diagnostics: [] } });
 
 test("verified discovery enters matched filter while title clues do not; unknown guidance needs no attention", () => {
   const verified = row([candidate()]);
@@ -12,15 +12,15 @@ test("verified discovery enters matched filter while title clues do not; unknown
   assert.deepEqual(filterInstalls([verified, clue], "matched", ""), [verified]);
   assert.equal(candidateMatched(clue.discovery!.candidates[0]), false);
   assert.equal(needsAttention(verified), false);
-  verified.patches = [{ release_id: "old-guidance", name: "Old", source_page: "https://example.com", support_level: "discover_only", actions: { automatic: { available: false, blockers: [] }, reinstall: { available: false, blockers: [] }, overwrite: { available: false, blockers: [] }, primary: { operation: "overwrite", label: "install", input: "unavailable" } }, compatibility: "unknown", blockers: [], detection: { status: "unknown", files: [] } }];
+  verified.patches = [{ release_id: "old-guidance", name: "Old", source_page: "https://example.com", support_level: "discover_only", actions: { automatic: { available: false, blockers: [] }, reinstall: { available: false, blockers: [] }, overwrite: { available: false, blockers: [] }, primary: { operation: "overwrite", label: "install", input: "unavailable" } }, compatibility: "unknown", blockers: [] }];
   assert.equal(needsAttention(verified), false);
-  verified.patches[0].detection.status = "partial_or_conflict";
+  verified.patches[0].blockers = ["test"];
   assert.equal(needsAttention(verified), true);
 });
 
 test("display union keeps candidate identities and core ordering", () => {
   const game = row([candidate({ candidate_id: "index", source_id: "hgamer" }), candidate({ candidate_id: "official" })]);
-  game.patches = [{ release_id: "source-patchmoe-1227890", name: "Installable", source_page: "https://example.com", support_level: "publisher_zip", actions: { automatic: { available: false, blockers: [] }, reinstall: { available: false, blockers: [] }, overwrite: { available: false, blockers: [] }, primary: { operation: "overwrite", label: "install", input: "unavailable" } }, compatibility: "unknown", blockers: [], detection: { status: "not_detected", files: [] } }];
+  game.patches = [{ release_id: "source-patchmoe-1227890", name: "Installable", source_page: "https://example.com", support_level: "publisher_zip", actions: { automatic: { available: false, blockers: [] }, reinstall: { available: false, blockers: [] }, overwrite: { available: false, blockers: [] }, primary: { operation: "overwrite", label: "install", input: "unavailable" } }, compatibility: "unknown", blockers: [] }];
   const entries = displayPatches(game);
   assert.deepEqual(entries.map(entry => [entry.kind, entry.key]), [["installable", "source-patchmoe-1227890"], ["discovery", "index"], ["discovery", "official"]]);
   assert.equal("patch" in entries[1], false);
@@ -58,7 +58,7 @@ test("DLC conditions remain visible as source facts", () => {
 test("an automatic EXE entry replaces its own duplicate source guidance", () => {
   const game = row([candidate({ candidate_id: "official" }), candidate({ candidate_id: "other", source_id: "hgamer" })]);
   game.patches = [{ release_id: "exe-selection-example", candidate_id: "official", name: "Installable", source_page: "https://example.com",
-    support_level: "publisher_exe", actions: { automatic: { available: false, blockers: [] }, reinstall: { available: false, blockers: [] }, overwrite: { available: false, blockers: [] }, primary: { operation: "overwrite", label: "install", input: "unavailable" } }, compatibility: "check_required", blockers: [], detection: { status: "unknown", files: [] } }];
+    support_level: "publisher_exe", actions: { automatic: { available: false, blockers: [] }, reinstall: { available: false, blockers: [] }, overwrite: { available: false, blockers: [] }, primary: { operation: "overwrite", label: "install", input: "unavailable" } }, compatibility: "check_required", blockers: [] }];
   assert.deepEqual(displayPatches(game).map(entry => [entry.kind, entry.key]), [["installable", "candidate::official"], ["discovery", "other"]]);
 });
 
@@ -98,7 +98,7 @@ test("dynamic variants with one display release retain distinct selections", () 
   const game = row();
   game.patches = ["zip-selection-a", "zip-selection-b"].map(selection_id => ({
     release_id: "publisher-7", selection_id, name: "ZIP", source_page: "https://example.test/",
-    support_level: "publisher_zip", actions: { automatic: { available: false, blockers: [] }, reinstall: { available: false, blockers: [] }, overwrite: { available: false, blockers: [] }, primary: { operation: "overwrite", label: "install", input: "unavailable" } }, compatibility: "unknown", blockers: [], detection: { status: "unknown", files: [] }
+    support_level: "publisher_zip", actions: { automatic: { available: false, blockers: [] }, reinstall: { available: false, blockers: [] }, overwrite: { available: false, blockers: [] }, primary: { operation: "overwrite", label: "install", input: "unavailable" } }, compatibility: "unknown", blockers: []
   }));
   assert.deepEqual(displayPatches(game).filter(item => item.kind === "installable").map(item => item.key), ["zip-selection-a", "zip-selection-b"]);
 });
@@ -107,7 +107,7 @@ test("dynamic variants with one display release retain distinct selections", () 
 test("one candidate row retains both exact mirror choices while DLC remains distinct", () => {
   const game = row([candidate({candidate_id:"base",variant:"base"}),candidate({candidate_id:"dlc",variant:"dlc"})]);
   const available = {available:true,blockers:[]};
-  const patch = (id:string,candidate_id:string,url:string) => ({release_id:"source-kagura-cn-1227890",selection_id:id,candidate_id,source_id:"kagura-cn",name:"Mirror",source_page:"https://kagurafan.com/patch/",support_level:"publisher_exe",compatibility:"manual_selection_required",download_url:url,actions:{automatic:available,overwrite:available,reinstall:{available:false,blockers:[]},primary:{operation:"overwrite",label:"install",input:"automatic"}},blockers:[],detection:{status:"unknown",files:[]}});
+  const patch = (id:string,candidate_id:string,url:string) => ({release_id:"source-kagura-cn-1227890",selection_id:id,candidate_id,source_id:"kagura-cn",name:"Mirror",source_page:"https://kagurafan.com/patch/",support_level:"publisher_exe",compatibility:"manual_selection_required",download_url:url,actions:{automatic:available,overwrite:available,reinstall:{available:false,blockers:[]},primary:{operation:"overwrite",label:"install",input:"automatic"}},blockers:[]});
   game.patches = [patch("exe-first","base","https://kaguraserver.com/same.exe"),patch("exe-second","base","https://kaguragamespatch.com/same.exe"),patch("exe-dlc","dlc","https://kaguraserver.com/dlc.exe")] as Install["patches"];
   const entries=displayPatches(game);
   assert.equal(entries.length,2);

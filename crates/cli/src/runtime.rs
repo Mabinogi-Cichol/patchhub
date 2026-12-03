@@ -2475,7 +2475,7 @@ mod dynamic_projection_tests {
         assert_eq!(dynamic["support_level"], "publisher_zip");
         assert_eq!(dynamic["actions"]["automatic"]["available"], true);
         assert!(dynamic["blockers"].as_array().unwrap().is_empty());
-        assert!(dynamic["detection"]["status"].is_string());
+        assert_eq!(result["installs"][0]["patch_installed"], false);
         assert!(dynamic["compatibility"].is_string());
     }
 

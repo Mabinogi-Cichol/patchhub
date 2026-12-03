@@ -51,7 +51,7 @@ class AppModel extends ChangeNotifier {
   bool _installationDirty = false;
   int _readSequence = 0;
   final _rowReadSequence = <String, int>{};
-  final _localArchiveSequence = <String, int>{};
+  final _installationSequence = <String, int>{};
   int _transactionReadSequence = 0;
   bool _disposed = false;
   int _sourceReadSequence = 0;
@@ -79,14 +79,21 @@ class AppModel extends ChangeNotifier {
     );
   }
 
-  GameRow _mergeProjection(GameRow? previous, GameRow incoming, int sequence) {
+  GameRow _mergeProjection(
+    GameRow? previous,
+    GameRow incoming,
+    int sequence, {
+    bool updateInstallation = true,
+  }) {
     final id = incoming.id;
     final sourceStale =
         previous != null &&
         ((_rowReadSequence[id] ?? 0) > sequence ||
             _olderSources(previous, incoming));
-    final freshArchive = (_localArchiveSequence[id] ?? 0) <= sequence;
-    if (freshArchive) _localArchiveSequence[id] = sequence;
+    final freshInstallation =
+        previous == null ||
+        (updateInstallation && (_installationSequence[id] ?? 0) <= sequence);
+    if (freshInstallation) _installationSequence[id] = sequence;
     final GameRow result;
     if (sourceStale) {
       result = previous;
@@ -94,14 +101,11 @@ class AppModel extends ChangeNotifier {
       _rowReadSequence[id] = sequence;
       result = previous == null ? incoming : _queryResult(previous, incoming);
     }
-    final archive = freshArchive
-        ? incoming.localArchive
-        : previous?.localArchive;
-    if (result.localArchive == archive) return result;
-    return GameRow({
-      ...result.value,
-      'installation': {...?result.installation, 'local_archive': archive},
-    });
+    final installed = freshInstallation
+        ? incoming.patchInstalled
+        : previous.patchInstalled;
+    if (result.patchInstalled == installed) return result;
+    return GameRow({...result.value, 'patch_installed': installed});
   }
 
   Future<void> _refreshAfterCurrentScan() async {
@@ -128,7 +132,7 @@ class AppModel extends ChangeNotifier {
       final ids = Set<String>.of(_sourceRowsPending);
       final generation = _sourceInvalidation;
       try {
-        await project(ids);
+        await project(ids, updateInstallation: false);
         if (generation == _sourceInvalidation) {
           _sourceRowsPending.removeAll(ids);
         }
@@ -181,15 +185,6 @@ class AppModel extends ChangeNotifier {
         );
     final oldPatches = previous.patches
         .where((patch) => patch['source_id'] != null && sourceActive(patch))
-        .map(
-          (patch) => {
-            ...patch,
-            'detection': {
-              ...patch['detection'] as Map<String, dynamic>,
-              'status': 'unknown',
-            },
-          },
-        )
         .toList();
     final retainedCandidates = oldCandidates
         .cast<Map<String, dynamic>>()
@@ -478,18 +473,6 @@ class AppModel extends ChangeNotifier {
         final row = snapshot!.rows[index];
         snapshot!.rows[index] = GameRow({
           ...row.value,
-          if (row.installation != null)
-            'installation': {
-              ...row.installation!,
-              'source_patch_verified': row.patches.any(
-                (patch) =>
-                    retained(patch['source_id']) &&
-                    [
-                      'installed_managed',
-                      'installed_external',
-                    ].contains(patch['detection']['status']),
-              ),
-            },
           'patches': row.patches
               .where((patch) => retained(patch['source_id']))
               .toList(),
@@ -536,7 +519,10 @@ class AppModel extends ChangeNotifier {
     return value;
   }
 
-  Future<void> project(Set<String> instanceIds) async {
+  Future<void> project(
+    Set<String> instanceIds, {
+    bool updateInstallation = true,
+  }) async {
     if (instanceIds.isEmpty) return;
     final sequence = ++_readSequence;
     final value = await client.call('project_instances', {
@@ -556,7 +542,12 @@ class AppModel extends ChangeNotifier {
       if (index >= 0) {
         final previous = snapshot!.rows[index];
         staleSources |= _olderSources(previous, row);
-        snapshot!.rows[index] = _mergeProjection(previous, row, sequence);
+        snapshot!.rows[index] = _mergeProjection(
+          previous,
+          row,
+          sequence,
+          updateInstallation: updateInstallation,
+        );
       }
     }
     if (staleSources) {

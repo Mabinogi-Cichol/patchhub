@@ -204,7 +204,6 @@ void main() {
       await tester.tap(find.text('其他补丁').last);
       await tester.pumpAndSettle();
       expect(find.byType(CheckboxListTile), findsNothing);
-      expect(find.text('可安装补丁'), findsOneWidget);
       await tester.runAsync(() => tester.tap(find.text('安装补丁')));
       await tester.pump();
       final task = model.tasks.installation!;

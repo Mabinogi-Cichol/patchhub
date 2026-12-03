@@ -28,15 +28,9 @@ void main() {
     ) async {
       final model = InstallFixtureModel('success');
       final patch = model.snapshot!.rows.single.patches.single;
-      final expected = switch (scenario) {
-        'installed' => '已安装补丁',
-        'confirmation' => '可安装补丁',
-        'archive' => '暂不可安装',
-        _ => '暂不可安装',
-      };
       switch (scenario) {
         case 'installed':
-          patch['detection']['status'] = 'installed_managed';
+          model.snapshot!.rows.single.value['patch_installed'] = true;
         case 'confirmation':
           patch['compatibility'] = 'manual_selection_required';
         case 'archive':
@@ -45,15 +39,11 @@ void main() {
         case 'blocked':
           patch['actions']['automatic']['available'] = false;
         case 'installed_blocked':
-          patch['detection']['status'] = 'installed_managed';
+          model.snapshot!.rows.single.value['patch_installed'] = true;
           patch['actions']['automatic']['available'] = false;
       }
       await mountPatch(tester, model, FixtureDesktop());
-      final panel = find.byKey(const ValueKey('patch-status-panel'));
-      expect(
-        find.descendant(of: panel, matching: find.text(expected)),
-        findsOneWidget,
-      );
+      expect(find.byKey(const ValueKey('patch-status-panel')), findsNothing);
       final button = tester.widget<FilledButton>(find.byType(FilledButton));
       expect(
         button.onPressed != null,

@@ -687,17 +687,6 @@ class _LibraryPageState extends State<LibraryPage> {
                                   ),
                                 ],
                               ),
-                              if (row.localArchive case final archive?)
-                                TextButton(
-                                  onPressed: () => setState(() {
-                                    selectedTransactionId =
-                                        archive['transaction_id'] as String;
-                                    tab = 1;
-                                  }),
-                                  child: Text(
-                                    '本地补丁安装完成 · ${DateTime.fromMillisecondsSinceEpoch((archive['completed_at'] as int) * 1000).toLocal()} · 查看操作记录',
-                                  ),
-                                ),
                               if (entry != null) ...[
                                 const SizedBox(height: 6),
                                 Text(
@@ -898,7 +887,7 @@ class _LibraryPageState extends State<LibraryPage> {
               children: [
                 const Icon(Icons.search, size: 40),
                 const SizedBox(height: 12),
-                const Text('暂无补丁结果'),
+                Text(row.patchInstalled ? '暂无可用来源' : '暂无补丁结果'),
                 TextButton(
                   onPressed: () => setState(() => tab = 2),
                   child: const Text('查看游戏订阅'),
@@ -909,18 +898,8 @@ class _LibraryPageState extends State<LibraryPage> {
         ),
       Card(
         child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('游戏信息', style: Theme.of(context).textTheme.titleMedium),
-              const SizedBox(height: 12),
-              SelectableText(
-                'AppID：${row.game['appid']}\n游戏 Build：${row.game['buildid'] ?? '未知'}\n安装路径：${displayGamePath(row.game['install_path'] as String)}\n库位置：${displayGamePath(row.game['library_path'] as String)}',
-                key: const PageStorageKey('empty-game-info-text'),
-              ),
-            ],
-          ),
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: GameInformation(row: row),
         ),
       ),
     ],
