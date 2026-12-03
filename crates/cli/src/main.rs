@@ -456,6 +456,7 @@ mod tests {
     const V5_METHODS: &[&str] = &[
         "get_capabilities",
         "scan",
+        "steam_library_artwork",
         "project_instances",
         "preview",
         "install_patch",
@@ -489,7 +490,6 @@ mod tests {
         expected.sort_unstable();
         let mut actual = runtime::METHODS.to_vec();
         actual.sort_unstable();
-        assert_eq!(runtime::METHODS.len(), 27);
         assert_eq!(actual, expected);
 
         let capabilities = respond(
@@ -501,7 +501,7 @@ mod tests {
             .iter()
             .map(|method| method.as_str().unwrap())
             .collect();
-        assert_eq!(methods.len(), 27);
+        assert_eq!(methods.len(), V5_METHODS.len());
         let mut sorted = methods.clone();
         sorted.sort_unstable();
         assert_eq!(sorted, expected);

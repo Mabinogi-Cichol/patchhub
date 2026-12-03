@@ -1429,7 +1429,7 @@ mod sources_tests {
             .iter()
             .map(|method| method.as_str().unwrap())
             .collect();
-        assert_eq!(methods.len(), 27);
+        assert_eq!(methods.len(), 28);
         assert!(methods.contains(&"match_games"));
         assert!(methods.contains(&"project_instances"));
         assert!(methods.contains(&"get_script_source_prompt"));
