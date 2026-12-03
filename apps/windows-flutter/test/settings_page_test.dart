@@ -88,6 +88,7 @@ void main() {
     (tester) async {
       final client = CacheClient()..pending = Completer<Object?>();
       final model = AppModel(client);
+      await model.refresh();
       final update = PanelUpdate();
       await tester.pumpWidget(
         PatchHubApp(

@@ -164,7 +164,7 @@ fn large_script_roundtrips_across_processes_and_explicit_replace_preserves_setti
     );
     assert_eq!(replaced["ok"], true, "{replaced}");
     let sources = call(temp.path(), "list_sources", json!({}));
-    let source = sources["result"]
+    let source = sources["result"]["sources"]
         .as_array()
         .unwrap()
         .iter()
@@ -263,7 +263,7 @@ fn read_missing_state_is_read_only_and_builtin_scripts_are_read_only() {
     assert!(removed["result"]["settings_revision"].is_number());
     let sources = call(temp.path(), "list_sources", json!({}));
     assert!(
-        !sources["result"]
+        !sources["result"]["sources"]
             .as_array()
             .unwrap()
             .iter()

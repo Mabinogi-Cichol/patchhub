@@ -151,7 +151,7 @@ fn clean_app_queries_matches_installs_and_replays_without_a_public_catalog() {
         "defaults",
         json!({"state_dir":state}),
     );
-    for source in defaults["result"].as_array().unwrap() {
+    for source in defaults["result"]["sources"].as_array().unwrap() {
         assert_eq!(source["origin"], "builtin");
         let result = call(
             &binary,

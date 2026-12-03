@@ -25,26 +25,6 @@ NAME_HINT_LIMIT = 256
 RETAINED_FINISHED_TASKS = 64
 
 
-def due_source_ids(summaries, now):
-    """Source ids whose automatic update is due at `now` (Unix seconds).
-
-    `list_sources` derives `next_due_at` from the last attempt; the host only
-    compares it with its own clock. Fallback indexers and disabled sources or
-    interval 0 never participate (p1-contract §10).
-    """
-    due = []
-    for source in summaries:
-        if not source.get("enabled") or source.get("role") != "publisher":
-            continue
-        interval = source.get("interval_hours")
-        next_due = source.get("next_due_at")
-        if type(interval) is not int or interval <= 0 or type(next_due) is not int:
-            continue
-        if next_due <= now:
-            due.append(source["id"])
-    return due
-
-
 def _name_hints(value):
     if value is None:
         return []
@@ -62,6 +42,9 @@ class SourceService:
         self.state_dir = self._state_root / "sources"
         self.settings_revision = 0
         self._summaries = []
+        self._read_sequence = 0
+        self._summaries_sequence = 0
+        self._summaries_revision = 0
         self._tasks = {}
         self._closed = False
         self._write_lock = asyncio.Lock()
@@ -70,18 +53,22 @@ class SourceService:
     async def initialize(self):
         caps = await self.bridge.call_sync("get_capabilities", {})
         validate_capabilities(caps)
-        self._apply_summaries(await self.bridge.call_sync("list_sources", {}))
+        self._apply_snapshot(await self.bridge.call_sync("list_sources", {}))
         return self
 
-    def prime(self, scan_report):
+    def next_read_sequence(self):
+        self._read_sequence += 1
+        return self._read_sequence
+
+    def prime(self, scan_report, sequence=None):
         """Refresh the display snapshot from one Rust `scan` result (no network)."""
         if not isinstance(scan_report, dict):
             raise ValueError("invalid_scan_report")
+        if scan_report.get("sources") is not None and not isinstance(scan_report["sources"], list):
+            raise ValueError("invalid_source_summaries")
         revision = scan_report.get("settings_revision")
-        if type(revision) is int:
-            self.settings_revision = revision
-        if scan_report.get("sources") is not None:
-            self._apply_summaries(scan_report["sources"])
+        if type(revision) is int and scan_report.get("sources") is not None:
+            self._apply_snapshot({"settings_revision": revision, "sources": scan_report["sources"]}, sequence)
 
     async def close(self):
         await self.shutdown()
@@ -112,12 +99,32 @@ class SourceService:
             raise ValueError("invalid_source_summaries")
         self._summaries = [dict(item) for item in summaries]
 
+    def observe_revision(self, revision):
+        if type(revision) is int:
+            self.settings_revision = max(self.settings_revision, revision)
+
+    def _apply_snapshot(self, snapshot, sequence=None):
+        if not isinstance(snapshot, dict) or type(snapshot.get("settings_revision")) is not int or not isinstance(snapshot.get("sources"), list):
+            raise ValueError("invalid_source_summaries")
+        revision = snapshot["settings_revision"]
+        if sequence is None:
+            sequence = self.next_read_sequence()
+        if revision >= self.settings_revision and sequence >= self._summaries_sequence:
+            current = {item["id"]: item for item in self._summaries} if revision == self._summaries_revision else {}
+            summaries = [current[item["id"]] if item["id"] in current and item.get("revision", 0) < current[item["id"]].get("revision", 0) else item for item in snapshot["sources"]]
+            self._apply_summaries(summaries)
+            self._summaries_sequence = sequence
+            self._summaries_revision = revision
+        self.observe_revision(revision)
+
     def _apply_source_status(self, source_id, status, revision=None, complete=None):
         if not isinstance(status, dict):
             return
         for summary in self._summaries:
             if summary.get("id") != source_id:
                 continue
+            if type(revision) is int and revision < summary.get("revision", 0):
+                return
             if "code" in status:
                 summary["status"] = status["code"]
             for field in ("checked_at", "cached_at", "entry_count"):
@@ -133,14 +140,20 @@ class SourceService:
         return [copy.deepcopy(item) for item in self._summaries]
 
     async def reload_sources(self):
-        self._apply_summaries(await self.bridge.call_sync("list_sources", {}))
+        await self.reload_snapshot()
         return self.list_sources()
+
+    async def reload_snapshot(self):
+        sequence = self.next_read_sequence()
+        snapshot = await self.bridge.call_sync("list_sources", {})
+        self._apply_snapshot(snapshot, sequence)
+        return snapshot
 
     # -- local writes (one-shot serve) ------------------------------------
     async def _call_sync(self, method, params, *, refresh=True):
         async with self._write_lock:
             result = await self.bridge.call_sync(method, params)
-            self.settings_revision = result["settings_revision"]
+            self.observe_revision(result["settings_revision"])
             if refresh:
                 await self.reload_sources()
             return result
@@ -168,7 +181,7 @@ class SourceService:
             params["source_id"] = source_id
         async with self._write_lock:
             result = await self.bridge.call_sync("import_script_source", params)
-            self.settings_revision = result["settings_revision"]
+            self.observe_revision(result["settings_revision"])
             return result
 
     async def set_game_source(self, appid, source_id, subscribed):
@@ -288,8 +301,8 @@ class SourceService:
         if not isinstance(event, dict):
             return
         revision = event.get("settings_revision")
-        if type(revision) is int:
-            self.settings_revision = revision
+        stale = type(revision) is int and revision < self.settings_revision
+        self.observe_revision(revision)
         kind = event.get("event")
         if kind in ("source_progress", "match_progress"):
             task["progress"] = {
@@ -300,7 +313,7 @@ class SourceService:
                 "source_id": event.get("source_id"),
                 "settings_revision": revision,
             }
-        elif kind == "source_update":
+        elif kind == "source_update" and not stale:
             self._apply_source_status(event.get("source_id"), event.get("status"))
         elif kind == "match_update":
             appid = event.get("appid")
@@ -312,15 +325,16 @@ class SourceService:
                     "candidates": event.get("candidates", []),
                     "diagnostics": event.get("diagnostics", []),
                     "settings_revision": revision,
+                    "source_revisions": event.get("source_revisions", {}),
                 }
 
     def _finish_result(self, task, method, result):
         if not isinstance(result, dict):
             raise ValueError("invalid_core_response")
         revision = result.get("settings_revision")
-        if type(revision) is int:
-            self.settings_revision = revision
-        if method == "update_source":
+        stale = type(revision) is int and revision < self.settings_revision
+        self.observe_revision(revision)
+        if method == "update_source" and not stale:
             self._apply_source_status(result.get("source_id"), result.get("status"),
                                       result.get("revision"), result.get("complete"))
         task["result"] = result

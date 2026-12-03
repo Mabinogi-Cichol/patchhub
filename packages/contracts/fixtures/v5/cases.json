@@ -221,6 +221,9 @@
         "request_id": "fixture",
         "sequence": 0,
         "settings_revision": 1,
+        "source_revisions": {
+          "fixture": 1
+        },
         "status": "publisher_match"
       },
       "name": "match_update"
@@ -435,6 +438,9 @@
         "request_id": "fixture",
         "sequence": 0,
         "settings_revision": 1,
+        "source_revisions": {
+          "fixture": 1
+        },
         "status": "publisher_match"
       },
       "name": "match-update-missing-instance"
@@ -661,6 +667,9 @@
         "request_id": "fixture",
         "sequence": 0,
         "settings_revision": 1,
+        "source_revisions": {
+          "fixture": 1
+        },
         "status": "publisher_match"
       },
       "name": "long-steam-instance-match-event"
@@ -2435,7 +2444,7 @@
           "contracts": {
             "actions_version": 2,
             "outcome_version": 1,
-            "projection_version": 3,
+            "projection_version": 4,
             "request_validation_version": 3
           },
           "installer": {
@@ -2565,6 +2574,10 @@
                 "name": "Fixture",
                 "name_language": null
               },
+              "installation": {
+                "local_archive": null,
+                "source_patch_verified": false
+              },
               "match_status": "matched",
               "patches": [
                 {
@@ -2611,6 +2624,9 @@
                 }
               ]
             }
+          ],
+          "pending_match_instances": [
+            "instance"
           ],
           "platform": "windows",
           "roots": [],
@@ -2688,6 +2704,10 @@
                 "localized_name": null,
                 "name": "Fixture",
                 "name_language": null
+              },
+              "installation": {
+                "local_archive": null,
+                "source_patch_verified": false
               },
               "match_status": "matched",
               "patches": [
@@ -2845,6 +2865,7 @@
         "request_id": "fixture",
         "result": [
           {
+            "can_finalize_interrupted_direct": false,
             "content_id": null,
             "created_at": 1,
             "direct": false,
@@ -3120,33 +3141,40 @@
         "ok": true,
         "protocol_version": 5,
         "request_id": "fixture",
-        "result": [
-          {
-            "adapter": "lua",
-            "cached_at": null,
-            "checked_at": 1,
-            "complete": true,
-            "download_hosts": [],
-            "enabled": true,
-            "entry_count": 1,
-            "id": "fixture",
-            "interval_hours": 24,
-            "name": "Fixture",
-            "next_due_at": null,
-            "official_title_match": false,
-            "origin": "builtin",
-            "page_hosts": [
-              "example.com"
-            ],
-            "pages": [
-              "https://example.com/"
-            ],
-            "priority": 100,
-            "revision": 1,
-            "role": "publisher",
-            "status": "source_refreshed"
-          }
-        ]
+        "result": {
+          "automatic_updates": {
+            "on_open": [],
+            "periodic": []
+          },
+          "settings_revision": 1,
+          "sources": [
+            {
+              "adapter": "lua",
+              "cached_at": null,
+              "checked_at": 1,
+              "complete": true,
+              "download_hosts": [],
+              "enabled": true,
+              "entry_count": 1,
+              "id": "fixture",
+              "interval_hours": 24,
+              "name": "Fixture",
+              "next_due_at": null,
+              "official_title_match": false,
+              "origin": "builtin",
+              "page_hosts": [
+                "example.com"
+              ],
+              "pages": [
+                "https://example.com/"
+              ],
+              "priority": 100,
+              "revision": 1,
+              "role": "publisher",
+              "status": "source_refreshed"
+            }
+          ]
+        }
       }
     },
     {
@@ -3705,6 +3733,53 @@
       }
     },
     {
+      "method": "scan",
+      "name": "scan-local-archive",
+      "response": {
+        "ok": true,
+        "protocol_version": 5,
+        "request_id": "fixture",
+        "result": {
+          "diagnostics": [],
+          "installs": [
+            {
+              "diagnostics": [],
+              "discovery": {
+                "candidates": [],
+                "diagnostics": [],
+                "status": "no_match"
+              },
+              "game": {
+                "appid": 42,
+                "availability": "installed",
+                "buildid": null,
+                "install_path": "fixture/library/steamapps/common/game",
+                "instance_id": "instance",
+                "kind": "game",
+                "library_path": "fixture/library",
+                "localized_name": null,
+                "name": "Fixture",
+                "name_language": null
+              },
+              "installation": {
+                "local_archive": {
+                  "completed_at": 1,
+                  "transaction_id": "transaction"
+                },
+                "source_patch_verified": false
+              },
+              "match_status": "no_match",
+              "patches": []
+            }
+          ],
+          "pending_match_instances": [],
+          "platform": "windows",
+          "roots": [],
+          "steam_languages": {}
+        }
+      }
+    },
+    {
       "method": "get_script_source",
       "name": "script-document-large",
       "response": {
@@ -3747,7 +3822,7 @@
           "contracts": {
             "actions_version": 2,
             "outcome_version": 1,
-            "projection_version": 3,
+            "projection_version": 4,
             "request_validation_version": 3
           },
           "installer": {
@@ -3846,7 +3921,7 @@
           "contracts": {
             "actions_version": 2,
             "outcome_version": 1,
-            "projection_version": 3,
+            "projection_version": 4,
             "request_validation_version": 3
           },
           "installer": {
@@ -4155,6 +4230,10 @@
                 "name": "Fixture",
                 "name_language": null
               },
+              "installation": {
+                "local_archive": null,
+                "source_patch_verified": false
+              },
               "match_status": "matched",
               "patches": [
                 {
@@ -4202,6 +4281,9 @@
               ]
             }
           ],
+          "pending_match_instances": [
+            "instance"
+          ],
           "platform": "windows",
           "roots": [],
           "steam_languages": {}
@@ -4237,6 +4319,10 @@
                 "localized_name": null,
                 "name": "Fixture",
                 "name_language": null
+              },
+              "installation": {
+                "local_archive": null,
+                "source_patch_verified": false
               },
               "match_status": "matched",
               "patches": [
@@ -4284,6 +4370,9 @@
                 }
               ]
             }
+          ],
+          "pending_match_instances": [
+            "instance"
           ],
           "platform": "windows",
           "roots": [],
@@ -4444,6 +4533,10 @@
                 "name": "Fixture",
                 "name_language": null
               },
+              "installation": {
+                "local_archive": null,
+                "source_patch_verified": false
+              },
               "match_status": "matched",
               "patches": [
                 {
@@ -4467,6 +4560,9 @@
                 }
               ]
             }
+          ],
+          "pending_match_instances": [
+            "instance"
           ],
           "platform": "windows",
           "roots": [],
@@ -5016,33 +5112,40 @@
         "ok": true,
         "protocol_version": 5,
         "request_id": "fixture",
-        "result": [
-          {
-            "adapter": "lua",
-            "cached_at": null,
-            "checked_at": 1,
-            "complete": true,
-            "download_hosts": [],
-            "enabled": true,
-            "entry_count": 1,
-            "id": "fixture",
-            "interval_hours": 24,
-            "name": "Fixture",
-            "next_due_at": null,
-            "official_title_match": false,
-            "origin": "builtin",
-            "page_hosts": [
-              "example.com"
-            ],
-            "pages": [
-              "https://example.com/"
-            ],
-            "priority": 100,
-            "revision": 1,
-            "role": "publisher",
-            "status": "cached"
-          }
-        ]
+        "result": {
+          "automatic_updates": {
+            "on_open": [],
+            "periodic": []
+          },
+          "settings_revision": 1,
+          "sources": [
+            {
+              "adapter": "lua",
+              "cached_at": null,
+              "checked_at": 1,
+              "complete": true,
+              "download_hosts": [],
+              "enabled": true,
+              "entry_count": 1,
+              "id": "fixture",
+              "interval_hours": 24,
+              "name": "Fixture",
+              "next_due_at": null,
+              "official_title_match": false,
+              "origin": "builtin",
+              "page_hosts": [
+                "example.com"
+              ],
+              "pages": [
+                "https://example.com/"
+              ],
+              "priority": 100,
+              "revision": 1,
+              "role": "publisher",
+              "status": "cached"
+            }
+          ]
+        }
       }
     },
     {
@@ -5052,33 +5155,40 @@
         "ok": true,
         "protocol_version": 5,
         "request_id": "fixture",
-        "result": [
-          {
-            "adapter": "lua",
-            "cached_at": null,
-            "checked_at": 1,
-            "complete": true,
-            "download_hosts": [],
-            "enabled": true,
-            "entry_count": 1,
-            "id": "fixture",
-            "interval_hours": 24,
-            "name": "Fixture",
-            "next_due_at": null,
-            "official_title_match": false,
-            "origin": "builtin",
-            "page_hosts": [
-              "example.com"
-            ],
-            "pages": [
-              "https://example.com/"
-            ],
-            "priority": 100,
-            "revision": 1,
-            "role": "publisher",
-            "status": "not_refreshed"
-          }
-        ]
+        "result": {
+          "automatic_updates": {
+            "on_open": [],
+            "periodic": []
+          },
+          "settings_revision": 1,
+          "sources": [
+            {
+              "adapter": "lua",
+              "cached_at": null,
+              "checked_at": 1,
+              "complete": true,
+              "download_hosts": [],
+              "enabled": true,
+              "entry_count": 1,
+              "id": "fixture",
+              "interval_hours": 24,
+              "name": "Fixture",
+              "next_due_at": null,
+              "official_title_match": false,
+              "origin": "builtin",
+              "page_hosts": [
+                "example.com"
+              ],
+              "pages": [
+                "https://example.com/"
+              ],
+              "priority": 100,
+              "revision": 1,
+              "role": "publisher",
+              "status": "not_refreshed"
+            }
+          ]
+        }
       }
     },
     {
@@ -5088,33 +5198,40 @@
         "ok": true,
         "protocol_version": 5,
         "request_id": "fixture",
-        "result": [
-          {
-            "adapter": "lua",
-            "cached_at": null,
-            "checked_at": 1,
-            "complete": true,
-            "download_hosts": [],
-            "enabled": true,
-            "entry_count": 1,
-            "id": "fixture",
-            "interval_hours": 24,
-            "name": "Fixture",
-            "next_due_at": null,
-            "official_title_match": false,
-            "origin": "builtin",
-            "page_hosts": [
-              "example.com"
-            ],
-            "pages": [
-              "https://example.com/"
-            ],
-            "priority": 100,
-            "revision": 1,
-            "role": "publisher",
-            "status": "source_refreshed"
-          }
-        ]
+        "result": {
+          "automatic_updates": {
+            "on_open": [],
+            "periodic": []
+          },
+          "settings_revision": 1,
+          "sources": [
+            {
+              "adapter": "lua",
+              "cached_at": null,
+              "checked_at": 1,
+              "complete": true,
+              "download_hosts": [],
+              "enabled": true,
+              "entry_count": 1,
+              "id": "fixture",
+              "interval_hours": 24,
+              "name": "Fixture",
+              "next_due_at": null,
+              "official_title_match": false,
+              "origin": "builtin",
+              "page_hosts": [
+                "example.com"
+              ],
+              "pages": [
+                "https://example.com/"
+              ],
+              "priority": 100,
+              "revision": 1,
+              "role": "publisher",
+              "status": "source_refreshed"
+            }
+          ]
+        }
       }
     },
     {
@@ -5124,33 +5241,40 @@
         "ok": true,
         "protocol_version": 5,
         "request_id": "fixture",
-        "result": [
-          {
-            "adapter": "lua",
-            "cached_at": null,
-            "checked_at": 1,
-            "complete": true,
-            "download_hosts": [],
-            "enabled": true,
-            "entry_count": 1,
-            "id": "fixture",
-            "interval_hours": 24,
-            "name": "Fixture",
-            "next_due_at": null,
-            "official_title_match": false,
-            "origin": "builtin",
-            "page_hosts": [
-              "example.com"
-            ],
-            "pages": [
-              "https://example.com/"
-            ],
-            "priority": 100,
-            "revision": 1,
-            "role": "publisher",
-            "status": "source_not_modified"
-          }
-        ]
+        "result": {
+          "automatic_updates": {
+            "on_open": [],
+            "periodic": []
+          },
+          "settings_revision": 1,
+          "sources": [
+            {
+              "adapter": "lua",
+              "cached_at": null,
+              "checked_at": 1,
+              "complete": true,
+              "download_hosts": [],
+              "enabled": true,
+              "entry_count": 1,
+              "id": "fixture",
+              "interval_hours": 24,
+              "name": "Fixture",
+              "next_due_at": null,
+              "official_title_match": false,
+              "origin": "builtin",
+              "page_hosts": [
+                "example.com"
+              ],
+              "pages": [
+                "https://example.com/"
+              ],
+              "priority": 100,
+              "revision": 1,
+              "role": "publisher",
+              "status": "source_not_modified"
+            }
+          ]
+        }
       }
     },
     {
@@ -5160,33 +5284,40 @@
         "ok": true,
         "protocol_version": 5,
         "request_id": "fixture",
-        "result": [
-          {
-            "adapter": "lua",
-            "cached_at": null,
-            "checked_at": 1,
-            "complete": true,
-            "download_hosts": [],
-            "enabled": true,
-            "entry_count": 1,
-            "id": "fixture",
-            "interval_hours": 24,
-            "name": "Fixture",
-            "next_due_at": null,
-            "official_title_match": false,
-            "origin": "builtin",
-            "page_hosts": [
-              "example.com"
-            ],
-            "pages": [
-              "https://example.com/"
-            ],
-            "priority": 100,
-            "revision": 1,
-            "role": "publisher",
-            "status": "source_partial"
-          }
-        ]
+        "result": {
+          "automatic_updates": {
+            "on_open": [],
+            "periodic": []
+          },
+          "settings_revision": 1,
+          "sources": [
+            {
+              "adapter": "lua",
+              "cached_at": null,
+              "checked_at": 1,
+              "complete": true,
+              "download_hosts": [],
+              "enabled": true,
+              "entry_count": 1,
+              "id": "fixture",
+              "interval_hours": 24,
+              "name": "Fixture",
+              "next_due_at": null,
+              "official_title_match": false,
+              "origin": "builtin",
+              "page_hosts": [
+                "example.com"
+              ],
+              "pages": [
+                "https://example.com/"
+              ],
+              "priority": 100,
+              "revision": 1,
+              "role": "publisher",
+              "status": "source_partial"
+            }
+          ]
+        }
       }
     },
     {
@@ -5196,33 +5327,40 @@
         "ok": true,
         "protocol_version": 5,
         "request_id": "fixture",
-        "result": [
-          {
-            "adapter": "lua",
-            "cached_at": null,
-            "checked_at": 1,
-            "complete": true,
-            "download_hosts": [],
-            "enabled": true,
-            "entry_count": 1,
-            "id": "fixture",
-            "interval_hours": 24,
-            "name": "Fixture",
-            "next_due_at": null,
-            "official_title_match": false,
-            "origin": "builtin",
-            "page_hosts": [
-              "example.com"
-            ],
-            "pages": [
-              "https://example.com/"
-            ],
-            "priority": 100,
-            "revision": 1,
-            "role": "publisher",
-            "status": "source_offline_cached"
-          }
-        ]
+        "result": {
+          "automatic_updates": {
+            "on_open": [],
+            "periodic": []
+          },
+          "settings_revision": 1,
+          "sources": [
+            {
+              "adapter": "lua",
+              "cached_at": null,
+              "checked_at": 1,
+              "complete": true,
+              "download_hosts": [],
+              "enabled": true,
+              "entry_count": 1,
+              "id": "fixture",
+              "interval_hours": 24,
+              "name": "Fixture",
+              "next_due_at": null,
+              "official_title_match": false,
+              "origin": "builtin",
+              "page_hosts": [
+                "example.com"
+              ],
+              "pages": [
+                "https://example.com/"
+              ],
+              "priority": 100,
+              "revision": 1,
+              "role": "publisher",
+              "status": "source_offline_cached"
+            }
+          ]
+        }
       }
     },
     {
@@ -5232,33 +5370,40 @@
         "ok": true,
         "protocol_version": 5,
         "request_id": "fixture",
-        "result": [
-          {
-            "adapter": "lua",
-            "cached_at": null,
-            "checked_at": 1,
-            "complete": true,
-            "download_hosts": [],
-            "enabled": true,
-            "entry_count": 1,
-            "id": "fixture",
-            "interval_hours": 24,
-            "name": "Fixture",
-            "next_due_at": null,
-            "official_title_match": false,
-            "origin": "builtin",
-            "page_hosts": [
-              "example.com"
-            ],
-            "pages": [
-              "https://example.com/"
-            ],
-            "priority": 100,
-            "revision": 1,
-            "role": "publisher",
-            "status": "source_refresh_failed"
-          }
-        ]
+        "result": {
+          "automatic_updates": {
+            "on_open": [],
+            "periodic": []
+          },
+          "settings_revision": 1,
+          "sources": [
+            {
+              "adapter": "lua",
+              "cached_at": null,
+              "checked_at": 1,
+              "complete": true,
+              "download_hosts": [],
+              "enabled": true,
+              "entry_count": 1,
+              "id": "fixture",
+              "interval_hours": 24,
+              "name": "Fixture",
+              "next_due_at": null,
+              "official_title_match": false,
+              "origin": "builtin",
+              "page_hosts": [
+                "example.com"
+              ],
+              "pages": [
+                "https://example.com/"
+              ],
+              "priority": 100,
+              "revision": 1,
+              "role": "publisher",
+              "status": "source_refresh_failed"
+            }
+          ]
+        }
       }
     },
     {
@@ -5367,7 +5512,7 @@
           "contracts": {
             "actions_version": 2,
             "outcome_version": 1,
-            "projection_version": 3,
+            "projection_version": 4,
             "request_validation_version": 3
           },
           "installer": {
@@ -5437,7 +5582,7 @@
           "contracts": {
             "actions_version": 2,
             "outcome_version": 1,
-            "projection_version": 3,
+            "projection_version": 4,
             "request_validation_version": 3
           },
           "installer": {
@@ -5537,7 +5682,7 @@
           "contracts": {
             "actions_version": 2,
             "outcome_version": 1,
-            "projection_version": 3,
+            "projection_version": 4,
             "request_validation_version": 3
           },
           "installer": {
@@ -5637,7 +5782,7 @@
           "contracts": {
             "actions_version": 2,
             "outcome_version": 1,
-            "projection_version": 3,
+            "projection_version": 4,
             "request_validation_version": 3
           },
           "installer": {
@@ -5737,7 +5882,7 @@
           "contracts": {
             "actions_version": 2,
             "outcome_version": 1,
-            "projection_version": 3,
+            "projection_version": 4,
             "request_validation_version": 3
           },
           "installer": {
@@ -5832,7 +5977,7 @@
           "contracts": {
             "actions_version": 2,
             "outcome_version": 1,
-            "projection_version": 3,
+            "projection_version": 4,
             "request_validation_version": 3
           },
           "installer": {
@@ -5932,7 +6077,7 @@
           "contracts": {
             "actions_version": 2,
             "outcome_version": 1,
-            "projection_version": 3,
+            "projection_version": 4,
             "request_validation_version": 3
           },
           "installer": {
@@ -6029,7 +6174,7 @@
           "contracts": {
             "actions_version": 2,
             "outcome_version": 1,
-            "projection_version": 3,
+            "projection_version": 4,
             "request_validation_version": 3
           },
           "installer": {
@@ -6150,6 +6295,10 @@
                 "name": "Fixture",
                 "name_language": null
               },
+              "installation": {
+                "local_archive": null,
+                "source_patch_verified": false
+              },
               "match_status": "matched",
               "patches": [
                 {
@@ -6197,6 +6346,9 @@
               ]
             }
           ],
+          "pending_match_instances": [
+            "instance"
+          ],
           "platform": "windows",
           "roots": [],
           "steam_languages": {}
@@ -6212,6 +6364,7 @@
         "request_id": "fixture",
         "result": [
           {
+            "can_finalize_interrupted_direct": false,
             "content_id": null,
             "created_at": 1,
             "direct": false,
@@ -6322,6 +6475,10 @@
                 "name": "Fixture",
                 "name_language": null
               },
+              "installation": {
+                "local_archive": null,
+                "source_patch_verified": false
+              },
               "match_status": "matched",
               "patches": [
                 {
@@ -6368,6 +6525,9 @@
                 }
               ]
             }
+          ],
+          "pending_match_instances": [
+            "instance"
           ],
           "platform": "windows",
           "roots": [],
@@ -6445,6 +6605,7 @@
         "request_id": "fixture",
         "result": [
           {
+            "can_finalize_interrupted_direct": false,
             "content_id": null,
             "created_at": 1,
             "direct": false,

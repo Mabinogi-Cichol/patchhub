@@ -7,6 +7,7 @@ import 'package:patchhub_windows/models/library.dart';
 void main() {
   test('artwork language follows its Steam root even without a localized game name', () {
     final snapshot = ScanSnapshot({
+      'pending_match_instances': <String>[],
       'installs': [],
       'diagnostics': [],
       'steam_languages': {

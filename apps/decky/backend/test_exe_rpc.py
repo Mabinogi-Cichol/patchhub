@@ -9,6 +9,8 @@ class ExeRpcTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.selection = "exe-selection-" + "a" * 24 + "-42"
         self.plugin = module.Plugin()
+        self.plugin._installation_epoch = "fixture"
+        self.plugin._installation_revision = 0
         self.plugin.tasks = module.TaskManager()
         self.plugin.settings = SimpleNamespace(auto_cleanup=False)
         self.plugin.bridge = SimpleNamespace(selection=module.CoreBridge.selection,
@@ -42,6 +44,7 @@ class ExeRpcTests(unittest.IsolatedAsyncioTestCase):
     async def test_history_and_recovery_have_one_core_state_root(self):
         self.assertEqual((await self.plugin.list_transactions())[0]["state"], "needs_recovery")
         self.assertEqual((await self.plugin.recover())[0]["state"], "rolled_back")
+        self.assertEqual(await self.plugin.installation_revision(), {"epoch": "fixture", "revision": 1})
         self.assertFalse(hasattr(self.plugin, "_dispatch_id"))
 
     async def test_manual_download_snapshot_and_request_identity(self):

@@ -446,16 +446,6 @@ class RemoteServer extends ChangeNotifier {
       };
       final cleanup = task.done.then((_) async {
         await _deleteUpload(archive);
-        if (_disposed || model.tasks.closing) return;
-        try {
-          await model.loadTransactions();
-          if (model.snapshot?.rows.any((row) => row.id == game.row.id) ==
-              true) {
-            await model.project({game.row.id});
-          }
-        } catch (failure) {
-          debugPrint('Remote 安装结束后的状态刷新失败：$failure');
-        }
       });
       _installCleanup.add(cleanup);
       unawaited(cleanup.whenComplete(() => _installCleanup.remove(cleanup)));

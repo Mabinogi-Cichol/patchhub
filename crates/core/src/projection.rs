@@ -147,6 +147,34 @@ pub struct ProjectionInputs<'a> {
     pub capabilities: &'a HostCapabilities,
     pub cancel: &'a AtomicBool,
 }
+pub struct ProjectionState {
+    pub transactions: TransactionSnapshot,
+    pub sources: Option<SourceSnapshot>,
+}
+
+impl ProjectionState {
+    pub fn load_ro(
+        state_dir: Option<&std::path::Path>,
+        steam: &steam::ScanReport,
+        now: u64,
+    ) -> Result<Self, DomainError> {
+        let Some(state_dir) = state_dir else {
+            return Ok(Self {
+                transactions: TransactionSnapshot::default(),
+                sources: None,
+            });
+        };
+        let transactions =
+            TransactionSnapshot::load_ro(state_dir, steam).map_err(DomainError::from_operation)?;
+        let queries: Vec<_> = steam.installs.iter().map(query).collect();
+        let sources =
+            SourceSnapshot::load(state_dir, &queries, now).map_err(DomainError::from_operation)?;
+        Ok(Self {
+            transactions,
+            sources,
+        })
+    }
+}
 #[derive(Debug, Clone, Copy, Serialize, ts_rs::TS, schemars::JsonSchema, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MatchStatus {
@@ -167,7 +195,24 @@ pub struct ScanReport {
     #[ts(optional = nullable)]
     pub sources: Option<Vec<sources::SourceSummary>>,
     pub installs: Vec<InstanceProjection>,
+    pub pending_match_instances: Vec<String>,
     pub diagnostics: Vec<ProjectionDiagnostic>,
+}
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS, schemars::JsonSchema, serde::Deserialize,
+)]
+#[serde(deny_unknown_fields)]
+pub struct InstanceInstallation {
+    pub source_patch_verified: bool,
+    pub local_archive: Option<LocalArchiveCommit>,
+}
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, ts_rs::TS, schemars::JsonSchema, serde::Deserialize,
+)]
+#[serde(deny_unknown_fields)]
+pub struct LocalArchiveCommit {
+    pub transaction_id: String,
+    pub completed_at: u64,
 }
 #[derive(Debug, Serialize, ts_rs::TS, schemars::JsonSchema, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -175,6 +220,7 @@ pub struct InstanceProjection {
     pub game: steam::GameInstall,
     pub match_status: MatchStatus,
     pub patches: Vec<PatchMatch>,
+    pub installation: InstanceInstallation,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub sources: Option<Vec<sources::GameSourceSummary>>,
@@ -321,15 +367,18 @@ pub fn scan(inputs: ProjectionInputs<'_>) -> Result<ScanReport, DomainError> {
         .map(|g| g.instance_id.clone())
         .collect();
     let installs = project_batch_impl(&inputs, &ids)?;
-    Ok(ScanReport {
+    let mut report = ScanReport {
         platform: inputs.platform,
         roots: inputs.roots.to_vec(),
         steam_languages: inputs.steam.steam_languages.clone(),
         settings_revision: inputs.sources.map(|s| s.settings_revision()),
         sources: inputs.sources.map(|s| s.registry().list_sources()),
         installs,
+        pending_match_instances: Vec::new(),
         diagnostics: diagnostics(&inputs),
-    })
+    };
+    report.pending_match_instances = sources::schedule::pending_match_instances(&report);
+    Ok(report)
 }
 pub fn project_batch(
     inputs: &ProjectionInputs<'_>,
@@ -510,9 +559,17 @@ fn project_instance_impl(
             Some(registry.cached_discovery(&query)),
         )
     } else {
-        (None, None, None)
+        (
+            None,
+            None,
+            inputs
+                .transactions
+                .state_root()
+                .map(|_| sources::GameDiscovery::pending()),
+        )
     };
     check_cancel(inputs)?;
+    let installation = project_installation(game, &patches, inputs.transactions, &mut diagnostics);
     Ok(InstanceProjection {
         game: game.clone(),
         match_status: if patches.is_empty() {
@@ -521,12 +578,59 @@ fn project_instance_impl(
             MatchStatus::Matched
         },
         patches,
+        installation,
         sources: source_summaries,
         matches,
         discovery,
         diagnostics,
     })
 }
+fn project_installation(
+    game: &steam::GameInstall,
+    patches: &[PatchMatch],
+    snapshot: &TransactionSnapshot,
+    diagnostics: &mut Vec<ProjectionDiagnostic>,
+) -> InstanceInstallation {
+    let local_archive = match snapshot.current_commit(&game.instance_id) {
+        Ok(Some(transaction))
+            if transaction.direct
+                && transaction.selection_id.is_none()
+                && transaction
+                    .content_id
+                    .as_deref()
+                    .is_some_and(|id| !id.is_empty()) =>
+        {
+            match transaction_plan(snapshot, game, transaction).filter(|p| !p.changes.is_empty()) {
+                Some(_) => Ok(Some(LocalArchiveCommit {
+                    transaction_id: transaction.transaction_id.clone(),
+                    completed_at: transaction.updated_at,
+                })),
+                None => Err("committed_plan_unreadable"),
+            }
+        }
+        Ok(_) => Ok(None),
+        Err(code) => Err(code),
+    }
+    .unwrap_or_else(|code| {
+        diagnostics.push(ProjectionDiagnostic {
+            code: code.into(),
+            path: None,
+            message: game.instance_id.clone(),
+            instance_id: Some(game.instance_id.clone()),
+        });
+        None
+    });
+    InstanceInstallation {
+        source_patch_verified: patches.iter().any(|patch| {
+            matches!(
+                patch.detection.status.as_str(),
+                "installed_managed" | "installed_external"
+            )
+        }),
+        local_archive,
+    }
+}
+
 // A current committed receipt remains display evidence when its plan is
 // unreadable. Ownership and strict reinstall still require a complete plan.
 fn receipt_evidence(
@@ -595,7 +699,14 @@ fn latest_plan<'a>(
                     || selection.is_some_and(|s| t.selection_id.as_deref() == Some(s)))
         })
         .max_by_key(|t| (t.updated_at, &t.transaction_id))?;
-    inputs.transactions.plan(&transaction.plan_id).filter(|p| {
+    transaction_plan(inputs.transactions, game, transaction)
+}
+fn transaction_plan<'a>(
+    snapshot: &'a TransactionSnapshot,
+    game: &steam::GameInstall,
+    transaction: &install::Transaction,
+) -> Option<&'a install::InstallPlan> {
+    snapshot.plan(&transaction.plan_id).filter(|p| {
         p.plan_id == transaction.plan_id
             && p.release_id == transaction.release_id
             && p.instance_id == game.instance_id

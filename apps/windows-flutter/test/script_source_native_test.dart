@@ -27,10 +27,7 @@ void main() {
       final client = CoreClient(paths, protocol);
       final prompt =
           await client.call('get_script_source_prompt') as Map<String, dynamic>;
-      expect(
-        prompt['prompt'],
-        contains('docs/custom-subscription-sources.md'),
-      );
+      expect(prompt['prompt'], contains('docs/custom-subscription-sources.md'));
       expect(Directory(paths.stateDirectory).existsSync(), false);
 
       final bundled = await client.call('get_script_source', {
@@ -102,9 +99,7 @@ void main() {
             'api_version': 1,
             'code': badCode,
           }),
-          throwsA(
-            isA<CoreError>().having((e) => e.code, 'code', expectedCode),
-          ),
+          throwsA(isA<CoreError>().having((e) => e.code, 'code', expectedCode)),
         );
       }
 
@@ -137,7 +132,9 @@ void main() {
           isA<CoreError>().having((e) => e.code, 'code', 'unknown_source'),
         ),
       );
-      final remaining = await client.call('list_sources', const {}) as List;
+      final remaining =
+          (await client.call('list_sources', const {}) as Map)['sources']
+              as List;
       expect(remaining.any((source) => source['id'] == assignedId), false);
     },
     skip: binary.existsSync()

@@ -159,6 +159,30 @@ pub struct Transaction {
     pub direct: bool,
 }
 
+pub fn can_finalize_interrupted_direct(transaction: &Transaction) -> bool {
+    transaction.direct
+        && matches!(
+            transaction.state.as_str(),
+            "backing_up" | "applying" | "rolling_back" | "uninstalling" | "needs_recovery"
+        )
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, ts_rs::TS)]
+pub struct TransactionRecord {
+    #[serde(flatten)]
+    pub transaction: Transaction,
+    pub can_finalize_interrupted_direct: bool,
+}
+
+impl From<Transaction> for TransactionRecord {
+    fn from(transaction: Transaction) -> Self {
+        Self {
+            can_finalize_interrupted_direct: can_finalize_interrupted_direct(&transaction),
+            transaction,
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ArchiveSource {
@@ -2537,7 +2561,7 @@ pub(crate) fn recover_checked_at(
 ) -> io::Result<Vec<Transaction>> {
     // Production extraction never owns legacy backups. Old records remain
     // read-only even if saving newer direct history failed.
-    recover_selected_at(root, |transaction| transaction.direct, validate)
+    recover_selected_at(root, can_finalize_interrupted_direct, validate)
 }
 
 #[cfg(test)]
@@ -2649,6 +2673,7 @@ pub fn list_transactions(state_dir: &Path) -> io::Result<Vec<Transaction>> {
 pub struct TransactionSnapshot {
     state_root: Option<PathBuf>,
     transactions: Vec<Transaction>,
+    current_commits: HashMap<String, (u64, Option<usize>)>,
     plans: HashMap<String, InstallPlan>,
     diagnostics: Vec<SnapshotDiagnostic>,
     incomplete_receipts: bool,
@@ -2769,21 +2794,59 @@ impl TransactionSnapshot {
                 }
             }
         }
+        snapshot.index_current_commits();
         Ok(snapshot)
     }
 
     /// Builds owned fixed facts for callers which already hold a trusted snapshot.
     /// Projection still validates each matched plan's instance and game paths.
     pub fn from_records(transactions: Vec<Transaction>, plans: Vec<InstallPlan>) -> Self {
-        Self {
+        let mut snapshot = Self {
             state_root: None,
             transactions,
+            current_commits: HashMap::new(),
             plans: plans
                 .into_iter()
                 .map(|plan| (plan.plan_id.clone(), plan))
                 .collect(),
             diagnostics: Vec::new(),
             incomplete_receipts: false,
+        };
+        snapshot.index_current_commits();
+        snapshot
+    }
+    fn index_current_commits(&mut self) {
+        use std::cmp::Ordering;
+        for (index, receipt) in self.transactions.iter().enumerate() {
+            if receipt.state != "committed" {
+                continue;
+            }
+            let (timestamp, current) = self
+                .current_commits
+                .entry(receipt.instance_id.clone())
+                .or_insert((receipt.updated_at, Some(index)));
+            match receipt.updated_at.cmp(timestamp) {
+                Ordering::Greater => {
+                    *timestamp = receipt.updated_at;
+                    *current = Some(index);
+                }
+                // Receipt IDs are random and cannot resolve a same-second tie.
+                Ordering::Equal if *current != Some(index) => *current = None,
+                _ => {}
+            }
+        }
+    }
+    pub(crate) fn current_commit(
+        &self,
+        instance_id: &str,
+    ) -> Result<Option<&Transaction>, &'static str> {
+        if !self.receipts_complete() {
+            return Err("transaction_snapshot_unreadable");
+        }
+        match self.current_commits.get(instance_id) {
+            Some((_, Some(index))) => Ok(Some(&self.transactions[*index])),
+            Some((_, None)) => Err("committed_transaction_ambiguous"),
+            None => Ok(None),
         }
     }
     pub fn receipts_complete(&self) -> bool {

@@ -11,6 +11,7 @@ new Function('exports', 'module', ts.transpileModule(source, {compilerOptions: {
 const ui = module.exports;
 const corpus = JSON.parse(readFileSync(resolve(root, 'packages/contracts/fixtures/v5/cases.json'), 'utf8'));
 const original = corpus.responses.find(c => c.name === 'scan-success').response.result.installs[0];
+const localArchiveRow = corpus.responses.find(c => c.name === 'scan-local-archive').response.result.installs[0];
 const candidate = corpus.events.find(c => c.name === 'match_update').event.candidates[0];
 const clone = value => structuredClone(value);
 const scenarios = [];
@@ -21,11 +22,12 @@ const add = (name, row) => scenarios.push({name, row,
   matched: ui.hasMatchedPatch(row), attention: ui.needsAttention(row), summary: ui.installSummary(row),
   filters: Object.fromEntries(['matched','all','installed','attention'].map(filter => [filter, ui.filterInstalls([row], filter, '').map(item => item.game.instance_id)]))});
 add('signed-single', clone(original));
-let row = clone(original); row.patches[0].detection.status = 'installed_external'; add('external-install', row);
+let row = clone(original); row.patches[0].detection.status = 'installed_external'; row.installation.source_patch_verified = true; add('external-install', row);
 row = clone(original); row.patches = []; row.discovery.candidates = [{...candidate, match_basis: 'title'}]; add('unconfirmed-title', row);
 row = clone(original); row.patches = []; row.discovery.candidates = [{...candidate, match_basis: 'appid'}]; add('strong-source-match', row);
 row = clone(original); row.patches = []; row.discovery.status = 'no_match'; add('no-match', row);
-row = clone(original); row.patches = []; row.discovery.status = 'publisher_match'; row.discovery.candidates = [{...candidate, source_id: 'hgamer'}]; add('suppress-fallback-next-to-publisher', row);
+add('local-archive-without-match', clone(localArchiveRow));
+row = clone(original); row.patches = []; row.discovery.status = 'publisher_match'; row.discovery.candidates = [candidate]; add('core-selected-publisher-match', row);
 row = clone(original); const base = {...row.patches[0], candidate_id: candidate.candidate_id, source_id: candidate.source_id,
   selection_id: 'automatic', download_url: 'https://example.com/patch.exe'};
 row.discovery.candidates = [{...candidate, patch_title: 'Grouped patch'}];

@@ -35,7 +35,7 @@ class RemoteServerTests(unittest.IsolatedAsyncioTestCase):
         (root / "index.html").write_text('<meta name="patchhub-style-nonce" content="__PATCHHUB_STYLE_NONCE__">', encoding="utf-8")
         self.plugin = types.SimpleNamespace(
             sources=types.SimpleNamespace(settings_revision=9, task_status=Mock(return_value=[dict(TASK)])),
-            list_sources=AsyncMock(return_value=[dict(SOURCE)]),
+            list_sources=AsyncMock(return_value={"sources": [dict(SOURCE)], "settings_revision": 9}),
             import_script_source=AsyncMock(return_value={"rule": dict(SOURCE), "settings_revision": 9}),
             get_script_source=AsyncMock(return_value={"code": "return {}", "source_id": "custom"}),
             get_script_source_prompt=AsyncMock(return_value={"prompt": "完整 AI 提示词"}),
@@ -313,9 +313,9 @@ class RemoteServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["result"], {"settings_revision": 10})
 
     async def test_update_all_filters_disabled_fallback_and_already_running_sources(self):
-        self.plugin.list_sources.return_value = [SOURCE, {**SOURCE, "id": "disabled", "enabled": False},
+        self.plugin.list_sources.return_value = {"settings_revision": 9, "sources": [SOURCE, {**SOURCE, "id": "disabled", "enabled": False},
                                                  {**SOURCE, "id": "fallback", "role": "fallback_indexer"},
-                                                 {**SOURCE, "id": "active"}]
+                                                 {**SOURCE, "id": "active"}]}
         self.plugin.source_task_status.return_value = [{**TASK, "key": "active"}]
         status, data = await self.request("POST", "/api/updates")
         self.assertEqual(status, 200)

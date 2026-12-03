@@ -200,3 +200,18 @@ class TaskTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class InstallationRevisionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_every_install_terminal_publishes_once(self):
+        changed = Mock()
+        manager = TaskManager(on_install_terminal=changed)
+        async def success(task):
+            return {"disposition": "completed"}
+        receipt = manager.start("install", success, owner="remote")
+        await manager.get(receipt["task_id"]).worker
+        async def failure(task):
+            raise RuntimeError("failed")
+        receipt = manager.start("install", failure, owner="native")
+        await manager.get(receipt["task_id"]).worker
+        self.assertEqual(changed.call_count, 2)
+        self.assertEqual(manager.status(receipt["task_id"])["owner"], "native")

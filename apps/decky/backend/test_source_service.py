@@ -7,7 +7,7 @@ from pathlib import Path
 import unittest
 
 from bridge import CoreError
-from source_service import SourceService, due_source_ids
+from source_service import SourceService
 from protocol_test_support import response
 
 SUMMARIES = [
@@ -41,11 +41,17 @@ class FakeBridge:
         self.stream_results = {}
         self.stream_events = {}
         self.gate = None
+        self.revision = 0
 
     async def call_sync(self, method, params, timeout=None):
         self.sync_calls.append((method, params))
         result = self.sync_results.get(method)
-        return copy.deepcopy(result(params) if callable(result) else result)
+        value = copy.deepcopy(result(params) if callable(result) else result)
+        if method == "list_sources" and isinstance(value, list):
+            return {"settings_revision": self.revision, "sources": value}
+        if isinstance(value, dict) and type(value.get("settings_revision")) is int:
+            self.revision = max(self.revision, value["settings_revision"])
+        return value
 
     async def _call(self, method, params, on_event=None, cancel=None, timeout=None, controlled=None, browser_request=None):
         self.stream_calls.append((method, params))
@@ -97,6 +103,19 @@ class SourceServiceTests(unittest.IsolatedAsyncioTestCase):
         for name in ("matches", "cached_candidates", "_rules", "builtins", "validate_download", "source_for_release"):
             self.assertFalse(hasattr(self.service, name))
 
+    async def test_late_snapshot_and_event_cannot_lower_observed_settings(self):
+        await self.service.initialize()
+        old = self.service.next_read_sequence()
+        self.service.observe_revision(8)
+        self.service._apply_snapshot({"settings_revision": 8, "sources": [{**SUMMARIES[0], "name": "new"}]})
+        self.service._apply_snapshot({"settings_revision": 7, "sources": SUMMARIES}, old)
+        task = {"matches": {}, "progress": None}
+        self.service._on_event(task, {"event": "source_update", "settings_revision": 6,
+                                      "source_id": "patchmoe", "status": {"code": "stale"}})
+        self.assertEqual(self.service.settings_revision, 8)
+        self.assertEqual(self.service.list_sources()[0]["name"], "new")
+        self.assertNotEqual(self.service.list_sources()[0]["status"], "stale")
+
     async def test_settings_and_import_share_one_write_queue(self):
         active = 0
         maximum = 0
@@ -104,7 +123,7 @@ class SourceServiceTests(unittest.IsolatedAsyncioTestCase):
         async def call_sync(method, params):
             nonlocal active, maximum
             if method == "list_sources":
-                return list(SUMMARIES)
+                return {"settings_revision": len(persisted), "sources": list(SUMMARIES)}
             active += 1
             maximum = max(active, maximum)
             before = dict(persisted)
@@ -394,31 +413,6 @@ class SourceServiceTests(unittest.IsolatedAsyncioTestCase):
         final = self.service.task_status(task["task_id"])
         self.assertEqual(final["state"], "cancelled")
         self.assertTrue(self.service._closed)
-
-
-class DueSourceTests(unittest.TestCase):
-    def summary(self, **fields):
-        base = {"id": "source", "enabled": True, "role": "publisher", "interval_hours": 24,
-                "next_due_at": 1000, "checked_at": 100, "status": "source_refreshed"}
-        base.update(fields)
-        return base
-
-    def test_due_selection_uses_next_due_and_excludes_ineligible_sources(self):
-        summaries = [
-            self.summary(id="due", next_due_at=1000),
-            self.summary(id="not-yet", next_due_at=2000),
-            self.summary(id="disabled", enabled=False),
-            self.summary(id="fallback", role="fallback_indexer"),
-            self.summary(id="off", interval_hours=0),
-            self.summary(id="missing-interval", interval_hours=None),
-            self.summary(id="missing-due", next_due_at=None),
-        ]
-        self.assertEqual(due_source_ids(summaries, 1000), ["due"])
-
-    def test_failure_recomputes_next_due_from_checked_at(self):
-        failed = self.summary(status="source_refresh_failed", checked_at=1800, next_due_at=1800 + 24 * 3600)
-        self.assertEqual(due_source_ids([failed], 1800 + 24 * 3600 - 1), [])
-        self.assertEqual(due_source_ids([failed], 1800 + 24 * 3600), ["source"])
 
 
 if __name__ == "__main__":

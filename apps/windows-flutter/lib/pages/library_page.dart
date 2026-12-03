@@ -60,6 +60,7 @@ class _LibraryPageState extends State<LibraryPage> {
   String? selectionNotice;
   bool settingsOpen = false;
   int tab = 0;
+  String? selectedTransactionId;
   final scroll = ScrollController();
   late final artwork =
       widget.artwork ??
@@ -597,7 +598,8 @@ class _LibraryPageState extends State<LibraryPage> {
       children: [
         managementContent(row, management),
         RecordsPage(
-          key: ValueKey('${row.id}:records'),
+          key: ValueKey('${row.id}:records:$selectedTransactionId'),
+          selectedTransactionId: selectedTransactionId,
           model: widget.model,
           row: row,
         ),
@@ -685,6 +687,17 @@ class _LibraryPageState extends State<LibraryPage> {
                                   ),
                                 ],
                               ),
+                              if (row.localArchive case final archive?)
+                                TextButton(
+                                  onPressed: () => setState(() {
+                                    selectedTransactionId =
+                                        archive['transaction_id'] as String;
+                                    tab = 1;
+                                  }),
+                                  child: Text(
+                                    '本地补丁安装完成 · ${DateTime.fromMillisecondsSinceEpoch((archive['completed_at'] as int) * 1000).toLocal()} · 查看操作记录',
+                                  ),
+                                ),
                               if (entry != null) ...[
                                 const SizedBox(height: 6),
                                 Text(

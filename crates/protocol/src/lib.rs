@@ -1,7 +1,7 @@
 //! Authoritative version 5 JSONL wire contract. Core is deliberately independent.
 pub use patchhub_core::{
     catalog::{PatchMatch, Platform, SupportLevel},
-    install::{InstallOperation, Transaction},
+    install::{InstallOperation, Transaction, TransactionRecord},
     installer::{
         backup::{BackupCleanupResult, BackupInventory},
         cache::CacheInventory,
@@ -10,8 +10,8 @@ pub use patchhub_core::{
     },
     projection::{DomainError, InstanceProjection, PreviewReport, ScanReport},
     sources::{
-        GameMatch, GameSourceSummary, ScriptSourceDocument, SourceCandidate, SourceRule,
-        SourceStatus, SourceSummary,
+        GameMatch, GameSourceSummary, ScriptSourceDocument, SourceCandidate, SourceListSnapshot,
+        SourceRule, SourceStatus,
     },
 };
 use schemars::JsonSchema;
@@ -480,7 +480,7 @@ pub struct ContractVersions {
 impl Default for ContractVersions {
     fn default() -> Self {
         Self {
-            projection_version: 3,
+            projection_version: 4,
             actions_version: 2,
             outcome_version: 1,
             request_validation_version: 3,
@@ -704,13 +704,14 @@ pub enum MethodResult {
     ProjectInstances(ProjectInstancesResult),
     Preview(PreviewReport),
     Install(InstallerOutcome),
+    TransactionRecords(Vec<TransactionRecord>),
     Transactions(Vec<Transaction>),
     Transaction(Transaction),
     CacheInventory(CacheInventory),
     BackupInventory(BackupInventory),
     BackupCleanup(BackupCleanupResult),
     Cleanup(CleanupResult),
-    Sources(Vec<SourceSummary>),
+    Sources(SourceListSnapshot),
     GameSources(Vec<GameSourceSummary>),
     Enabled(SourceEnabledResult),
     Named(SourceNameResult),
@@ -857,7 +858,11 @@ pub fn validate_response(
             check!(InstallerOutcome);
             validate_outcome(r)?;
         }
-        Some(Method::ListTransactions | Method::Recover) => {
+        Some(Method::ListTransactions) => {
+            check!(Vec<TransactionRecord>);
+            validate_transactions(r)?;
+        }
+        Some(Method::Recover) => {
             check!(Vec<Transaction>);
             validate_transactions(r)?;
         }
@@ -878,7 +883,7 @@ pub fn validate_response(
             check!(CleanupResult);
         }
         Some(Method::ListSources) => {
-            check!(Vec<SourceSummary>);
+            check!(SourceListSnapshot);
         }
         Some(Method::ListGameSources) => {
             check!(Vec<GameSourceSummary>);
@@ -1204,6 +1209,9 @@ pub struct MatchUpdateEvent {
     pub status: String,
     pub candidates: Vec<SourceCandidate>,
     pub diagnostics: Vec<patchhub_core::sources::Diagnostic>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source_revisions: Option<BTreeMap<String, u64>>,
     #[ts(type = "number")]
     pub settings_revision: u64,
 }
@@ -1429,11 +1437,12 @@ pub fn schema() -> Value {
             .as_object()
             .unwrap()
             .keys()
+            .filter(|key| name != "MatchUpdateEvent" || key.as_str() != "source_revisions")
             .cloned()
             .collect();
         d["required"] = serde_json::json!(required);
     }
-    for name in ["SourceSummary", "GameSourceSummary"] {
+    for name in ["SourceSummary", "GameSourceSummary", "TransactionRecord"] {
         defs.get_mut(name).unwrap()["additionalProperties"] = serde_json::json!(false);
     }
     // Error codes have a vocabulary; Lua source in `code` is unrestricted text.
@@ -1494,7 +1503,7 @@ pub fn schema() -> Value {
     defs.insert("Request".to_owned(), serde_json::json!({"oneOf":variants}));
     for (name, item) in [
         ("Transactions", "Transaction"),
-        ("Sources", "SourceSummary"),
+        ("TransactionRecords", "TransactionRecord"),
         ("GameSources", "GameSourceSummary"),
     ] {
         defs.insert(
@@ -1657,13 +1666,14 @@ pub fn result_schema_name(method: Method) -> &'static str {
         Method::ProjectInstances => "ProjectInstancesResult",
         Method::Preview => "PreviewReport",
         Method::InstallPatch => "InstallerOutcome",
-        Method::ListTransactions | Method::Recover => "Transactions",
+        Method::ListTransactions => "TransactionRecords",
+        Method::Recover => "Transactions",
         Method::DiscardPlan => "Transaction",
         Method::CleanupCache | Method::CleanupGameCache => "CleanupResult",
         Method::CacheStatus | Method::GameCacheStatus => "CacheInventory",
         Method::BackupStatus => "BackupInventory",
         Method::CleanupBackups => "BackupCleanupResult",
-        Method::ListSources => "Sources",
+        Method::ListSources => "SourceListSnapshot",
         Method::ListGameSources => "GameSources",
         Method::SetSourceEnabled => "SourceEnabledResult",
         Method::SetSourceName => "SourceNameResult",

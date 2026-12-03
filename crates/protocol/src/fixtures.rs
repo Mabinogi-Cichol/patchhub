@@ -20,10 +20,15 @@ pub fn scan() -> Value {
     let available = json!({"available":true,"blockers":[]});
     let unavailable =
         json!({"available":false,"blockers":[{"code":"reinstall_unowned_or_incomplete"}]});
-    json!({"platform":"windows","roots":[],"steam_languages":{},"installs":[{"game":{"instance_id":"instance","appid":42,"name":"Fixture","localized_name":null,"name_language":null,"library_path":"fixture/library","install_path":"fixture/library/steamapps/common/game","buildid":null,"availability":"installed","kind":"game"},"match_status":"matched","patches":[{"release_id":"release","selection_id":"zip-selection-0123456789abcdef01234567-42","name":"Patch","source_page":"https://example.com/game","support_level":"publisher_zip","actions":{"automatic":available,"reinstall":unavailable,"overwrite":available,"primary":{"operation":"overwrite","label":"install","input":"automatic"}},"compatibility":"verified","blockers":[],"detection":{"status":"not_detected","files":[{"path":"patch.dat","status":"missing","actual_sha256":null}]}}],"discovery":discovery(),"diagnostics":[]}],"diagnostics":[]})
+    json!({"platform":"windows","roots":[],"steam_languages":{},"pending_match_instances":["instance"],"installs":[{"game":{"instance_id":"instance","appid":42,"name":"Fixture","localized_name":null,"name_language":null,"library_path":"fixture/library","install_path":"fixture/library/steamapps/common/game","buildid":null,"availability":"installed","kind":"game"},"match_status":"matched","installation":{"source_patch_verified":false,"local_archive":null},"patches":[{"release_id":"release","selection_id":"zip-selection-0123456789abcdef01234567-42","name":"Patch","source_page":"https://example.com/game","support_level":"publisher_zip","actions":{"automatic":available,"reinstall":unavailable,"overwrite":available,"primary":{"operation":"overwrite","label":"install","input":"automatic"}},"compatibility":"verified","blockers":[],"detection":{"status":"not_detected","files":[{"path":"patch.dat","status":"missing","actual_sha256":null}]}}],"discovery":discovery(),"diagnostics":[]}] ,"diagnostics":[]})
 }
 pub fn transaction(state: &str) -> Value {
     json!({"transaction_id":"transaction","plan_id":"plan","instance_id":"instance","release_id":"release","state":state,"error":null,"created_at":1,"updated_at":1,"has_replacements":false,"selection_id":null,"content_id":null,"direct":false})
+}
+fn transaction_record(state: &str) -> Value {
+    let mut record = transaction(state);
+    record["can_finalize_interrupted_direct"] = json!(false);
+    record
 }
 pub fn outcome(state: &str, disposition: &str) -> Value {
     let mut v = transaction(state);
@@ -80,7 +85,8 @@ pub fn success_result(method: Method) -> Value {
             json!({"instance_id":"instance","release_id":"release","selection_id":null,"executable":false,"blockers":[],"changes":[{"path":"patch.dat","action":"replace","baseline_matches":null,"actual_sha256":null}],"diagnostics":[]})
         }
         Method::InstallPatch => outcome("committed", "completed"),
-        Method::ListTransactions | Method::Recover => json!([transaction("committed")]),
+        Method::ListTransactions => json!([transaction_record("committed")]),
+        Method::Recover => json!([transaction("committed")]),
         Method::DiscardPlan => transaction("rolled_back"),
         Method::CacheStatus | Method::GameCacheStatus => {
             json!({"total_bytes":0,"entries":0,"diagnostics":[]})
@@ -92,7 +98,9 @@ pub fn success_result(method: Method) -> Value {
         Method::CleanupCache | Method::CleanupGameCache => {
             json!(patchhub_core::installer::outcome::CleanupResult::default())
         }
-        Method::ListSources => json!([source_summary()]),
+        Method::ListSources => {
+            json!({"settings_revision":1,"sources":[source_summary()],"automatic_updates":{"on_open":[],"periodic":[]}})
+        }
         Method::ListGameSources => {
             let mut v = source_summary();
             v["subscribed"] = json!(true);
@@ -199,7 +207,7 @@ pub fn match_progress_event() -> Value {
     json!({"event":"match_progress","protocol_version":5,"request_id":"fixture","sequence":0,"phase":"inventory","completed":0,"total":1,"running":true,"settings_revision":1})
 }
 pub fn match_update_event() -> Value {
-    json!({"event":"match_update","protocol_version":5,"request_id":"fixture","sequence":0,"instance_id":"instance","appid":42,"status":"publisher_match","candidates":[candidate()],"diagnostics":[],"settings_revision":1})
+    json!({"event":"match_update","protocol_version":5,"request_id":"fixture","sequence":0,"instance_id":"instance","appid":42,"status":"publisher_match","candidates":[candidate()],"diagnostics":[],"source_revisions":{"fixture":1},"settings_revision":1})
 }
 pub fn cases() -> Value {
     let mut requests = Vec::new();
@@ -230,6 +238,15 @@ pub fn cases() -> Value {
     r["params"]["code"] = json!(large_code);
     r["params"]["source_id"] = Value::Null;
     requests.push(json!({"name":"script-import-large-new","request":r,"task_channel":false}));
+    let mut local_scan = scan();
+    let local_row = &mut local_scan["installs"][0];
+    local_row["installation"]["local_archive"] =
+        json!({"transaction_id":"transaction","completed_at":1});
+    local_row["match_status"] = json!("no_match");
+    local_row["patches"] = json!([]);
+    local_row["discovery"]["status"] = json!("no_match");
+    local_scan["pending_match_instances"] = json!([]);
+    responses.push(json!({"name":"scan-local-archive","method":"scan","response":{"protocol_version":5,"request_id":"fixture","ok":true,"result":local_scan}}));
     let mut document = success_result(Method::GetScriptSource);
     document["code"] = json!(large_code);
     responses.push(json!({"name":"script-document-large","method":"get_script_source","response":{"protocol_version":5,"request_id":"fixture","ok":true,"result":document}}));
@@ -552,7 +569,7 @@ pub fn cases() -> Value {
     ] {
         let mut source = source_summary();
         source["status"] = json!(status);
-        responses.push(json!({"name":format!("source-open-status-{status}"),"method":"list_sources","response":{"protocol_version":5,"request_id":"fixture","ok":true,"result":[source]}}));
+        responses.push(json!({"name":format!("source-open-status-{status}"),"method":"list_sources","response":{"protocol_version":5,"request_id":"fixture","ok":true,"result":{"settings_revision":1,"sources":[source],"automatic_updates":{"on_open":[],"periodic":[]}}}}));
     }
     for (name, code, field) in [
         (
@@ -616,7 +633,7 @@ pub fn cases() -> Value {
     v["installs"][0]["game"]["library_path"] = json!(library);
     v["installs"][0]["game"]["install_path"] = json!(install);
     responses.push(json!({"name":"long-steam-instance-scan","method":"scan","response":{"protocol_version":5,"request_id":"fixture","ok":true,"result":v}}));
-    let mut v = transaction("committed");
+    let mut v = transaction_record("committed");
     v["instance_id"] = json!(identity);
     responses.push(json!({"name":"long-steam-instance-history","method":"list_transactions","response":{"protocol_version":5,"request_id":"fixture","ok":true,"result":[v]}}));
     let mut v = outcome("needs_recovery", "failed");
@@ -643,7 +660,7 @@ pub fn cases() -> Value {
     responses.push(json!({"name":"preview-never-executable","method":"preview","response":{"protocol_version":5,"request_id":"fixture","ok":true,"result":v},"error":"invalid_core_response"}));
     let result = outcome("rolled_back", "failed");
     responses.push(json!({"name":"outcome-error-null","method":"install_patch","response":{"protocol_version":5,"request_id":"fixture","ok":true,"result":result}}));
-    let mut history = transaction("rolled_back");
+    let mut history = transaction_record("rolled_back");
     history["error"] = json!(format!("journal_error:{}", "界".repeat(1000)));
     responses.push(json!({"name":"history-error-preserved-over-2048","method":"list_transactions","response":{"protocol_version":5,"request_id":"fixture","ok":true,"result":[history]}}));
     responses.push(json!({"name":"early-error-null-request-id","method":"scan","response":{"protocol_version":5,"request_id":null,"ok":false,"error":{"code":"invalid_request"}},"schema_valid":true,"error":"invalid_core_response"}));

@@ -20,7 +20,7 @@ const source = readFileSync(new URL("../src/index.tsx", import.meta.url), "utf8"
 const output = ts.transpileModule(`${source}\nexport { GameManager, QuickAccess, GlobalSources, Manager };`, { compilerOptions: {
   jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
 } }).outputText;
-const game = (): Install => ({ game: { instance_id: "game", appid: 1, name: "测试游戏", library_path: "/library", install_path: "/library/game", buildid: "123", availability: "installed", kind: "game" }, patches: [], match_status: "no_match", discovery: { status: "failed", candidates: [], diagnostics: [{ code: "source_refresh_failed", detail: "query-secret", source_id: null }] } });
+const game = (): Install => ({ game: { instance_id: "game", appid: 1, name: "测试游戏", library_path: "/library", install_path: "/library/game", buildid: "123", availability: "installed", kind: "game" }, installation: { source_patch_verified: false, local_archive: null }, patches: [], match_status: "no_match", discovery: { status: "failed", candidates: [], diagnostics: [{ code: "source_refresh_failed", detail: "query-secret", source_id: null }] } });
 const candidate = { source_id: "publisher", candidate_id: "candidate-1", patch_title: "来源补丁", source_page: "https://example.test/source", match_basis: "appid", warnings: ["language_unknown"], format_reported: "unknown", format_observed: "unknown" } as SourceCandidate;
 const available = { available: true, blockers: [] };
 const unavailable = { available: false, blockers: [] };
@@ -66,10 +66,12 @@ function mount(item: Install, task?: sourceTasks.SourceTaskSnapshot) {
     async projectRows(ids: string[]) { projections.push(ids); },
     commitSources(sources: unknown[]) { state.report.sources = sources; },
     commitScriptSource(sources: unknown[], revision: number) { state.report.sources = sources; state.report.settings_revision = revision; },
+    async refreshSources() { if (state.rejectRefresh) throw Error("列表读取失败"); state.report.sources = state.savedSources ?? state.report.sources; },
+    async refreshSourceSettings() { if (!state.rejectRefresh) state.report.sources = state.savedSources ?? state.report.sources; },
     async updateSource(sourceId: string, force = false) { sourceUpdates.push([sourceId, force]); return `update-${sourceId}`; },
     invalidateDiscovery() { state.report.installs.forEach((row: any) => { row.discovery = { status: "pending", candidates: [] }; }); },
     work(_label: string, action: () => Promise<any>, success: (value: any) => void) {
-      pending = (async () => { try { success(await action()); } catch (error) { state.error = String(error); } })();
+      pending = (async () => { try { await success(await action()); } catch (error) { state.error = String(error); } })();
       return pending;
     },
   };
@@ -105,12 +107,14 @@ function mount(item: Install, task?: sourceTasks.SourceTaskSnapshot) {
       }
       if (method === "remove_source") {
         removals.push(args);
-        return (state.report.sources ?? []).filter((source: any) => source.id !== args[0]);
+        state.savedSources = (state.report.sources ?? []).filter((source: any) => source.id !== args[0]);
+        return state.savedSources;
       }
       if (method !== "set_source_name") return;
       sourceWrites.push(args);
       if (state.rejectName) throw Error("保存被拒绝");
-      return state.report.sources.map((source: any) => source.id === args[0] ? { ...source, name: (args[1] as string).trim() } : source);
+      state.savedSources = state.report.sources.map((source: any) => source.id === args[0] ? { ...source, name: (args[1] as string).trim() } : source);
+      return state.savedSources;
     }, definePlugin: () => {}, routerHook: {}, toaster: { toast() {} } },
     "@decky/ui": native,
     "@patchhub/ui": ui,

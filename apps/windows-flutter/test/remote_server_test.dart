@@ -53,7 +53,13 @@ class RemoteClient extends ProcessFixtureClient {
     String method, [
     Map<String, Object?> args = const {},
   ]) async {
-    if (method == 'scan') return {'installs': games, 'diagnostics': <Object>[]};
+    if (method == 'scan') {
+      return {
+        'pending_match_instances': <String>[],
+        'installs': games,
+        'diagnostics': <Object>[],
+      };
+    }
     if (method == 'steam_library_artwork') {
       artworkRequests.add(args['appids']);
       return {
@@ -64,7 +70,11 @@ class RemoteClient extends ProcessFixtureClient {
     }
     if (method == 'list_transactions') return <Object>[];
     if (method == 'list_sources') {
-      return sources.map((source) => {...source}).toList();
+      return {
+        'settings_revision': revision,
+        'automatic_updates': {'on_open': [], 'periodic': []},
+        'sources': sources.map((source) => {...source}).toList(),
+      };
     }
     if (method == 'get_script_source') {
       return {

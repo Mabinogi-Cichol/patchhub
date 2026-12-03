@@ -24,8 +24,8 @@ class ProjectionTests(unittest.IsolatedAsyncioTestCase):
         plugin._scan_generation = 6
         plugin.bridge = types.SimpleNamespace(scan=AsyncMock(return_value={
             "installs": [core_row], "sources": [], "settings_revision": 9,
-            "diagnostics": []}))
-        plugin.sources = types.SimpleNamespace(prime=Mock(), settings_revision=9)
+            "diagnostics": [], "pending_match_instances": []}))
+        plugin.sources = types.SimpleNamespace(prime=Mock(), next_read_sequence=Mock(return_value=1), settings_revision=9)
         result = await plugin.scan()
         plugin.bridge.scan.assert_awaited_once_with()
         plugin.sources.prime.assert_called_once()
@@ -40,7 +40,7 @@ class ProjectionTests(unittest.IsolatedAsyncioTestCase):
                 "settings_revision": 9,
                 "instances": [{"game": {"instance_id": "one", "appid": 1}, "patches": []},
                               {"game": {"instance_id": "two", "appid": 2}, "patches": []}]}))
-        plugin.sources = types.SimpleNamespace(settings_revision=9)
+        plugin.sources = types.SimpleNamespace(settings_revision=9, observe_revision=Mock())
         result = await plugin.project_instances(["one", "two"])
         plugin.bridge.scan.assert_not_awaited()
         plugin.bridge.call_sync.assert_awaited_once_with(

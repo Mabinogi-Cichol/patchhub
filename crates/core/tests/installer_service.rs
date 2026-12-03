@@ -261,6 +261,7 @@ fn actual_root_identity_cannot_be_declared_away() {
 fn script_source_update_to_isolated_zip_and_exe_install() {
     use patchhub_core::{
         installer::{exe_resolve::exe_selection_id, zip_selection_id},
+        projection::{project_instance, HostCapabilities, ProjectionInputs, ProjectionState},
         sources::{
             http::{FakeFetcher, FetchResponse, RequestContext},
             matching, update, GameQuery, Sources,
@@ -408,9 +409,10 @@ fn script_source_update_to_isolated_zip_and_exe_install() {
             etag: None,
             last_modified: None,
             final_url: format!("https://kaguraserver.com/a.{format}"),
-            body: Box::new(io::Cursor::new(payload)),
+            body: Box::new(io::Cursor::new(payload.clone())),
         })));
-        let host = ValidatedHostContext::new(&state, &[root], platform()).unwrap();
+        let roots = std::slice::from_ref(&root);
+        let host = ValidatedHostContext::new(&state, roots, platform()).unwrap();
         let worker = WorkerRuntime::new(std::path::PathBuf::from(
             std::env::var_os("SF_WORKER_TEST_BIN").unwrap(),
         ))
@@ -445,6 +447,72 @@ fn script_source_update_to_isolated_zip_and_exe_install() {
         assert_eq!(
             fs::read(game.install_path.join("engine.exe")).unwrap(),
             b"inert"
+        );
+
+        let project = || {
+            let steam = patchhub_core::steam::scan(roots);
+            let snapshot = ProjectionState::load_ro(Some(&state), &steam, 100).unwrap();
+            project_instance(
+                &ProjectionInputs {
+                    steam: &steam,
+                    sources: snapshot.sources.as_ref(),
+                    transactions: &snapshot.transactions,
+                    roots,
+                    now: 100,
+                    platform: platform(),
+                    capabilities: &HostCapabilities::default(),
+                    cancel: &flag,
+                },
+                &game.instance_id,
+            )
+            .unwrap()
+        };
+        let selected = project();
+        assert!(selected.installation.source_patch_verified);
+        assert!(selected.installation.local_archive.is_none());
+
+        let input = LocalArchiveInput {
+            upload_id: uuid::Uuid::new_v4().to_string(),
+            format: if format == "zip" {
+                LocalArchiveFormat::Zip
+            } else {
+                LocalArchiveFormat::Exe
+            },
+        };
+        let uploads = state.join("host-v3/remote-uploads");
+        fs::create_dir_all(&uploads).unwrap();
+        fs::write(
+            uploads.join(format!("{}.{format}", input.upload_id)),
+            &payload,
+        )
+        .unwrap();
+        let local = install(
+            InstallRequest {
+                request_id: RequestId::new("same-archive-upload").unwrap(),
+                instance_id: InstanceId::new(&game.instance_id).unwrap(),
+                operation: InstallOperation::Overwrite,
+                target: InstallTarget::LocalArchive { input },
+                cleanup_policy: CleanupPolicy::Disabled,
+            },
+            InstallerDeps {
+                host: &host,
+                transport: &Offline,
+                worker: Some(&worker),
+                control: &Lease,
+                emit: &mut emit,
+            },
+        )
+        .unwrap();
+        assert_eq!(local.state, "committed");
+        assert!(local.selection_id.is_none());
+        let uploaded = project();
+        assert_eq!(
+            uploaded.installation.local_archive.unwrap().transaction_id,
+            local.transaction_id
+        );
+        assert_eq!(
+            fs::read(game.install_path.join("payload.bin")).unwrap(),
+            bytes
         );
     }
 }

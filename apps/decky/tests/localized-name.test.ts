@@ -9,7 +9,7 @@ const oldInstall = (): Install => JSON.parse(JSON.stringify({
     library_path: "/steam", install_path: "/steam/game", buildid: null,
     availability: "installed", kind: "game",
   },
-  match_status: "no_match", patches: [],
+  installation: { source_patch_verified: false, local_archive: null }, match_status: "no_match", patches: [],
 }));
 
 function withAppStore(store: object | undefined, check: () => void) {

@@ -37,6 +37,7 @@ pub struct SourceRegistry {
     rules: Vec<SourceRule>,
     overrides: Overrides,
     names: BTreeMap<String, String>,
+    intervals: BTreeMap<String, u64>,
     script_sources: BTreeMap<String, String>,
     revision: u64,
     status: BTreeMap<String, SourceStatus>,
@@ -73,6 +74,7 @@ impl SourceRegistry {
             rules: Vec::new(),
             overrides: Overrides::default(),
             names: BTreeMap::new(),
+            intervals: BTreeMap::new(),
             script_sources: BTreeMap::new(),
             revision: 0,
             status: BTreeMap::new(),
@@ -184,6 +186,7 @@ impl SourceRegistry {
 
         self.rules = rules;
         self.names = settings.names;
+        self.intervals = settings.intervals;
         self.script_sources = settings.script_sources;
         for rule in &self.rules {
             if let Some(code) = super::builtin::code(&rule.adapter) {
@@ -270,12 +273,21 @@ impl SourceRegistry {
             .unwrap_or_else(|| source_id.to_string())
     }
 
+    pub fn list_snapshot(&self) -> SourceListSnapshot {
+        use super::schedule::{automatic_updates, AutomaticSourceUpdates, AutomaticUpdateTrigger};
+        let sources = self.list_sources();
+        let now = self.now_unix();
+        SourceListSnapshot {
+            settings_revision: self.revision,
+            automatic_updates: AutomaticSourceUpdates {
+                on_open: automatic_updates(&sources, now, AutomaticUpdateTrigger::OnOpen),
+                periodic: automatic_updates(&sources, now, AutomaticUpdateTrigger::Periodic),
+            },
+            sources,
+        }
+    }
+
     pub fn list_sources(&self) -> Vec<SourceSummary> {
-        let intervals = self
-            .store
-            .settings()
-            .map(|s| s.intervals)
-            .unwrap_or_default();
         self.rules
             .iter()
             .map(|rule| {
@@ -309,7 +321,7 @@ impl SourceRegistry {
                 let checked_at = status
                     .map(|status| status.checked_at)
                     .or_else(|| index.as_ref().map(|index| index.checked_at));
-                let interval_hours = intervals.get(&rule.id).copied().unwrap_or_else(|| {
+                let interval_hours = self.intervals.get(&rule.id).copied().unwrap_or_else(|| {
                     if rule.role == SourceRole::Publisher
                         && self.source_origin(&rule.id) == Some("builtin")
                     {
@@ -721,24 +733,14 @@ impl SourceRegistry {
     /// Persisted match state projected as the wire `GameDiscovery` (six states).
     pub fn cached_discovery(&self, game: &GameQuery) -> GameDiscovery {
         let Some(record) = self.match_record(game.appid) else {
-            return GameDiscovery {
-                status: "pending".to_string(),
-                candidates: Vec::new(),
-                diagnostics: Vec::new(),
-            };
+            return GameDiscovery::pending();
         };
-        let mut diagnostics: Vec<Diagnostic> = record
-            .sources
-            .values()
-            .flat_map(|source| source.diagnostics.iter().cloned())
-            .collect();
-        if let Some(fallback) = &record.fallback {
-            diagnostics.extend(fallback.diagnostics.iter().cloned());
-        }
+        let summary = matching::summary_from_record(&record);
         GameDiscovery {
-            status: match_status_name(record.status).to_string(),
-            candidates: self.cached_candidates(game),
-            diagnostics,
+            status: match_status_name(summary.status).to_string(),
+            candidates: summary.candidates,
+            diagnostics: summary.diagnostics,
+            source_revisions: Some(summary.source_revisions),
         }
     }
 
@@ -1358,6 +1360,36 @@ mod tests {
                 .unwrap_err()
                 .to_string(),
             "source_not_indexable"
+        );
+    }
+
+    #[test]
+    fn source_list_revision_and_intervals_use_one_settings_capture() {
+        let temp = tempfile::tempdir().unwrap();
+        let before = registry_at(temp.path());
+        let mut writer = registry_at(temp.path());
+        writer.set_name("patchmoe", "新名称").unwrap();
+        writer.set_update_interval("patchmoe", 24).unwrap();
+        let previous = before.list_snapshot();
+        let current = writer.list_snapshot();
+        assert!(current.settings_revision > previous.settings_revision);
+        let previous = previous
+            .sources
+            .iter()
+            .find(|s| s.rule.id == "patchmoe")
+            .unwrap();
+        let current = current
+            .sources
+            .iter()
+            .find(|s| s.rule.id == "patchmoe")
+            .unwrap();
+        assert_eq!(
+            (previous.name.as_str(), previous.interval_hours),
+            ("Shiravune", 168)
+        );
+        assert_eq!(
+            (current.name.as_str(), current.interval_hours),
+            ("新名称", 24)
         );
     }
 

@@ -20,6 +20,10 @@
         "name": "Fixture",
         "name_language": null
       },
+      "installation": {
+        "local_archive": null,
+        "source_patch_verified": false
+      },
       "match_status": "matched",
       "patches": [
         {
@@ -110,6 +114,10 @@
         "localized_name": null,
         "name": "Fixture",
         "name_language": null
+      },
+      "installation": {
+        "local_archive": null,
+        "source_patch_verified": true
       },
       "match_status": "matched",
       "patches": [
@@ -243,6 +251,10 @@
         "name": "Fixture",
         "name_language": null
       },
+      "installation": {
+        "local_archive": null,
+        "source_patch_verified": false
+      },
       "match_status": "matched",
       "patches": []
     },
@@ -326,6 +338,10 @@
         "name": "Fixture",
         "name_language": null
       },
+      "installation": {
+        "local_archive": null,
+        "source_patch_verified": false
+      },
       "match_status": "matched",
       "patches": []
     },
@@ -372,6 +388,10 @@
         "name": "Fixture",
         "name_language": null
       },
+      "installation": {
+        "local_archive": null,
+        "source_patch_verified": false
+      },
       "match_status": "matched",
       "patches": []
     },
@@ -389,7 +409,51 @@
     }
   },
   {
-    "name": "suppress-fallback-next-to-publisher",
+    "name": "local-archive-without-match",
+    "row": {
+      "diagnostics": [],
+      "discovery": {
+        "candidates": [],
+        "diagnostics": [],
+        "status": "no_match"
+      },
+      "game": {
+        "appid": 42,
+        "availability": "installed",
+        "buildid": null,
+        "install_path": "fixture/library/steamapps/common/game",
+        "instance_id": "instance",
+        "kind": "game",
+        "library_path": "fixture/library",
+        "localized_name": null,
+        "name": "Fixture",
+        "name_language": null
+      },
+      "installation": {
+        "local_archive": {
+          "completed_at": 1,
+          "transaction_id": "transaction"
+        },
+        "source_patch_verified": false
+      },
+      "match_status": "no_match",
+      "patches": []
+    },
+    "entries": [],
+    "matched": false,
+    "attention": false,
+    "summary": "本地补丁安装完成",
+    "filters": {
+      "matched": [],
+      "all": [
+        "instance"
+      ],
+      "installed": [],
+      "attention": []
+    }
+  },
+  {
+    "name": "core-selected-publisher-match",
     "row": {
       "diagnostics": [],
       "discovery": {
@@ -422,7 +486,7 @@
             "provenance": [],
             "published_at": null,
             "requires_dlc": null,
-            "source_id": "hgamer",
+            "source_id": "fixture",
             "source_page": "https://example.com/game",
             "source_record_id": "https://example.com/game",
             "upstream_page": null,
@@ -448,10 +512,21 @@
         "name": "Fixture",
         "name_language": null
       },
+      "installation": {
+        "local_archive": null,
+        "source_patch_verified": false
+      },
       "match_status": "matched",
       "patches": []
     },
-    "entries": [],
+    "entries": [
+      {
+        "kind": "discovery",
+        "key": "candidate-0123456789abcdef01234567",
+        "title": "Patch",
+        "choices": []
+      }
+    ],
     "matched": true,
     "attention": false,
     "summary": "找到补丁来源",
@@ -525,6 +600,10 @@
         "localized_name": null,
         "name": "Fixture",
         "name_language": null
+      },
+      "installation": {
+        "local_archive": null,
+        "source_patch_verified": false
       },
       "match_status": "matched",
       "patches": [
@@ -825,6 +904,10 @@
         "localized_name": null,
         "name": "Fixture",
         "name_language": null
+      },
+      "installation": {
+        "local_archive": null,
+        "source_patch_verified": false
       },
       "match_status": "matched",
       "patches": [
@@ -1134,6 +1217,10 @@
         "localized_name": null,
         "name": "Fixture",
         "name_language": null
+      },
+      "installation": {
+        "local_archive": null,
+        "source_patch_verified": false
       },
       "match_status": "matched",
       "patches": []

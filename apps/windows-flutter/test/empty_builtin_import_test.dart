@@ -15,18 +15,17 @@ class EmptySourcePaths extends CorePaths {
     : super(binary: binary, stateDirectory: state);
   final String library;
   @override
-  Map<String, Object?> get host => {...super.host, 'roots': [library]};
+  Map<String, Object?> get host => {
+    ...super.host,
+    'roots': [library],
+  };
 }
 
 class EmptyBuiltinFixture {
   EmptyBuiltinFixture() {
-    final config =
-        jsonDecode(
-              File(
-                '../../crates/core/resources/sources.json',
-              ).readAsStringSync(),
-            )
-            as Map<String, dynamic>;
+    final config = jsonDecode(
+      File('../../crates/core/resources/sources.json').readAsStringSync(),
+    ) as Map<String, dynamic>;
     final scripts = config['bundled_scripts'] as Map<String, dynamic>;
     for (final raw in config['sources'] as List) {
       final entry = Map<String, dynamic>.from(raw as Map);
@@ -54,9 +53,8 @@ Directory prepareLibrary(String path) {
     (1227890, 'Summer Memories', 'Summer Memories'),
     (2303800, 'My Life as a Cult Leader', 'My Life as a Cult Leader'),
   ]) {
-    Directory(
-      '${library.path}/steamapps/common/$dir',
-    ).createSync(recursive: true);
+    Directory('${library.path}/steamapps/common/$dir')
+        .createSync(recursive: true);
     File('${library.path}/steamapps/appmanifest_$appid.acf').writeAsStringSync(
       '"AppState" { "appid" "$appid" "name" "$name" "installdir" "$dir" "StateFlags" "4" }',
     );
@@ -87,7 +85,7 @@ void main() {
       final fixture = EmptyBuiltinFixture();
 
       await tester.runAsync(() async {
-        expect(await client.call('list_sources'), isEmpty);
+        expect((await client.call('list_sources') as Map)['sources'], isEmpty);
       });
 
       final importedIds = <String>{};
@@ -100,8 +98,9 @@ void main() {
                 builder: (context) => TextButton(
                   onPressed: () => showDialog<void>(
                     context: context,
-                    builder: (_) =>
-                        ScriptSourceEditor(onSave: (params) async => submitted = params),
+                    builder: (_) => ScriptSourceEditor(
+                      onSave: (params) async => submitted = params,
+                    ),
                   ),
                   child: const Text('open-editor'),
                 ),
@@ -124,8 +123,8 @@ void main() {
         expect(submitted!.containsKey('source_id'), isFalse);
 
         final saved = await tester.runAsync(() async {
-          final added = await client.call('import_script_source', submitted!)
-              as Map;
+          final added =
+              await client.call('import_script_source', submitted!) as Map;
           final assignedId = (added['rule'] as Map)['id'] as String;
           importedIds.add(assignedId);
           return client.call('get_script_source', {'source_id': assignedId});
@@ -134,8 +133,10 @@ void main() {
         expect(saved['rule']['adapter'], 'lua', reason: entry.key);
       }
 
-      final listed = await tester.runAsync(() => client.call('list_sources'))
-          as List;
+      final listed =
+          (await tester.runAsync(() => client.call('list_sources'))
+                  as Map)['sources']
+              as List;
       expect(
         listed.map((source) => (source as Map)['id']).toSet(),
         importedIds,
@@ -165,16 +166,21 @@ void main() {
       );
       final fixture = EmptyBuiltinFixture();
 
-      Future<dynamic> task(String method, [Map<String, Object?> args = const {}]) async {
+      Future<dynamic> task(
+        String method, [
+        Map<String, Object?> args = const {},
+      ]) async {
         final run = CoreTask.start(client, method, args);
         await run.done;
         if (run.error != null) {
-          throw StateError('$method failed: ${run.error!.code} ${run.error!.detail}');
+          throw StateError(
+            '$method failed: ${run.error!.code} ${run.error!.detail}',
+          );
         }
         return run.result;
       }
 
-      expect(await client.call('list_sources'), isEmpty);
+      expect((await client.call('list_sources') as Map)['sources'], isEmpty);
       final idsByKey = <String, String>{};
       for (final entry in fixture.entries.entries) {
         final added = await client.call('import_script_source', {
@@ -195,20 +201,20 @@ void main() {
       }
 
       final kaguraCnId = idsByKey['kagura-cn']!;
-      final original = (await task('update_source', {
-        'source_id': kaguraCnId,
-        'force': true,
-      }) as Map)['status'] as Map;
+      final original =
+          (await task('update_source', {'source_id': kaguraCnId, 'force': true})
+                  as Map)['status']
+              as Map;
       await client.call('remove_source', {'source_id': kaguraCnId});
       final reimported = await client.call('import_script_source', {
         'api_version': 1,
         'code': fixture.entries['kagura-cn']!,
       }) as Map;
       final copyId = (reimported['rule'] as Map)['id'] as String;
-      final copy = (await task('update_source', {
-        'source_id': copyId,
-        'force': true,
-      }) as Map)['status'] as Map;
+      final copy =
+          (await task('update_source', {'source_id': copyId, 'force': true})
+                  as Map)['status']
+              as Map;
       expect(copy['entry_count'], original['entry_count']);
       expect(copy['code'], original['code']);
 

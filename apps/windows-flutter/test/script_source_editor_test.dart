@@ -61,8 +61,7 @@ class ScriptClient extends FixtureClient {
     calls.add(method);
     if (method == 'get_script_source_prompt') {
       return {
-        'prompt':
-            '请先阅读 https://raw.githubusercontent.com/Mabinogi-Cichol/patchhub/main/docs/custom-subscription-sources.md',
+        'prompt': '请先阅读 https://raw.githubusercontent.com/Mabinogi-Cichol/patchhub/main/docs/custom-subscription-sources.md',
       };
     }
     if (method == 'get_script_source') {
@@ -94,15 +93,15 @@ class ScriptClient extends FixtureClient {
         'code': args['code'],
         'sha256': 'a' * 64,
       };
-      return {
-        'rule': rule,
-        'name': '脚本发行商示例',
-        'settings_revision': 3,
-      };
+      return {'rule': rule, 'name': '脚本发行商示例', 'settings_revision': 3};
     }
     if (method == 'list_sources') {
       if (rejectRefresh) throw StateError('列表读取失败');
-      return document == null ? [] : [source];
+      return {
+        'settings_revision': 3,
+        'automatic_updates': {'on_open': [], 'periodic': []},
+        'sources': document == null ? [] : [source],
+      };
     }
     if (method == 'project_instances') {
       return {'settings_revision': 3, 'instances': []};
@@ -137,12 +136,7 @@ class _FakeUpdateProcess implements Process {
                 'result': {
                   'source_id': params['source_id'],
                   'settings_revision': 3,
-                  'status': {
-                    'checked_at': 1,
-                    'cached_at': 1,
-                    'entry_count': 0,
-                    'code': 'ok',
-                  },
+                  'status': {'checked_at': 1, 'cached_at': 1, 'entry_count': 0, 'code': 'ok'},
                   'revision': 1,
                   'complete': true,
                   'affected_appids': <int>[],
@@ -195,7 +189,13 @@ class SourceAdminClient extends FixtureClient {
     Map<String, Object?> args = const {},
   ]) async {
     calls.add(method);
-    if (method == 'list_sources') return sources;
+    if (method == 'list_sources') {
+      return {
+        'settings_revision': 4,
+        'automatic_updates': {'on_open': [], 'periodic': []},
+        'sources': sources,
+      };
+    }
     if (method == 'get_script_source') {
       final source = sources.firstWhere(
         (item) => item['id'] == args['source_id'],
@@ -262,74 +262,81 @@ Future<void> enterCode(WidgetTester tester, String code) async {
 
 void main() {
   final emptyCore = Platform.environment['PATCHHUB_EMPTY_WINDOWS_CORE'];
-  testWidgets('five bundled sources import by pasting only Lua through empty Core', (
-    tester,
-  ) async {
-    final sandbox = Directory.systemTemp.createTempSync(
-      'patchhub-empty-editor-',
-    );
-    addTearDown(() => sandbox.deleteSync(recursive: true));
-    final client = CoreClient(
-      CorePaths(binary: emptyCore!, stateDirectory: sandbox.path),
-      WireProtocol(
-        jsonDecode(File('assets/protocol-v5.schema.json').readAsStringSync())
-            as Map<String, dynamic>,
-      ),
-    );
-    const resource = '../../crates/core/resources';
-    final config =
-        jsonDecode(File('$resource/sources.json').readAsStringSync()) as Map;
-    final files = config['bundled_scripts'] as Map;
-    expect(await tester.runAsync(() => client.call('list_sources')), isEmpty);
+  testWidgets(
+    'five bundled sources import by pasting only Lua through empty Core',
+    (tester) async {
+      final sandbox = Directory.systemTemp.createTempSync(
+        'patchhub-empty-editor-',
+      );
+      addTearDown(() => sandbox.deleteSync(recursive: true));
+      final client = CoreClient(
+        CorePaths(binary: emptyCore!, stateDirectory: sandbox.path),
+        WireProtocol(
+          jsonDecode(File('assets/protocol-v5.schema.json').readAsStringSync())
+              as Map<String, dynamic>,
+        ),
+      );
+      const resource = '../../crates/core/resources';
+      final config =
+          jsonDecode(File('$resource/sources.json').readAsStringSync()) as Map;
+      final files = config['bundled_scripts'] as Map;
+      expect(
+        (await tester.runAsync(() => client.call('list_sources'))
+            as Map)['sources'],
+        isEmpty,
+      );
 
-    for (final entry in (config['sources'] as List).cast<Map>()) {
-      final code = File('$resource/source-scripts/${files[entry['adapter']]}')
-          .readAsStringSync();
-      late Future<Map<String, dynamic>> saved;
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Builder(
-            builder: (context) => Scaffold(
-              body: TextButton(
-                onPressed: () => showDialog<void>(
-                  context: context,
-                  builder: (_) => ScriptSourceEditor(
-                    onSave: (params) async {
-                      saved = client
-                          .call('import_script_source', params)
-                          .then((v) => v as Map<String, dynamic>);
-                      await saved;
-                    },
+      for (final entry in (config['sources'] as List).cast<Map>()) {
+        final code = File('$resource/source-scripts/${files[entry['adapter']]}')
+            .readAsStringSync();
+        late Future<Map<String, dynamic>> saved;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Builder(
+              builder: (context) => Scaffold(
+                body: TextButton(
+                  onPressed: () => showDialog<void>(
+                    context: context,
+                    builder: (_) => ScriptSourceEditor(
+                      onSave: (params) async {
+                        saved = client
+                            .call('import_script_source', params)
+                            .then((v) => v as Map<String, dynamic>);
+                        await saved;
+                      },
+                    ),
                   ),
+                  child: const Text('打开'),
                 ),
-                child: const Text('打开'),
               ),
             ),
           ),
-        ),
+        );
+        await tester.tap(find.text('打开'));
+        await tester.pumpAndSettle();
+        await enterCode(tester, code);
+        late Map<String, dynamic> imported;
+        await tester.runAsync(() async {
+          await tester.tap(find.text('保存并导入'));
+          imported = await saved;
+        });
+        await tester.pumpAndSettle();
+        expect(find.byType(ScriptSourceEditor), findsNothing);
+        final assignedId = (imported['rule'] as Map)['id'] as String;
+        final record = await tester.runAsync(
+          () => client.call('get_script_source', {'source_id': assignedId}),
+        ) as Map;
+        expect(record['rule']['adapter'], 'lua');
+        expect(record['code'], code);
+      }
+      expect(
+        (await tester.runAsync(() => client.call('list_sources'))
+            as Map)['sources'],
+        hasLength(5),
       );
-      await tester.tap(find.text('打开'));
-      await tester.pumpAndSettle();
-      await enterCode(tester, code);
-      late Map<String, dynamic> imported;
-      await tester.runAsync(() async {
-        await tester.tap(find.text('保存并导入'));
-        imported = await saved;
-      });
-      await tester.pumpAndSettle();
-      expect(find.byType(ScriptSourceEditor), findsNothing);
-      final assignedId = (imported['rule'] as Map)['id'] as String;
-      final record = await tester.runAsync(
-        () => client.call('get_script_source', {'source_id': assignedId}),
-      ) as Map;
-      expect(record['rule']['adapter'], 'lua');
-      expect(record['code'], code);
-    }
-    expect(
-      await tester.runAsync(() => client.call('list_sources')),
-      hasLength(5),
-    );
-  }, skip: emptyCore == null);
+    },
+    skip: emptyCore == null,
+  );
 
   testWidgets('copy AI prompt button loads prompt and copies it to clipboard', (
     tester,
@@ -556,10 +563,7 @@ void main() {
         (client.startedTasks.single['params'] as Map)['source_id'],
         'patches-vendor-example',
       );
-      expect(
-        (client.startedTasks.single['params'] as Map)['force'],
-        isTrue,
-      );
+      expect((client.startedTasks.single['params'] as Map)['force'], isTrue);
       expect(find.textContaining('脚本已导入，正在进行初次订阅更新'), findsOneWidget);
       await tester.pump(const Duration(seconds: 5));
       await tester.pumpAndSettle();

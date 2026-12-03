@@ -107,9 +107,8 @@ class _InstallDialogState extends State<InstallDialog> {
     }
     setState(() => refreshing = true);
     try {
-      if (!await widget.model.refresh()) {
-        refreshError = widget.model.error ?? '状态读取未完成';
-      }
+      final result = await widget.model.installationRefresh(widget.task);
+      refreshError = result.projectionError ?? result.recordsError;
     } catch (failure) {
       refreshError = failure;
     }

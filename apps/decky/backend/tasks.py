@@ -73,8 +73,9 @@ class Task:
 
 
 class TaskManager:
-    def __init__(self, state_dir=None):
+    def __init__(self, state_dir=None, on_install_terminal=None):
         self.tasks = {}
+        self.on_install_terminal = on_install_terminal
         self.path = Path(state_dir) / "tasks.json" if state_dir else None
         self.requests = {}
         if self.path and self.path.exists():
@@ -158,6 +159,8 @@ class TaskManager:
                         error_origin="domain" if domain else "host")
         finally:
             current_task.reset(token)
+            if task.value["kind"] == "install" and self.on_install_terminal:
+                self.on_install_terminal()
             try:
                 self._save()
             except (OSError, ValueError):

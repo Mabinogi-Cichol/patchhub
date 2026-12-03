@@ -14,27 +14,44 @@ class StartupClient extends ProcessFixtureClient {
     String method, [
     Map<String, Object?> args = const {},
   ]) async {
-    if (method == 'scan') return {'installs': [], 'diagnostics': []};
+    if (method == 'scan') {
+      return {
+        'pending_match_instances': <String>[],
+        'installs': [],
+        'diagnostics': [],
+      };
+    }
     if (method == 'list_transactions') return <Map<String, dynamic>>[];
     if (method == 'list_sources') {
-      return <Map<String, dynamic>>[
-        {
-          'id': 'new',
-          'enabled': true,
-          'role': 'publisher',
-          'status': 'not_refreshed',
-          'interval_hours': 0,
-          'next_due_at': null,
+      return {
+        'settings_revision': 1,
+        'automatic_updates': {
+          'on_open': [
+            {'source_id': 'new', 'force': true},
+          ],
+          'periodic': [
+            {'source_id': 'due', 'force': false},
+          ],
         },
-        {
-          'id': 'due',
-          'enabled': true,
-          'role': 'publisher',
-          'status': 'cached',
-          'interval_hours': 168,
-          'next_due_at': 1,
-        },
-      ];
+        'sources': <Map<String, dynamic>>[
+          {
+            'id': 'new',
+            'enabled': true,
+            'role': 'publisher',
+            'status': 'not_refreshed',
+            'interval_hours': 0,
+            'next_due_at': null,
+          },
+          {
+            'id': 'due',
+            'enabled': true,
+            'role': 'publisher',
+            'status': 'cached',
+            'interval_hours': 168,
+            'next_due_at': 1,
+          },
+        ],
+      };
     }
     return super.call(method, args);
   }
@@ -50,7 +67,13 @@ class SettingsClient extends FixtureClient {
   ]) async {
     calls.add(method);
     if (method == 'set_source_enabled') return {'settings_revision': 71};
-    if (method == 'list_sources') return <Map<String, dynamic>>[];
+    if (method == 'list_sources') {
+      return {
+        'settings_revision': 71,
+        'automatic_updates': {'on_open': [], 'periodic': []},
+        'sources': <Map<String, dynamic>>[],
+      };
+    }
     if (method == 'project_instances') {
       if (projectFails) throw StateError('投影读取失败');
       return {'settings_revision': 71, 'instances': []};
@@ -85,71 +108,6 @@ void main() {
       await Future<void>.delayed(Duration.zero);
     },
   );
-  test('scheduler only starts due enabled publisher indexes, without duplicate jobs', () {
-    Map<String, dynamic> source(
-      String id, {
-      bool enabled = true,
-      String role = 'publisher',
-      int interval = 3,
-      int? due = 99,
-    }) => {
-      'id': id,
-      'enabled': enabled,
-      'role': role,
-      'interval_hours': interval,
-      'next_due_at': due,
-    };
-    expect(
-      dueSources(
-        [
-          source('due'),
-          source('disabled', enabled: false),
-          source('hgamer', role: 'fallback_indexer'),
-          source('manual', interval: 0),
-          source('future', due: 101),
-          source('running'),
-          source('unknown', due: null),
-        ],
-        100,
-        (id) => id == 'running',
-      ),
-      ['due'],
-    );
-  });
-  test('opening includes unrefreshed publishers with periodic updates off, once per open', () {
-    Map<String, dynamic> source(
-      String id, {
-      bool enabled = true,
-      String role = 'publisher',
-      String status = 'not_refreshed',
-    }) => {
-      'id': id,
-      'enabled': enabled,
-      'role': role,
-      'status': status,
-      'interval_hours': 0,
-      'next_due_at': null,
-    };
-    final sources = [
-      source('builtin'),
-      source('custom'),
-      source('busy'),
-      source('disabled', enabled: false),
-      source('fallback', role: 'fallback_indexer'),
-      source('updated', status: 'source_refreshed'),
-      source('failed', status: 'source_refresh_failed'),
-    ];
-    expect(dueSources(sources, 100, (id) => id == 'busy', onOpen: true), [
-      'builtin',
-      'custom',
-    ]);
-    expect(dueSources(sources, 100, (_) => false), isEmpty);
-    expect(dueSources(sources, 100, (_) => false, onOpen: true), [
-      'builtin',
-      'custom',
-      'busy',
-    ]);
-  });
   test(
     'saved revision survives projection failure and remains visibly distinct',
     () async {

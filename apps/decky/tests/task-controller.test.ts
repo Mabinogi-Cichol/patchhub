@@ -6,8 +6,18 @@ function snapshot(state: TaskSnapshot["state"] = "running"): TaskSnapshot {
   return { task_id: "task-1", kind: "install", state, stage: "downloading", bytes_done: 5,
     total_bytes: 10, files_done: 0, total_files: null, current_file: null, archive_bytes: null,
     elapsed_seconds: 1, speed_bps: 5, eta_seconds: 1, result: null, error: null,
-    instance_id: "game", release_id: "patch" };
+    instance_id: "game", release_id: "patch", owner: "native" };
 }
+test("remote and legacy running tasks are never adopted or cancelled", async () => {
+  let cancelled = 0;
+  const controller = createTaskController(api({ list: async () => [
+    { ...snapshot(), owner: undefined }, { ...snapshot(), task_id: "remote", owner: "remote" },
+  ], cancel: async () => { cancelled++; return snapshot("cancelled"); } }));
+  await controller.resume();
+  controller.dismount();
+  assert.equal(controller.getSnapshot(), null);
+  assert.equal(cancelled, 0);
+});
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>(r => { resolve = r; });

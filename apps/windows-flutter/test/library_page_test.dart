@@ -32,10 +32,18 @@ class FixtureClient extends CoreClient {
     Map<String, Object?> args = const {},
   ]) async {
     if (fail) throw const CoreError('scan_failed', '磁盘不可访问');
+    if (method == 'list_sources') {
+      return {
+        'settings_revision': 1,
+        'automatic_updates': {'on_open': [], 'periodic': []},
+        'sources': <Map<String, dynamic>>[],
+      };
+    }
     if (method != 'scan') return <Map<String, dynamic>>[];
     scans++;
     return {
       'diagnostics': [],
+      'pending_match_instances': <String>[],
       'installs': [
         {
           'game': {
@@ -66,6 +74,7 @@ void main() {
       addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
       final client = FixtureClient();
       final model = AppModel(client);
+      await tester.runAsync(model.initialize);
       await tester.pumpWidget(PatchHubApp(home: LibraryPage(model: model)));
       await tester.pumpAndSettle();
       await tester.tap(find.text('查看全部游戏'));
@@ -128,6 +137,7 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
       final client = FixtureClient();
       final model = AppModel(client);
+      await tester.runAsync(model.initialize);
       await tester.pumpWidget(PatchHubApp(home: LibraryPage(model: model)));
       await tester.pumpAndSettle();
       expect(find.text('未匹配游戏'), findsNothing);
@@ -156,6 +166,7 @@ void main() {
       addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
       final client = FixtureClient();
       final model = AppModel(client);
+      await tester.runAsync(model.initialize);
       final preview = GlobalKey();
       await tester.pumpWidget(
         RepaintBoundary(

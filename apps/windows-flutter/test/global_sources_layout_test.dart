@@ -34,7 +34,13 @@ class NameClient extends FixtureClient {
       name = (args['name'] as String).trim();
       return {'settings_revision': 2, 'source_id': 'patchmoe', 'name': name};
     }
-    if (method == 'list_sources') return [source];
+    if (method == 'list_sources') {
+      return {
+        'settings_revision': 2,
+        'automatic_updates': {'on_open': [], 'periodic': []},
+        'sources': [source],
+      };
+    }
     return super.call(method, args);
   }
 }

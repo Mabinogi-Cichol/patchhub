@@ -622,7 +622,7 @@ mod tests {
     }
 
     #[test]
-    fn local_archive_task_installs_and_emits_null_selection_identity() {
+    fn local_archive_task_installs_and_projects_commit_without_candidate() {
         use std::{cell::RefCell, fs, io::Write, rc::Rc};
         let temp = tempfile::tempdir().unwrap();
         let library = temp.path().join("Steam");
@@ -670,6 +670,32 @@ mod tests {
         for event in events.iter() {
             assert!(event["selection_id"].is_null());
             patchhub_protocol::validate_event(event, "local-install").unwrap();
+        }
+        fs::remove_file(uploads.join(format!("{upload_id}.zip"))).unwrap();
+        let installation = json!({
+            "source_patch_verified":false,
+            "local_archive":{
+                "transaction_id":response["result"]["transaction_id"],
+                "completed_at":response["result"]["updated_at"]
+            }
+        });
+        for (method, row) in [
+            ("scan", "/result/installs/0"),
+            ("project_instances", "/result/instances/0"),
+        ] {
+            let mut params = json!({"host":request["params"]["host"]});
+            if method == "project_instances" {
+                params["instance_ids"] = json!([game.instance_id]);
+            }
+            let request = json!({
+                "protocol_version":5,"request_id":"read-local-install","method":method,
+                "params":params
+            });
+            let response = respond(&serde_json::to_vec(&request).unwrap());
+            assert_eq!(response["ok"], true, "{response}");
+            let row = response.pointer(row).unwrap();
+            assert_eq!(row["installation"], installation);
+            assert_eq!(row["patches"], json!([]));
         }
     }
 

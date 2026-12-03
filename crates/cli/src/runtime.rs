@@ -465,7 +465,13 @@ pub fn execute_controlled(
         state_safe(&state)?;
         let paths = installer::InstallerPaths::new(&state);
         return match method {
-            "list_transactions" => value(install::list_transactions_at(paths.root()).map_err(err)?),
+            "list_transactions" => value(
+                install::list_transactions_at(paths.root())
+                    .map_err(err)?
+                    .into_iter()
+                    .map(install::TransactionRecord::from)
+                    .collect::<Vec<_>>(),
+            ),
             _ => {
                 let host = installer::service::ValidatedHostContext::new(
                     &state,
@@ -493,21 +499,8 @@ pub fn execute_controlled(
         return install_patch(&params, &report, platform, cancel);
     }
     let projection_now = clock::now().map_err(err)?;
-    let transactions = params
-        .state_dir
-        .as_ref()
-        .map(|state| install::TransactionSnapshot::load_ro(state, &report))
-        .transpose()
-        .map_err(err)?
-        .unwrap_or_default();
-    let queries: Vec<_> = report.installs.iter().map(game_query).collect();
-    let source_snapshot = params
-        .state_dir
-        .as_ref()
-        .map(|state| sources::snapshot::SourceSnapshot::load(state, &queries, projection_now))
-        .transpose()
-        .map_err(err)?
-        .flatten();
+    let state =
+        projection::ProjectionState::load_ro(params.state_dir.as_deref(), &report, projection_now)?;
     let capabilities = projection::HostCapabilities {
         zip: projection::LinkCapability {
             available: installer::host_identity_blocker().is_none(),
@@ -526,8 +519,8 @@ pub fn execute_controlled(
     };
     let inputs = projection::ProjectionInputs {
         steam: &report,
-        sources: source_snapshot.as_ref(),
-        transactions: &transactions,
+        sources: state.sources.as_ref(),
+        transactions: &state.transactions,
         roots: &roots,
         now: projection_now,
         platform,
@@ -537,9 +530,8 @@ pub fn execute_controlled(
     if method == "project_instances" {
         let instances =
             projection::project_batch(&inputs, &params.instance_ids).map_err(projection_error)?;
-        let instances = attach_match_discovery(instances, params.state_dir.as_deref())?;
         return Ok(json!({
-            "settings_revision": source_snapshot
+            "settings_revision": state.sources
                 .as_ref()
                 .map(|snapshot| snapshot.settings_revision()),
             "instances": instances,
@@ -573,38 +565,7 @@ pub fn execute_controlled(
             .map_err(projection_error)?,
         );
     }
-    let mut projected = projection::scan(inputs).map_err(projection_error)?;
-    projected.installs = attach_match_discovery(projected.installs, params.state_dir.as_deref())?;
-    value(projected)
-}
-
-/// Replaces each projection's discovery snapshot with the persisted match
-/// record. This never touches the network or creates source state; a missing
-/// record is `pending` with no candidates.
-fn attach_match_discovery(
-    mut installs: Vec<projection::InstanceProjection>,
-    state_dir: Option<&Path>,
-) -> Result<Vec<projection::InstanceProjection>, DomainError> {
-    let Some(state_dir) = state_dir else {
-        return Ok(installs);
-    };
-    for install in &mut installs {
-        let summary =
-            sources::matching::match_summary_at(state_dir, install.game.appid).map_err(err)?;
-        install.discovery = Some(match summary {
-            Some(match_result) => sources::GameDiscovery {
-                status: match_status(&match_result.status),
-                candidates: match_result.candidates,
-                diagnostics: match_result.diagnostics,
-            },
-            None => sources::GameDiscovery {
-                status: "pending".to_string(),
-                candidates: Vec::new(),
-                diagnostics: Vec::new(),
-            },
-        });
-    }
-    Ok(installs)
+    value(projection::scan(inputs).map_err(projection_error)?)
 }
 
 fn match_status(status: &sources::GameMatchStatus) -> String {
@@ -749,6 +710,7 @@ fn match_update_value(result: &sources::GameMatch, revision: u64) -> Value {
         "status": match_status(&result.status),
         "candidates": result.candidates,
         "diagnostics": result.diagnostics,
+        "source_revisions": result.source_revisions,
         "settings_revision": revision,
     })
 }
@@ -807,7 +769,7 @@ fn execute_source_method(
     report: &steam::ScanReport,
 ) -> Result<Value, DomainError> {
     match method {
-        "list_sources" => value(open_sources(params)?.registry().list_sources()),
+        "list_sources" => value(open_sources(params)?.registry().list_snapshot()),
         "list_game_sources" => {
             let game = game_from_params(params, report)?;
             value(open_sources(params)?.registry().list_game_sources(&game))
@@ -1428,7 +1390,8 @@ mod sources_tests {
             },
         )
         .unwrap();
-        let array = result.as_array().unwrap();
+        assert!(result["settings_revision"].is_u64());
+        let array = result["sources"].as_array().unwrap();
         let config = bundled_rules();
         assert_eq!(array.len(), config.sources.len());
         for rule in config.sources {
@@ -1464,8 +1427,12 @@ mod sources_tests {
         assert_eq!(result["source_id"], "patchmoe");
         assert_eq!(result["settings_revision"], 2);
         let sources = execute("list_sources", params.clone()).unwrap();
-        assert_eq!(sources[0]["name"], "自定义发行商");
-        assert_eq!(sources[0]["pages"][0], "https://www.patch.moe/?flag=1");
+        assert_eq!(sources["settings_revision"], result["settings_revision"]);
+        assert_eq!(sources["sources"][0]["name"], "自定义发行商");
+        assert_eq!(
+            sources["sources"][0]["pages"][0],
+            "https://www.patch.moe/?flag=1"
+        );
         assert_eq!(
             execute(
                 "set_source_name",
@@ -1507,7 +1474,7 @@ mod sources_tests {
             },
         )
         .unwrap();
-        let kagura = list
+        let kagura = list["sources"]
             .as_array()
             .unwrap()
             .iter()
@@ -1553,15 +1520,25 @@ mod sources_tests {
         let temp = tempfile::tempdir().unwrap();
         let state = temp.path().join("state");
         save_match_record(&state, 42, Some(sources::FallbackMatchStatus::NoMatch));
-        let result = execute(
-            "scan",
+        let params = Params {
+            roots: vec![fixture_root(temp.path())],
+            state_dir: Some(state),
+            ..Default::default()
+        };
+        let result = execute("scan", params.clone()).unwrap();
+        let instance = &result["installs"][0];
+        let instance_id = instance["game"]["instance_id"].as_str().unwrap();
+        let focused = execute(
+            "project_instances",
             Params {
-                roots: vec![fixture_root(temp.path())],
-                state_dir: Some(state),
-                ..Default::default()
+                instance_ids: vec![instance_id.to_owned()],
+                ..params
             },
         )
         .unwrap();
+        assert_eq!(&focused["instances"][0], instance);
+        assert_eq!(focused["settings_revision"], result["settings_revision"]);
+        assert_eq!(result["pending_match_instances"], json!([]));
         assert_eq!(result["installs"][0]["discovery"]["status"], "no_match");
         assert!(result["installs"][0]["discovery"]["candidates"].is_array());
         assert_eq!(
@@ -1588,6 +1565,10 @@ mod sources_tests {
             .as_array()
             .unwrap()
             .is_empty());
+        assert_eq!(
+            result["pending_match_instances"],
+            json!([result["installs"][0]["game"]["instance_id"]])
+        );
         assert!(!state.exists(), "scan must stay read-only");
     }
 
@@ -1866,7 +1847,7 @@ mod sources_tests {
             },
         )
         .unwrap();
-        let patchmoe = list
+        let patchmoe = list["sources"]
             .as_array()
             .unwrap()
             .iter()
@@ -2087,7 +2068,7 @@ mod sources_tests {
             },
         )
         .unwrap();
-        let array = result.as_array().unwrap();
+        let array = result["sources"].as_array().unwrap();
         assert!(array
             .iter()
             .all(|source| matches!(source["origin"].as_str(), Some("builtin" | "added"))));

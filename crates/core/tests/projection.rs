@@ -274,6 +274,8 @@ fn selection_instance_live_bytes_and_superseded_binding() {
     )
     .unwrap();
     assert_eq!(row.patches[0].detection.status, "installed_managed");
+    assert!(row.installation.source_patch_verified);
+    assert_eq!(row.installation.local_archive, None);
     fs::write(game.install_path.join("data.txt"), b"modified").unwrap();
     let row = project_instance(
         &inputs(&steam, Some(&source), &tx, &caps, &cancel),
@@ -281,6 +283,7 @@ fn selection_instance_live_bytes_and_superseded_binding() {
     )
     .unwrap();
     assert_eq!(row.patches[0].detection.status, "partial_or_conflict");
+    assert!(!row.installation.source_patch_verified);
     assert_eq!(row.patches[0].detection.files[0].status, "mismatch");
     fs::remove_file(game.install_path.join("data.txt")).unwrap();
     let row = project_instance(
@@ -303,6 +306,90 @@ fn selection_instance_live_bytes_and_superseded_binding() {
         .unwrap();
         assert_eq!(row.patches[0].detection.status, "unknown");
     }
+}
+
+#[test]
+fn local_archive_is_an_instance_commit_without_reading_current_files() {
+    let (_temp, mut steam) = fixture();
+    let mut second = steam.installs[0].clone();
+    second.instance_id = "other-library".into();
+    steam.installs.push(second);
+    let game = &steam.installs[0];
+    let (mut local, _) = records(game, "unused", "committed", 20, "not-present.txt");
+    local.direct = true;
+    local.selection_id = None;
+    let local_id = local.transaction_id.clone();
+    let local_plan = || {
+        let (_, mut plan) = records(game, "unused", "committed", 20, "not-present.txt");
+        plan.plan_id = local_id.clone();
+        plan
+    };
+    let expected = Some(LocalArchiveCommit {
+        transaction_id: local.transaction_id.clone(),
+        completed_at: local.updated_at,
+    });
+    let caps = HostCapabilities::default();
+    let cancel = AtomicBool::new(false);
+    let project = |snapshot: &TransactionSnapshot| {
+        project_instance(
+            &inputs(&steam, None, snapshot, &caps, &cancel),
+            &game.instance_id,
+        )
+        .unwrap()
+    };
+
+    let (mut failed, _) = records(game, "unused", "failed", 40, "not-present.txt");
+    failed.direct = true;
+    failed.selection_id = None;
+    let snapshot =
+        TransactionSnapshot::from_records(vec![local.clone(), failed], vec![local_plan()]);
+    let row = project(&snapshot);
+    assert_eq!(row.installation.local_archive, expected);
+    assert!(!row.installation.source_patch_verified);
+    assert!(row.patches.is_empty());
+    let report = scan(inputs(&steam, None, &snapshot, &caps, &cancel)).unwrap();
+    assert_eq!(report.installs[0].installation, row.installation);
+    assert_eq!(report.installs[1].game.appid, game.appid);
+    assert_eq!(report.installs[1].installation.local_archive, None);
+
+    for state in ["failed", "superseded", "uninstalled", "rolled_back"] {
+        let mut receipt = local.clone();
+        receipt.state = state.into();
+        let snapshot = TransactionSnapshot::from_records(vec![receipt], vec![local_plan()]);
+        assert_eq!(project(&snapshot).installation.local_archive, None);
+    }
+    let mut legacy = local.clone();
+    legacy.content_id = None;
+    let snapshot = TransactionSnapshot::from_records(vec![legacy], vec![local_plan()]);
+    assert_eq!(project(&snapshot).installation.local_archive, None);
+
+    let (mut newer, newer_plan) = records(game, "source-selection", "committed", 30, "data.txt");
+    newer.direct = true;
+    let snapshot = TransactionSnapshot::from_records(
+        vec![local.clone(), newer.clone()],
+        vec![local_plan(), newer_plan],
+    );
+    assert_eq!(project(&snapshot).installation.local_archive, None);
+
+    newer.updated_at = local.updated_at;
+    let snapshot =
+        TransactionSnapshot::from_records(vec![local.clone(), newer.clone()], vec![local_plan()]);
+    let row = project(&snapshot);
+    assert_eq!(row.installation.local_archive, None);
+    assert!(row
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "committed_transaction_ambiguous"));
+
+    newer.updated_at += 1;
+    newer.selection_id = None;
+    let snapshot = TransactionSnapshot::from_records(vec![local, newer], vec![local_plan()]);
+    let row = project(&snapshot);
+    assert_eq!(row.installation.local_archive, None);
+    assert!(row
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "committed_plan_unreadable"));
 }
 #[test]
 fn newest_unreadable_empty_or_unsafe_plan_is_unknown() {

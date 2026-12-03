@@ -32,10 +32,13 @@ class InstallFixtureModel extends AppModel {
   final bool failRefresh;
   int refreshCalls = 0;
   @override
-  Future<bool> refresh() async {
+  Future<InstallationRefreshResult> refreshInstallation(
+    Set<String> instanceIds,
+  ) async {
     refreshCalls++;
-    if (failRefresh) error = '模拟刷新失败';
-    return !failRefresh;
+    return InstallationRefreshResult(
+      projectionError: failRefresh ? '模拟刷新失败' : null,
+    );
   }
 }
 
@@ -106,7 +109,9 @@ void main() {
               onPressed: () => showInstallDialog(
                 context,
                 model: model,
-                task: model.tasks.startInstall({}),
+                task: model.tasks.startInstall({
+                  'instance_id': model.snapshot!.rows.single.id,
+                }),
                 game: '测试游戏',
                 patch: '测试补丁',
               ),
@@ -331,7 +336,9 @@ void main() {
   ) async {
     final model = InstallFixtureModel('cancel_wait');
     final task = (await tester.runAsync(() async {
-      final task = model.tasks.startInstall({});
+      final task = model.tasks.startInstall({
+        'instance_id': model.snapshot!.rows.single.id,
+      });
       await task.events.first;
       return task;
     }))!;

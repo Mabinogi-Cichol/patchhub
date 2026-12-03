@@ -1,5 +1,5 @@
 import { sourcePhaseLabel, sourceRefreshFailed } from "@patchhub/ui";
-import type { MatchGamesResult, MatchUpdateEvent, ProjectInstancesResult, SourceSubscription, SourceUpdateResult } from "@patchhub/ui";
+import type { MatchGamesResult, MatchUpdateEvent, ProjectInstancesResult, SourceListSnapshot, SourceSubscription, SourceUpdateResult } from "@patchhub/ui";
 
 // Host snapshots for the three v5 source task methods (update_source /
 // match_games / rematch_game). Decky has no push channel; the frontend polls
@@ -23,6 +23,7 @@ export type SourceTaskMatch = {
   candidates: MatchUpdateEvent["candidates"];
   diagnostics: MatchUpdateEvent["diagnostics"];
   settings_revision?: number | null;
+  source_revisions?: Record<string, number>;
 };
 
 export type SourceTaskSnapshot = {
@@ -41,7 +42,8 @@ export type SourceTaskSnapshot = {
 };
 
 export type SourceTaskApi = {
-  listSources(): Promise<SourceSubscription[]>;
+  listSources(): Promise<SourceListSnapshot>;
+  settingsRevision(): Promise<number>;
   updateSource(sourceId: string, force?: boolean): Promise<SourceTaskSnapshot>;
   matchGames(instances: string[] | null, nameHints: string[], forceDetails: boolean): Promise<SourceTaskSnapshot>;
   rematchGame(instance: string | null, appid: number | null, nameHints: string[]): Promise<SourceTaskSnapshot>;

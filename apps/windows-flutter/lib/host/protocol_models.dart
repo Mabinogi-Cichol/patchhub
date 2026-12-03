@@ -72,7 +72,9 @@ void _validateCapabilities(Map<String, dynamic> value) {
     'request_validation_version',
   ]) {
     if (contracts[key] !=
-        (key == 'request_validation_version' || key == 'projection_version'
+        (key == 'projection_version'
+            ? 4
+            : key == 'request_validation_version'
             ? 3
             : key == 'actions_version'
             ? 2
@@ -164,7 +166,7 @@ class WireProtocol {
     'project_instances': 'ProjectInstancesResult',
     'preview': 'PreviewReport',
     'install_patch': 'InstallerOutcome',
-    'list_transactions': 'Transactions',
+    'list_transactions': 'TransactionRecords',
     'recover': 'Transactions',
     'discard_plan': 'Transaction',
     'cleanup_cache': 'CleanupResult',
@@ -173,7 +175,7 @@ class WireProtocol {
     'cleanup_game_cache': 'CleanupResult',
     'backup_status': 'BackupInventory',
     'cleanup_backups': 'BackupCleanupResult',
-    'list_sources': 'Sources',
+    'list_sources': 'SourceListSnapshot',
     'list_game_sources': 'GameSources',
     'set_source_enabled': 'SourceEnabledResult',
     'set_source_name': 'SourceNameResult',

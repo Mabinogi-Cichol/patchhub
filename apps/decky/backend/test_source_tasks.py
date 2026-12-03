@@ -1,6 +1,7 @@
 """RPC boundaries for v5 source tasks, projection and installation isolation."""
 import asyncio
 import importlib.util
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -43,7 +44,8 @@ def pending_report(status="pending", sources=None):
         installed("matched", 124, "publisher_match"),
         {"game": {"instance_id": "uninstalled", "appid": 125, "availability": "not_installed"},
          "patches": [], "discovery": {"status": "pending", "candidates": [], "diagnostics": []}},
-    ], "sources": [PUBLISHER] if sources is None else sources, "settings_revision": 2}
+    ], "sources": [PUBLISHER] if sources is None else sources, "settings_revision": 2,
+        "pending_match_instances": ["local"] if status == "pending" else []}
 
 
 class SourceTasksRpcTests(unittest.IsolatedAsyncioTestCase):
@@ -66,7 +68,10 @@ class SourceTasksRpcTests(unittest.IsolatedAsyncioTestCase):
                                                          "interval_hours": 6}),
             set_name=AsyncMock(),
             reload_sources=AsyncMock(return_value=[dict(PUBLISHER)]),
+            reload_snapshot=AsyncMock(return_value={"settings_revision": 2, "sources": [dict(PUBLISHER)]}),
             list_sources=Mock(return_value=[dict(PUBLISHER)]),
+            next_read_sequence=Mock(return_value=1),
+            observe_revision=Mock(),
             prime=Mock(),
         )
         plugin.bridge = types.SimpleNamespace(
@@ -77,6 +82,30 @@ class SourceTasksRpcTests(unittest.IsolatedAsyncioTestCase):
         plugin.tasks = module.TaskManager()
         plugin.settings = types.SimpleNamespace(auto_cleanup=True)
         return plugin
+
+    async def test_shared_fixture_periodic_due_dedup_and_maintenance_gate(self):
+        path = Path(__file__).parents[3] / "packages/contracts/fixtures/automatic-source-scheduling.json"
+        fixture = json.loads(path.read_text(encoding="utf-8"))
+        plugin = self.plugin()
+        plugin.sources.reload_snapshot.return_value = {"settings_revision": 2, "automatic_updates": {"periodic": fixture["periodic"] + [{"source_id": "running", "force": False}]}}
+        plugin.sources.has_active_source_task = Mock(side_effect=lambda source_id: source_id in fixture["running"])
+        actual = []
+        plugin.sources.start_update_source = Mock(side_effect=lambda source_id, force=False: actual.append({"source_id": source_id, "force": force}))
+        await plugin._check_due_sources()
+        self.assertEqual(actual, fixture["periodic"])
+        actual.clear()
+        plugin._app_update_gate = True
+        plugin.sources.reload_snapshot.reset_mock()
+        await plugin._check_due_sources()
+        self.assertEqual(actual, [])
+        plugin.sources.reload_snapshot.assert_not_awaited()
+        plugin._app_update_gate = False
+        async def enter_maintenance():
+            plugin._app_update_gate = True
+            return {"settings_revision": 2, "automatic_updates": {"periodic": fixture["periodic"]}}
+        plugin.sources.reload_snapshot.side_effect = enter_maintenance
+        await plugin._check_due_sources()
+        self.assertEqual(actual, [])
 
     async def test_update_source_and_match_tasks_delegate_immediately(self):
         plugin = self.plugin()
@@ -147,7 +176,7 @@ class SourceTasksRpcTests(unittest.IsolatedAsyncioTestCase):
             # Source tasks and reads stay available while the installer runs.
             await plugin.update_source("patchmoe")
             await plugin.project_instances(["local"])
-            self.assertEqual((await plugin.list_sources())[0]["id"], "patchmoe")
+            self.assertEqual((await plugin.list_sources())["sources"][0]["id"], "patchmoe")
         finally:
             task.request_cancel()
             finish.set()
@@ -192,20 +221,20 @@ class SourceTasksRpcTests(unittest.IsolatedAsyncioTestCase):
     async def test_scan_skips_incremental_match_without_pending_rows_or_enabled_publisher(self):
         matched = self.plugin()
         matched.bridge.scan.return_value = {"installs": [installed("local", 123, "publisher_match")],
-                                            "sources": [PUBLISHER], "settings_revision": 2}
+                                            "sources": [PUBLISHER], "settings_revision": 2, "pending_match_instances": []}
         await matched.scan()
         matched.sources.start_match_games.assert_not_called()
 
         disabled = self.plugin()
         disabled.sources.list_sources.return_value = [{**PUBLISHER, "enabled": False}]
-        disabled.bridge.scan.return_value = pending_report()
+        disabled.bridge.scan.return_value = {**pending_report(), "pending_match_instances": []}
         await disabled.scan()
         disabled.sources.start_match_games.assert_not_called()
 
         fallback_only = self.plugin()
         fallback_only.sources.list_sources.return_value = [
             {**PUBLISHER, "id": "hgamer", "role": "fallback_indexer"}]
-        fallback_only.bridge.scan.return_value = pending_report()
+        fallback_only.bridge.scan.return_value = {**pending_report(), "pending_match_instances": []}
         await fallback_only.scan()
         fallback_only.sources.start_match_games.assert_not_called()
 
@@ -236,7 +265,7 @@ class SourceTasksRpcTests(unittest.IsolatedAsyncioTestCase):
                 if method == "get_capabilities":
                     return response("get_capabilities")["result"]
                 if method == "list_sources":
-                    return [dict(PUBLISHER)]
+                    return {"settings_revision": 2, "sources": [dict(PUBLISHER)]}
                 raise AssertionError(method)
 
             async def _call(self, method, params, on_event=None, cancel=None,

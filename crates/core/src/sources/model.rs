@@ -195,6 +195,14 @@ pub struct SourceSummary {
     pub next_due_at: Option<u64>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, ts_rs::TS)]
+#[serde(deny_unknown_fields)]
+pub struct SourceListSnapshot {
+    pub settings_revision: u64,
+    pub sources: Vec<SourceSummary>,
+    pub automatic_updates: super::schedule::AutomaticSourceUpdates,
+}
+
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema, ts_rs::TS, serde::Deserialize)]
 pub struct GameSourceSummary {
     #[serde(flatten)]
@@ -210,6 +218,19 @@ pub struct GameDiscovery {
     pub status: String,
     pub candidates: Vec<SourceCandidate>,
     pub diagnostics: Vec<Diagnostic>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source_revisions: Option<BTreeMap<String, u64>>,
+}
+impl GameDiscovery {
+    pub(crate) fn pending() -> Self {
+        Self {
+            status: "pending".into(),
+            candidates: Vec::new(),
+            diagnostics: Vec::new(),
+            source_revisions: None,
+        }
+    }
 }
 
 /// Output of `matches()`: the matched source entry plus its rule/ release ids

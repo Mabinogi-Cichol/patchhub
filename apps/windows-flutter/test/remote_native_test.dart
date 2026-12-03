@@ -106,9 +106,10 @@ void main() {
         request('PUT', '/api/sources/$id/name', {'name': '远端改名'}),
       ]);
       final reopened = CoreClient(paths, protocol);
-      final persisted = (await reopened.call(
-        'list_sources',
-      ) as List).singleWhere((source) => source['id'] == id) as Map;
+      final persisted =
+          ((await reopened.call('list_sources') as Map)['sources'] as List)
+                  .singleWhere((source) => source['id'] == id)
+              as Map;
       expect(persisted['name'], '远端改名');
       expect(persisted['enabled'], false);
       const changed = '$code\n-- edited through HTTP';
@@ -139,7 +140,7 @@ void main() {
       );
       expect((await request('DELETE', '/api/sources/$id')).status, 200);
       expect(
-        (await reopened.call('list_sources') as List).where(
+        ((await reopened.call('list_sources') as Map)['sources'] as List).where(
           (source) => source['id'] == id,
         ),
         isEmpty,

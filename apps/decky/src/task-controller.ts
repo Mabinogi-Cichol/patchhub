@@ -22,6 +22,7 @@ export type TaskSnapshot = {
   instance_id?: string;
   release_id?: string | null;
   selection_id?: string | null;
+  owner?: "native" | "remote";
 };
 export type TaskApi = {
   install(instance: string, selection: string | null, operation: "install" | "reinstall" | "overwrite", requestId: string, manualDownload?: ManualDownloadInput | null): Promise<{ task_id: string }>;
@@ -111,7 +112,7 @@ export function createTaskController(api: TaskApi, pollMs = 750, retryMs = 1500)
     if (epoch !== generation || disposed) return;
     // Persistent history belongs to records. Only work owned by this frontend
     // or orphan work still running needs a foreground result on reconnect.
-    const latest = values.filter(value => !handled.has(value.task_id) &&
+    const latest = values.filter(value => value.owner === "native" && !handled.has(value.task_id) &&
       (!taskIsTerminal(value.state) || value.task_id === current?.task_id)).at(-1);
     if (!latest) return;
     publish(latest);

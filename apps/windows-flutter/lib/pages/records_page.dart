@@ -6,19 +6,18 @@ import '../presentation/library_presentation.dart';
 import 'source_pages.dart' show sourceTime;
 
 bool needsRecovery(Map<String, dynamic> transaction) =>
-    transaction['direct'] == true &&
-    [
-      'backing_up',
-      'applying',
-      'uninstalling',
-      'rolling_back',
-      'needs_recovery',
-    ].contains(transaction['state']);
+    transaction['can_finalize_interrupted_direct'] == true;
 
 class RecordsPage extends StatefulWidget {
-  const RecordsPage({super.key, required this.model, required this.row});
+  const RecordsPage({
+    super.key,
+    required this.model,
+    required this.row,
+    this.selectedTransactionId,
+  });
   final AppModel model;
   final GameRow row;
+  final String? selectedTransactionId;
   @override
   State<RecordsPage> createState() => _RecordsPageState();
 }
@@ -91,11 +90,21 @@ class _RecordsPageState extends State<RecordsPage> {
         ),
       );
       if (confirmed != true) return;
-      final result = (await widget.model.client.call('recover') as List)
-          .cast<Map<String, dynamic>>();
+      late List<Map<String, dynamic>> result;
+      try {
+        result = (await widget.model.client.call('recover') as List)
+            .cast<Map<String, dynamic>>();
+      } finally {
+        await widget.model.refreshInstallation(
+          widget.model.snapshot?.rows.map((row) => row.id).toSet() ?? {},
+        );
+      }
       if (mounted) setState(() => recoveryResult = result);
-      final refreshed = await widget.model.refresh();
-      if (!refreshed && mounted) setState(() => refreshFailed = true);
+      if ((widget.model.stateRefreshError != null ||
+              widget.model.transactionError != null) &&
+          mounted) {
+        setState(() => refreshFailed = true);
+      }
     } catch (failure) {
       if (mounted) setState(() => error = failure);
     } finally {
@@ -122,6 +131,12 @@ class _RecordsPageState extends State<RecordsPage> {
     final records = widget.model.transactions
         .where((record) => record['instance_id'] == widget.row.id)
         .toList();
+    if (widget.selectedTransactionId case final id?) {
+      final index = records.indexWhere(
+        (record) => record['transaction_id'] == id,
+      );
+      if (index > 0) records.insert(0, records.removeAt(index));
+    }
     final pending = widget.model.transactions.where(needsRecovery).toList();
     return ListView(
       key: PageStorageKey('${widget.row.id}:records'),
@@ -170,6 +185,8 @@ class _RecordsPageState extends State<RecordsPage> {
           Card(
             child: ExpansionTile(
               key: PageStorageKey('record:${record['transaction_id']}'),
+              initiallyExpanded:
+                  record['transaction_id'] == widget.selectedTransactionId,
               title: Text(recordName(record)),
               subtitle: Text(
                 '${statusLabel(record['state'])} · ${sourceTime(record['updated_at'])}${record['direct'] == true ? '' : ' · 历史记录（只读）'}',

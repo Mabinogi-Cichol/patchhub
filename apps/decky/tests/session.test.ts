@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import type { GameMatch, Install, ProjectInstancesResult, ScanResult, SourceSubscription, SourceUpdateResult, Transaction } from "@patchhub/ui";
 import { createManagerSession, feedbackFor, needsRecovery } from "../src/session.ts";
 import type { SourceTaskApi, SourceTaskSnapshot } from "../src/source-tasks.ts";
@@ -13,7 +14,7 @@ const report: ScanResult = {
 const game = (instance: string, appid = 1227890): Install => ({
   game: { instance_id: instance, appid, name: "Summer Memories", library_path: instance,
     install_path: `${instance}/game`, buildid: null, availability: "installed", kind: "game" },
-  patches: [], match_status: "no_match",
+  installation: { source_patch_verified: false, local_archive: null }, patches: [], match_status: "no_match",
 });
 const rowReport = (): ScanResult => ({ ...report, generation: 3, settings_revision: 4, installs: [game("a")] });
 const match = (fields: Partial<GameMatch> = {}): GameMatch => ({
@@ -35,7 +36,8 @@ function fakeApi(queue: SourceTaskSnapshot[][], overrides: Partial<SourceTaskApi
   const calls = { rematchGame: [] as unknown[][], updateSource: [] as unknown[][], cancelTask: [] as string[],
     projectInstances: [] as string[][], listSources: 0, setInterval: [] as unknown[][] };
   const api: SourceTaskApi = {
-    listSources: async () => { calls.listSources++; return []; },
+    listSources: async () => { calls.listSources++; return { settings_revision: 4, sources: [], automatic_updates: { on_open: [], periodic: [] } }; },
+    settingsRevision: async () => 0,
     updateSource: async (...args) => { calls.updateSource.push(args); return task({ kind: "update_source", key: "patchmoe", instances: [], appid: null }); },
     matchGames: async () => task({ kind: "match_games", key: "match" }),
     rematchGame: async (...args) => {
@@ -51,6 +53,23 @@ function fakeApi(queue: SourceTaskSnapshot[][], overrides: Partial<SourceTaskApi
   return { api, calls };
 }
 
+test("shared scheduling fixture: opening Decky starts only first updates with force", async t => {
+  const fixture = JSON.parse(readFileSync(new URL("../../../packages/contracts/fixtures/automatic-source-scheduling.json", import.meta.url), "utf8"));
+  const { api, calls } = fakeApi([], {
+    listSources: async () => ({ settings_revision: 4, sources: fixture.sources, automatic_updates: { on_open: [...fixture.decky_open, { source_id: "running", force: true }], periodic: fixture.periodic } }),
+    taskStatus: async () => fixture.running.map((id: string) => task({ task_id: id, kind: "update_source", key: id })),
+    updateSource: async (id, force) => {
+      calls.updateSource.push([id, force]);
+      return task({ task_id: id, kind: "update_source", key: id });
+    },
+  });
+  const session = createManagerSession(async () => ({ report, transactions: [] }), api);
+  const stop = session.startSourcePolling();
+  t.after(stop);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls.updateSource.map(([source_id, force]) => ({ source_id, force })), fixture.decky_open);
+});
+
 test("opening updates unrefreshed enabled publishers even with interval zero, and rechecks on reopening", async t => {
   const source = (id: string, fields: Partial<SourceSubscription> = {}) => ({
     id, role: "publisher", enabled: true, status: "not_refreshed", interval_hours: 0,
@@ -62,7 +81,7 @@ test("opening updates unrefreshed enabled publishers even with interval zero, an
     source("failed", { status: "source_refresh_failed" })];
   let reads = 0;
   const { api, calls } = fakeApi([], {
-    listSources: async () => { reads++; return summaries; },
+    listSources: async () => { reads++; return { settings_revision: 4, sources: summaries, automatic_updates: { on_open: summaries.filter(source => source.enabled && source.role === "publisher" && source.status === "not_refreshed").map(source => ({ source_id: source.id, force: true })), periodic: [] } }; },
     taskStatus: async () => [task({ kind: "update_source", key: "busy" })],
     updateSource: async (...args) => {
       calls.updateSource.push(args);
@@ -118,7 +137,8 @@ test("script save removes previous source results before a pending projection or
   await session.projectRows(["a"]);
   assert.equal(session.getSnapshot().report!.installs[0].discovery!.candidates.length, 0);
   assert.ok(!session.getSnapshot().report!.installs[0].patches.some(p => p.release_id === "old-dynamic"));
-  session.acceptSnapshot({ report: initial, transactions: [] });
+  assert.throws(() => session.acceptSnapshot({ report: initial, transactions: [] }), /stale_source_settings/);
+  session.acceptSnapshot({ report: { ...initial, settings_revision: 10 }, transactions: [] });
   session.commitScriptSource([], 11); fail = true;
   await assert.rejects(session.projectRows(["a"]), /projection failed/);
   assert.equal(session.getSnapshot().report!.settings_revision, 11);
@@ -191,12 +211,12 @@ test("a failed initial scan keeps its error across remounts and can be explicitl
 });
 
 test("only interrupted direct extraction records can be finalized", () => {
-  assert.equal(needsRecovery({ state: "applying", direct: false } as Transaction), false);
+  assert.equal(needsRecovery({ state: "applying", direct: false, can_finalize_interrupted_direct: false } as any), false);
   for (const state of ["backing_up", "backed_up", "applying", "rolling_back", "uninstalling", "needs_recovery"]) {
-    assert.equal(needsRecovery({ state, direct: true } as Transaction), true, state);
+    assert.equal(needsRecovery({ state, direct: true, can_finalize_interrupted_direct: true } as any), true, state);
   }
   for (const state of ["planned", "committed", "rolled_back", "uninstalled", "failed"]) {
-    assert.equal(needsRecovery({ state, direct: true } as Transaction), false, state);
+    assert.equal(needsRecovery({ state, direct: true, can_finalize_interrupted_direct: false } as any), false, state);
   }
 });
 
@@ -208,11 +228,11 @@ test("rematch task merges live match updates into every row sharing the AppID, t
   const running = task({ matches: { "1227890": {
     appid: 1227890, instance_id: "a", status: "publisher_match",
     candidates: match().candidates, diagnostics: [] } } });
-  const completed = task({ state: "completed", result: { settings_revision: 9, source_revisions: {}, results: [match(), match({ instance_id: "a-dlc" })] } });
+  const completed = task({ state: "completed", result: { settings_revision: 4, source_revisions: {}, results: [match(), match({ instance_id: "a-dlc" })] } });
   const { api, calls } = fakeApi([[running], [completed], []], {
     projectInstances: async (ids) => {
       calls.projectInstances.push(ids);
-      return { settings_revision: 9, instances: [projected] };
+      return { settings_revision: 4, instances: [projected] };
     },
   });
   const session = createManagerSession(async () => ({ report: initial, transactions: [] }), api);
@@ -227,7 +247,7 @@ test("rematch task merges live match updates into every row sharing the AppID, t
   await session.pollSourceTasks();
   assert.deepEqual(calls.projectInstances, [["a", "a-dlc"]]);
   assert.equal(session.getSnapshot().report!.installs[0].patches[0].release_id, "source-patchmoe-1227890");
-  assert.equal(session.getSnapshot().report!.settings_revision, 9);
+  assert.equal(session.getSnapshot().report!.settings_revision, 4);
   assert.deepEqual(session.getSnapshot().sourceTasks, {});
   await session.pollSourceTasks();
   assert.deepEqual(calls.projectInstances, [["a", "a-dlc"]]);
@@ -246,7 +266,7 @@ test("update_source completion refreshes sources and projects the affected insta
   const completed = { ...running, state: "completed" as const, result };
   let sources = 0;
   const { api, calls } = fakeApi([[running], [completed], []], {
-    listSources: async () => { sources++; return summaries; },
+    listSources: async () => { sources++; return { settings_revision: 4, sources: summaries, automatic_updates: { on_open: summaries.filter(source => source.enabled && source.role === "publisher" && source.status === "not_refreshed").map(source => ({ source_id: source.id, force: true })), periodic: [] } }; },
     projectInstances: async (ids) => { calls.projectInstances.push(ids); return { settings_revision: 9, instances: [game("a", 1)] }; },
   });
   const session = createManagerSession(async () => ({ report: initial, transactions: [] }), api);
@@ -278,14 +298,14 @@ test("a failed query logs its domain error without publishing game feedback or p
 
 test("query failure retains patches and source candidates across live updates and projection refresh", async t => {
   t.mock.method(console, "error", () => {});
-  const original = { ...game("a"), patches: [{ release_id: "previous-patch" }] as Install["patches"],
+  const original = { ...game("a"), patches: [{ release_id: "previous-patch", detection: { status: "installed_managed", files: [] } }] as Install["patches"],
     discovery: { status: "publisher_match", candidates: match().candidates, diagnostics: [] } };
   const initial = { ...rowReport(), installs: [original] };
   const failedMatch = match({ status: "failed", candidates: [], diagnostics: [{ code: "source_refresh_failed", detail: "offline", source_id: null }] });
   const running = task({ matches: { "1227890": { ...failedMatch } } });
-  const completed = task({ state: "completed", result: { settings_revision: 9, source_revisions: {}, results: [failedMatch] } });
+  const completed = task({ state: "completed", result: { settings_revision: 4, source_revisions: {}, results: [failedMatch] } });
   const { api } = fakeApi([[running], [completed]], {
-    projectInstances: async () => ({ settings_revision: 9, instances: [{ ...game("a"), discovery: { status: "failed", candidates: [], diagnostics: failedMatch.diagnostics } }] }),
+    projectInstances: async () => ({ settings_revision: 4, instances: [{ ...game("a"), discovery: { status: "failed", candidates: [], diagnostics: failedMatch.diagnostics } }] }),
   });
   const session = createManagerSession(async () => ({ report: initial, transactions: [] }), api);
   await session.refresh();
@@ -295,10 +315,11 @@ test("query failure retains patches and source candidates across live updates an
   assert.equal(retained.discovery!.status, "failed");
   assert.deepEqual(retained.discovery!.candidates, original.discovery.candidates);
   assert.deepEqual(retained.discovery!.diagnostics, failedMatch.diagnostics);
-  assert.deepEqual(retained.patches, original.patches);
+  assert.equal(retained.patches[0].release_id, "previous-patch");
+  assert.equal(retained.patches[0].detection.status, "unknown");
   assert.deepEqual(session.getSnapshot().sourceTasks, {});
   assert.equal(feedbackFor(session.getSnapshot(), "a").error, null);
-  session.acceptSnapshot({ report: { ...initial, installs: [{ ...game("a"), discovery: { status: "no_match", candidates: [], diagnostics: [] } }] }, transactions: [] });
+  session.acceptSnapshot({ report: { ...initial, settings_revision: 4, installs: [{ ...game("a"), discovery: { status: "no_match", candidates: [], diagnostics: [] } }] }, transactions: [] });
   assert.deepEqual(session.getSnapshot().report!.installs[0].patches, []);
   assert.deepEqual(session.getSnapshot().report!.installs[0].discovery!.candidates, []);
 });
@@ -363,7 +384,7 @@ test("source interval writes refresh the source summaries without a scan", async
   const initial = rowReport();
   const summaries = [{ id: "patchmoe", name: "patch.moe", enabled: true, interval_hours: 24 }] as unknown as SourceSubscription[];
   let scans = 0;
-  const { api, calls } = fakeApi([], { listSources: async () => { calls.listSources++; return summaries; } });
+  const { api, calls } = fakeApi([], { listSources: async () => { calls.listSources++; return { settings_revision: 4, sources: summaries, automatic_updates: { on_open: summaries.filter(source => source.enabled && source.role === "publisher" && source.status === "not_refreshed").map(source => ({ source_id: source.id, force: true })), periodic: [] } }; } });
   const session = createManagerSession(async () => { scans++; return { report: initial, transactions: [] }; }, api);
   await session.refresh();
   await session.setSourceInterval("patchmoe", 24);
@@ -430,7 +451,7 @@ test("source cards keep independent expansion through navigation, snapshots and 
   let notifications = 0;
   const remount = session.subscribe(() => { notifications++; });
   session.acceptSnapshot({ report, transactions: [] });
-  session.commitSources([{ id: "patchmoe", name: "Renamed source", enabled: false }, { id: "new-source" }] as SourceSubscription[]);
+  session.commitSources({ settings_revision: 4, sources: [{ id: "patchmoe", name: "Renamed source", enabled: false }, { id: "new-source" }] as SourceSubscription[] });
   session.toggleSourceExpanded("patchmoe");
   assert.deepEqual(session.getSnapshot().expandedSources, { patchmoe: false, hgamer: true });
   assert.equal(session.getSnapshot().expandedSources["new-source"], undefined);
@@ -461,7 +482,7 @@ test("failed source updates refresh the latest attempt without opening the card 
   const failed = task({ kind: "update_source", key: "patchmoe", instances: [], appid: null,
     state: "failed", error: "source_refresh_failed", error_detail: "HTTP 503" });
   const summaries = [{ id: "patchmoe", role: "publisher", status: "source_offline_cached" }] as SourceSubscription[];
-  const { api, calls } = fakeApi([[failed]], { listSources: async () => { calls.listSources++; return summaries; } });
+  const { api, calls } = fakeApi([[failed]], { listSources: async () => { calls.listSources++; return { settings_revision: 4, sources: summaries, automatic_updates: { on_open: summaries.filter(source => source.enabled && source.role === "publisher" && source.status === "not_refreshed").map(source => ({ source_id: source.id, force: true })), periodic: [] } }; } });
   const session = createManagerSession(async () => ({ report, transactions: [] }), api);
   session.acceptSnapshot({ report, transactions: [] });
   await session.pollSourceTasks();
@@ -499,4 +520,206 @@ test("retrying a failed rematch clears its previous error and sends one game sel
   assert.equal(feedbackFor(session.getSnapshot(), "a").error, null);
   assert.equal(await session.rematchGame("a", 1227890), "task-1");
   assert.equal(feedbackFor(session.getSnapshot(), "a").error, null);
+});
+
+test("installation polling catches changes during a read and stops applying after close", async () => {
+  let revision = 0, reads = 0;
+  let release!: (value: { report: ScanResult; transactions: Transaction[] }) => void;
+  const first = new Promise<{ report: ScanResult; transactions: Transaction[] }>(resolve => { release = resolve; });
+  const session = createManagerSession(async () => {
+    reads++;
+    if (reads === 1) return first;
+    return { report: { ...rowReport(), generation: reads }, transactions: [] };
+  }, undefined, async () => ({ epoch: "host", revision }));
+  const stop = session.startInstallationPolling();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  revision++;
+  release({ report: rowReport(), transactions: [] });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(reads, 2);
+  assert.equal(session.getSnapshot().report?.generation, 2);
+  stop();
+});
+
+test("installation read completing after the last subscriber leaves is discarded", async () => {
+  let release!: (value: { report: ScanResult; transactions: Transaction[] }) => void;
+  const pending = new Promise<{ report: ScanResult; transactions: Transaction[] }>(resolve => { release = resolve; });
+  const session = createManagerSession(() => pending, undefined, async () => ({ epoch: "host", revision: 1 }));
+  const stop = session.startInstallationPolling();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  stop();
+  release({ report: rowReport(), transactions: [] });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(session.getSnapshot().report, null);
+});
+
+test("installation read errors stay separate from task feedback and clear on retry", async () => {
+  let fail = true, scans = 0;
+  const session = createManagerSession(async () => { scans++; return { report: rowReport(), transactions: [] }; }, undefined,
+    async () => { if (fail) throw new Error("offline"); return { epoch: "host", revision: 0 }; });
+  session.setFeedback({ note: "安装完成" }, "a");
+  const stop = session.startInstallationPolling();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.match(session.getSnapshot().installationReadError!, /offline/);
+  assert.equal(feedbackFor(session.getSnapshot(), "a").note, "安装完成");
+  fail = false;
+  await session.checkInstallation();
+  assert.equal(session.getSnapshot().installationReadError, null);
+  assert.equal(scans, 1);
+  stop();
+});
+
+test("initial ensure and version polling share one snapshot read", async () => {
+  let scans = 0;
+  const session = createManagerSession(async () => { scans++; return { report: rowReport(), transactions: [] }; }, undefined,
+    async () => ({ epoch: "host", revision: 0 }));
+  const stop = session.startInstallationPolling();
+  await session.ensureSnapshot();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(scans, 1);
+  stop();
+});
+
+test("new settings reject late projections and retry failed source and row reads", async () => {
+  let revision = 4, sourceReads = 0, rowReads = 0;
+  let release!: (value: ProjectInstancesResult) => void;
+  const stale = new Promise<ProjectInstancesResult>(resolve => { release = resolve; });
+  const archive = { transaction_id: "local", completed_at: 23 };
+  const old = { ...game("a"),
+    installation: { source_patch_verified: true, local_archive: archive },
+    patches: [{ release_id: "old", source_id: "patchmoe", detection: { status: "installed_managed", files: [] } }] as Install["patches"],
+  };
+  const { api } = fakeApi([], {
+    settingsRevision: async () => revision,
+    listSources: async () => { if (++sourceReads === 1) throw Error("offline"); return { settings_revision: 5, sources: [], automatic_updates: { on_open: [], periodic: [] } }; },
+    projectInstances: async () => {
+      if (++rowReads === 1) return stale;
+      if (rowReads === 2) throw Error("rows offline");
+      return { settings_revision: 5, instances: [game("a")] };
+    },
+  });
+  const session = createManagerSession(async () => ({ report: { ...rowReport(), installs: [old] }, transactions: [] }), api);
+  await session.refresh();
+  const oldRead = session.projectRows(["a"]);
+  revision = 5;
+  await session.pollSourceTasks();
+  assert.match(session.getSnapshot().sourceReadError!, /offline/);
+  assert.equal(rowReads, 2);
+  assert.equal(session.getSnapshot().report!.installs[0].patches.length, 0);
+  assert.deepEqual(session.getSnapshot().report!.installs[0].installation, {
+    source_patch_verified: false, local_archive: archive,
+  });
+  release({ settings_revision: 4, instances: [old] });
+  await assert.rejects(oldRead, /stale_source_settings/);
+  await session.pollSourceTasks();
+  assert.equal(session.getSnapshot().sourceReadError, null);
+  assert.equal(session.getSnapshot().report!.settings_revision, 5);
+  assert.equal(session.getSnapshot().report!.installs[0].patches.length, 0);
+  assert.equal(rowReads, 3);
+});
+
+test("cache cleanup waits for an existing scan then rereads without losing feedback", async () => {
+  let reads = 0, release!: (value: { report: ScanResult; transactions: any[] }) => void;
+  const pending = new Promise<{ report: ScanResult; transactions: any[] }>(resolve => { release = resolve; });
+  const session = createManagerSession(async () => ++reads === 1 ? pending : { report: { ...rowReport(), generation: 9 }, transactions: [] });
+  const first = session.refresh();
+  session.setFeedback({ note: "清理完成" });
+  const cleanup = session.refreshAfterCacheCleanup();
+  release({ report: rowReport(), transactions: [] });
+  await Promise.all([first, cleanup]);
+  assert.equal(reads, 2);
+  assert.equal(session.getSnapshot().report?.generation, 9);
+  assert.equal(session.getSnapshot().note, "清理完成");
+});
+
+test("terminal source work is handled once while failed reads retry", async () => {
+  const done = task({ kind: "update_source", state: "completed", result: {
+    source_id: "patchmoe", settings_revision: 4, revision: 2, complete: true,
+    status: { checked_at: 1, code: "cached" }, affected_appids: [1227890],
+  } });
+  let lists = 0, rows = 0;
+  const { api } = fakeApi([[done], [done], [done]], {
+    listSources: async () => { if (++lists === 1) throw Error("list unavailable"); return { settings_revision: 4, sources: [], automatic_updates: { on_open: [], periodic: [] } }; },
+    projectInstances: async () => { if (++rows === 1) throw Error("projection unavailable"); return { settings_revision: 4, instances: [game("a")] }; },
+  });
+  const session = createManagerSession(async () => ({ report: rowReport(), transactions: [] }), api);
+  await session.refresh();
+  await session.pollSourceTasks();
+  assert.match(session.getSnapshot().sourceReadError!, /list unavailable/);
+  assert.equal(rows, 1);
+  await session.pollSourceTasks();
+  assert.equal(session.getSnapshot().sourceReadError, null);
+  assert.equal(lists, 2);
+  assert.equal(rows, 2);
+});
+
+test("same-settings older projection cannot overwrite newer per-source revision", async () => {
+  let release!: (value: ProjectInstancesResult) => void, reads = 0;
+  const old = new Promise<ProjectInstancesResult>(resolve => { release = resolve; });
+  const row = (revision: number) => ({ ...game("a"), discovery: { status: "complete", candidates: [], diagnostics: [], source_revisions: { publisher: revision } } });
+  const { api } = fakeApi([], { projectInstances: async () => ++reads === 1 ? old : { settings_revision: 4, instances: [row(4)] } });
+  const session = createManagerSession(async () => ({ report: { ...rowReport(), installs: [row(2)] }, transactions: [] }), api);
+  await session.refresh();
+  const pending = session.projectRows(["a"]);
+  await session.projectRows(["a"]);
+  release({ settings_revision: 4, instances: [row(3)] });
+  await assert.rejects(pending, /stale_source_settings/);
+  assert.equal(session.getSnapshot().report!.installs[0].discovery!.source_revisions!.publisher, 4);
+});
+
+test("an older full scan preserves the local commit from a newer projection", async () => {
+  let release!: (value: { report: ScanResult; transactions: [] }) => void;
+  const oldScan = new Promise<{ report: ScanResult; transactions: [] }>(resolve => { release = resolve; });
+  const archive = { transaction_id: "local", completed_at: 99 };
+  const installed = { ...game("a"), installation: { source_patch_verified: false, local_archive: archive } };
+  const { api } = fakeApi([], { projectInstances: async () => ({ settings_revision: 4, instances: [installed] }) });
+  let reads = 0;
+  const session = createManagerSession(async () => ++reads === 1 ? { report: rowReport(), transactions: [] } : oldScan, api);
+  await session.refresh();
+  const pending = session.refresh();
+  await session.projectRows(["a"]);
+  release({ report: rowReport(), transactions: [] });
+  await pending;
+  assert.deepEqual(session.getSnapshot().report!.installs[0].installation.local_archive, archive);
+});
+
+test("a newer match event cannot discard an in-flight local commit", async () => {
+  let release!: (value: ProjectInstancesResult) => void;
+  const projection = new Promise<ProjectInstancesResult>(resolve => { release = resolve; });
+  const freshMatch = { ...match({ source_revisions: { publisher: 2 } }), settings_revision: 4 };
+  const { api } = fakeApi([[task({ matches: { a: freshMatch } })]], { projectInstances: async () => projection });
+  const session = createManagerSession(async () => ({ report: rowReport(), transactions: [] }), api);
+  await session.refresh();
+  const pending = session.projectRows(["a"]);
+  await session.pollSourceTasks();
+  const archive = { transaction_id: "local", completed_at: 99 };
+  const installed = {
+    ...game("a"),
+    installation: { source_patch_verified: true, local_archive: archive },
+    discovery: match({ source_revisions: { publisher: 1 } }),
+  };
+  release({ settings_revision: 4, instances: [installed] });
+  await assert.rejects(pending, /stale_source_settings/);
+  const row = session.getSnapshot().report!.installs[0];
+  assert.equal(row.discovery!.source_revisions!.publisher, 2);
+  assert.deepEqual(row.installation, { source_patch_verified: false, local_archive: archive });
+});
+
+test("partial matches from failed and cancelled source updates reproject once", async () => {
+  for (const state of ["failed", "cancelled"] as const) {
+    const partial = task({ kind: "update_source", state,
+      matches: { a: { ...match(), settings_revision: 4 } } });
+    const { api, calls } = fakeApi([[partial], [partial]], {
+      projectInstances: async ids => {
+        calls.projectInstances.push(ids);
+        return { settings_revision: 4, instances: [game("a")] };
+      },
+    });
+    const session = createManagerSession(async () => ({ report: rowReport(), transactions: [] }), api);
+    await session.refresh();
+    await session.pollSourceTasks();
+    await session.pollSourceTasks();
+    assert.equal(calls.listSources, 1);
+    assert.deepEqual(calls.projectInstances, [["a"]]);
+  }
 });

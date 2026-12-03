@@ -1,6 +1,6 @@
 // Wire DTOs are generated from the Rust protocol/core types.
 import type { ActionBlocker, InstallerOutcome, PatchMatch, InstanceProjection, ScanReport, SourceCandidate, SourceSummary } from "../../contracts/generated/protocol";
-export type { ManualDownloadInput } from "../../contracts/generated/protocol";
+export type { ManualDownloadInput, SourceListSnapshot, TransactionRecord } from "../../contracts/generated/protocol";
 export type { ActionBlockerCode, ActionBlocker, ActionAvailability, PatchActions, SourceCandidate, DiscoveryDiagnostic, GameDiscovery, GameInstall, DiscoveryResult, GameMatch, GameMatchStatus, MatchGamesResult, MatchProgressEvent, MatchUpdateEvent, ProjectInstancesResult, SetSourceIntervalResult, SourceMatch, SourceProgressEvent, SourceRole, SourceStatus, SourceUpdateEvent, SourceUpdateResult, Transaction, InstallerOutcome, CacheInventory, BackupInventory, BackupCleanupResult, CleanupResult, InstallStage, DomainError } from "../../contracts/generated/protocol";
 export type { PatchMatch as Patch, InstanceProjection as Install, SourceSummary as SourceSubscription, GameSourceSummary as GameSourceSubscription, PreviewReport as Preview, ProposedChange as Change } from "../../contracts/generated/protocol";
 type Patch = PatchMatch;
@@ -13,13 +13,8 @@ export function candidateMatched(candidate: SourceCandidate): boolean {
   return ["appid", "verified_alias", "official_title"].includes(candidate.match_basis ?? "");
 }
 export function displayPatches(row: Install): DisplayPatch[] {
-  // A trusted publisher match is the display basis; the fallback indexer's
-  // candidates must not be shown next to it (p1-contract §7.1 rule 1).
-  const candidates = (row.discovery?.candidates ?? [])
-    .filter(candidate => row.discovery?.status !== "publisher_match" || candidate.source_id !== "hgamer");
-  const discovery: DisplayPatch[] = [...candidates]
+  const discovery: DisplayPatch[] = (row.discovery?.candidates ?? [])
     .filter(candidate => !row.patches.some(patch => patch.candidate_id === candidate.candidate_id))
-    .sort((a, b) => Number(a.source_id === "hgamer") - Number(b.source_id === "hgamer"))
     .map(candidate => ({ kind: "discovery", key: candidate.candidate_id, candidate }));
   const patches = row.patches.filter(patch => patch.compatibility === "manual_selection_required" || patch.actions.overwrite.available
     || !row.patches.some(other => other.candidate_id === patch.candidate_id && other.compatibility === "manual_selection_required" && other.actions.overwrite.available)).sort((a, b) => {
@@ -45,7 +40,8 @@ export function hasMatchedPatch(row: Install): boolean {
 }
 
 export function installSummary(row: Install, scanning = false): string {
-  if (row.patches.some(p => isManaged(p.detection.status) || isExternal(p.detection.status))) return "已安装补丁";
+  if (row.installation.local_archive) return "本地补丁安装完成";
+  if (row.installation.source_patch_verified) return "已安装补丁";
   if (row.patches.some(p => p.actions.overwrite.available && p.detection.status === "partial_or_conflict")) return "补丁文件不完整，可覆盖安装";
   if (row.patches.some(p => p.actions.automatic.available)) return "有可用补丁";
   if (row.patches.length || row.discovery?.candidates.length) return "找到补丁来源";
@@ -79,7 +75,7 @@ export function filterInstalls(rows: Install[], filter: Filter, query: string): 
   return rows.filter(row => {
     if (search && !`${row.game.name} ${row.game.localized_name ?? ""} ${row.game.appid}`.toLocaleLowerCase().includes(search)) return false;
     if (filter === "matched") return hasMatchedPatch(row);
-    if (filter === "installed") return row.patches.some(p => isManaged(p.detection.status) || isExternal(p.detection.status));
+    if (filter === "installed") return row.installation.source_patch_verified;
     if (filter === "attention") return needsAttention(row);
     return true;
   });

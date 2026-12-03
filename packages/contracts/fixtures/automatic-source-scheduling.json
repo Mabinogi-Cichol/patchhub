@@ -1,0 +1,27 @@
+{
+  "now": 7200,
+  "sources": [
+    {"id":"first-off","role":"publisher","enabled":true,"status":"not_refreshed","interval_hours":0},
+    {"id":"first-failed","role":"publisher","enabled":true,"status":"not_refreshed","interval_hours":1,"next_due_at":7200},
+    {"id":"failed-due","role":"publisher","enabled":true,"status":"source_offline_cached","interval_hours":1,"next_due_at":7100},
+    {"id":"near-future","role":"publisher","enabled":true,"status":"cached","interval_hours":1,"next_due_at":7201},
+    {"id":"periodic-off","role":"publisher","enabled":true,"status":"cached","interval_hours":0},
+    {"id":"disabled","role":"publisher","enabled":false,"status":"not_refreshed","interval_hours":1,"next_due_at":7000},
+    {"id":"fallback","role":"fallback_indexer","enabled":true,"status":"not_refreshed","interval_hours":1,"next_due_at":7000},
+    {"id":"running","role":"publisher","enabled":true,"status":"not_refreshed","interval_hours":1,"next_due_at":7000}
+  ],
+  "running": ["running"],
+  "windows_open": [
+    {"source_id":"first-off","force":true},
+    {"source_id":"first-failed","force":true},
+    {"source_id":"failed-due","force":false}
+  ],
+  "decky_open": [
+    {"source_id":"first-off","force":true},
+    {"source_id":"first-failed","force":true}
+  ],
+  "periodic": [
+    {"source_id":"first-failed","force":false},
+    {"source_id":"failed-due","force":false}
+  ]
+}

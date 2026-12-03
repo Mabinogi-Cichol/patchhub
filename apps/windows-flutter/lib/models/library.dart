@@ -16,6 +16,12 @@ class GameRow {
 
   Map<String, dynamic>? get discovery =>
       value['discovery'] as Map<String, dynamic>?;
+  Map<String, dynamic>? get installation =>
+      value['installation'] as Map<String, dynamic>?;
+  Map<String, dynamic>? get localArchive =>
+      installation?['local_archive'] as Map<String, dynamic>?;
+  bool get sourcePatchVerified =>
+      installation?['source_patch_verified'] == true;
   bool get matched =>
       patches.isNotEmpty ||
       ((discovery?['candidates'] as List?) ?? []).any(
@@ -33,9 +39,12 @@ class ScanSnapshot {
           .map((row) => GameRow(row as Map<String, dynamic>))
           .toList(),
       diagnostics = (value['diagnostics'] as List).cast<Map<String, dynamic>>(),
+      pendingMatchInstances = (value['pending_match_instances'] as List)
+          .cast<String>(),
       steamLanguages = (value['steam_languages'] as Map? ?? {})
           .cast<String, String>();
   final List<GameRow> rows;
+  final List<String> pendingMatchInstances;
   final List<Map<String, dynamic>> diagnostics;
   final Map<String, String> steamLanguages;
 

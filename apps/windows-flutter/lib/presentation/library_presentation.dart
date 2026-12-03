@@ -46,9 +46,7 @@ List<GameRow> filterGames(List<GameRow> rows, GameFilter filter, String query) {
     return switch (filter) {
       GameFilter.all => true,
       GameFilter.matched => row.matched,
-      GameFilter.installed => row.patches.any(
-        (patch) => installedStatus(patch['detection']['status']),
-      ),
+      GameFilter.installed => row.sourcePatchVerified,
       GameFilter.attention => needsAttention(row),
     };
   }).toList();
@@ -58,10 +56,11 @@ List<GameRow> filterGames(List<GameRow> rows, GameFilter filter, String query) {
   GameRow row, {
   bool querying = false,
 }) {
-  if (row.patches.any(
-    (patch) => installedStatus(patch['detection']['status']),
-  )) {
+  if (row.sourcePatchVerified) {
     return (label: '已安装补丁', tone: PatchStatusTone.success);
+  }
+  if (row.localArchive != null) {
+    return (label: '本地补丁安装完成', tone: PatchStatusTone.success);
   }
   if (querying) {
     return (label: '正在查询', tone: PatchStatusTone.querying);
@@ -112,24 +111,11 @@ List<DisplayEntry> displayEntries(GameRow row) {
       .cast<Map<String, dynamic>>();
   final discovery = candidates
       .where(
-        (candidate) =>
-            (row.discovery?['status'] != 'publisher_match' ||
-                candidate['source_id'] != 'hgamer') &&
-            !row.patches.any(
-              (patch) => patch['candidate_id'] == candidate['candidate_id'],
-            ),
+        (candidate) => !row.patches.any(
+          (patch) => patch['candidate_id'] == candidate['candidate_id'],
+        ),
       )
       .toList();
-  final discoveryOrder = {
-    for (var i = 0; i < discovery.length; i++) discovery[i]: i,
-  };
-  discovery.sort((a, b) {
-    int rank(Map<String, dynamic> c) => c['source_id'] == 'hgamer' ? 2 : 0;
-    final compare = rank(a).compareTo(rank(b));
-    return compare != 0
-        ? compare
-        : discoveryOrder[a]!.compareTo(discoveryOrder[b]!);
-  });
   final patches = row.patches
       .where(
         (patch) =>

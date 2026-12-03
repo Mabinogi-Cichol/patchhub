@@ -32,6 +32,7 @@ void main() {
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
       final client = LongFailureClient();
       final model = AppModel(client);
+      await tester.runAsync(model.initialize);
       await tester.pumpWidget(PatchHubApp(home: LibraryPage(model: model)));
       await tester.pumpAndSettle();
       await tester.tap(find.text('查看全部游戏'));

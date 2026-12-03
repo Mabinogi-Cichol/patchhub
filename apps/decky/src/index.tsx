@@ -14,6 +14,7 @@ import { GameArtwork } from "./game-artwork";
 import { installationResult } from "@patchhub/ui";
 import { installInput, manualDownloadInput, manualDownloadRequestKey, primaryActionBlockers, primaryInstallAction } from "./actions";
 import { createManagerSession, feedbackFor, needsRecovery } from "./session";
+import type { SourceListSnapshot, TransactionRecord } from "@patchhub/ui";
 import { sourceCardSummary, sourceTaskStatusText, sourceTaskTargets, sourceTaskTerminal, type SourceTaskApi, type SourceTaskSnapshot } from "./source-tasks";
 import { decodeInstance, encodeInstance, settingsPage, settingsRoutes } from "./route";
 import { backupSummary, backupClearNote, type BackupInventory, type BackupCleanupResult, autoCleanupNote, cacheClearNote, cacheSummary, gameCacheClearNote, type CacheInventory, type CacheStatus, type CleanupResult, type Settings } from "./cache";
@@ -24,7 +25,8 @@ import { candidateConditions, candidateLanguage, candidateSource, safeSourceUrl 
 const scan = callable<[], ScanResult>("scan");
 const previewRpc = callable<[string, string], Preview>("preview");
 const projectInstancesRpc = callable<[string[]], ProjectInstancesResult>("project_instances");
-const listSourcesRpc = callable<[], SourceSubscription[]>("list_sources");
+const listSourcesRpc = callable<[], SourceListSnapshot>("list_sources");
+const sourceSettingsRevision = callable<[], number>("source_settings_revision");
 const setSourceUpdateIntervalRpc = callable<[string, number], { interval_hours: number }>("set_source_update_interval");
 const updateSourceRpc = callable<[string, boolean], SourceTaskSnapshot>("update_source");
 const matchGamesRpc = callable<[string[] | null, string[], boolean], SourceTaskSnapshot>("match_games");
@@ -33,6 +35,7 @@ const sourceTaskStatusRpc = callable<[], SourceTaskSnapshot[]>("source_task_stat
 const cancelSourceTaskRpc = callable<[string], SourceTaskSnapshot>("cancel_source_task");
 const sourceApi: SourceTaskApi = {
   listSources: async () => { await waitForAppUpdate(); return listSourcesRpc(); },
+  settingsRevision: sourceSettingsRevision,
   updateSource: (sourceId, force = false) => updateSourceRpc(sourceId, force),
   matchGames: (instances, nameHints, forceDetails) => matchGamesRpc(instances, nameHints, forceDetails),
   rematchGame: (instance, appid, nameHints) => rematchGameRpc(instance, appid, nameHints),
@@ -41,7 +44,8 @@ const sourceApi: SourceTaskApi = {
   taskStatus: () => sourceTaskStatusRpc(),
   cancelTask: taskId => cancelSourceTaskRpc(taskId),
 };
-const listTransactions = callable<[], Transaction[]>("list_transactions");
+const listTransactions = callable<[], TransactionRecord[]>("list_transactions");
+const installationRevision = callable<[], { epoch: string; revision: number }>("installation_revision");
 const recover = callable<[], Transaction[]>("recover");
 const setSourceEnabled = callable<[string, boolean], SourceSubscription[]>("set_source_enabled");
 const setSourceName = callable<[string, string], SourceSubscription[]>("set_source_name");
@@ -66,12 +70,22 @@ const stopRemote = callable<[], RemoteStatus>("stop_remote");
 async function readSnapshot() {
   await waitForAppUpdate();
   const report = await scan();
-  let transactions = session.getSnapshot().transactions;
-  try { transactions = await listTransactions(); }
-  catch { /* Keep the last transaction snapshot during a transient read failure. */ }
+  const transactions = await listTransactions();
   return { report, transactions };
 }
-const session = createManagerSession(readSnapshot, sourceApi);
+const session = createManagerSession(readSnapshot, sourceApi, installationRevision);
+function useInstallationPolling() {
+  useEffect(() => {
+    let stop: (() => void) | null = null;
+    const visibility = () => {
+      if (document.hidden) { stop?.(); stop = null; }
+      else if (!stop) stop = session.startInstallationPolling();
+    };
+    visibility();
+    document.addEventListener("visibilitychange", visibility);
+    return () => { document.removeEventListener("visibilitychange", visibility); stop?.(); };
+  }, []);
+}
 const route = "/patchhub/:instance/:panel?";
 const sourceRoute = "sources";
 const panelKeys = ["patches", "records", "sources"] as const;
@@ -122,13 +136,6 @@ function sourceInfo(patch: Patch, sources: SourceSubscription[] | null = []) {
 function openSource(url: string) {
   if (!safeSourceUrl(url)) { session.update({ error: "来源地址不是可用的公开 HTTPS 网页，已阻止打开。" }); return; }
   Navigation.NavigateToExternalWeb(url);
-}
-function record(tx: Transaction) {
-  const old = session.getSnapshot().transactions;
-  session.update({ transactions: [tx, ...old.filter(item => item.transaction_id !== tx.transaction_id)] });
-}
-function refreshAfterMutation(note?: string, error?: string, instance: string | null = null) {
-  void session.refresh().then(() => { if (note || error) session.setFeedback({ ...(note ? { note } : {}), ...(error ? { error } : {}) }, instance); });
 }
 const css = `
   .patch-qam { display:flex; flex-direction:column; min-height:0; height:100%; }
@@ -239,6 +246,7 @@ function GameButton({ item }: { item: Install }) {
 }
 
 function QuickAccess() {
+  useInstallationPolling();
   const state = useSyncExternalStore(session.subscribe, session.getSnapshot);
   const { report, busy, sourceTasks } = state;
   const { error, note } = feedbackFor(state);
@@ -246,7 +254,6 @@ function QuickAccess() {
   const listRef = useRef<HTMLDivElement>(null);
   const running = Object.values(sourceTasks).filter(task => !sourceTaskTerminal(task.state));
   useEffect(() => {
-    void session.ensureSnapshot();
     void tasks.resume().catch(() => {});
     return session.startSourcePolling();
   }, []);
@@ -265,6 +272,7 @@ function QuickAccess() {
       <Row><TextField label="搜索游戏名称或编号" value={query} onChange={e => setListPreferences({ query: e.target.value })} /></Row>
       <Row><DropdownItem label="筛选" layout="below" rgOptions={filterOptions} selectedOption={filter} onChange={option => setListPreferences({ filter: option.data })} /></Row>
       {busy && <Row><Status>{busy}</Status></Row>}{error && <Row><Status warning>{error}</Status></Row>}
+      {state.installationReadError && <Row><Status warning>{state.installationReadError}</Status></Row>}{state.sourceReadError && <Row><Status warning>{state.sourceReadError}</Status></Row>}
       {running.map(task => <Row key={task.task_id}><QueryProgress task={task} /><Action onClick={() => void session.cancelSourceTask(task.task_id)}>取消</Action></Row>)}
       {note && <Row><Status>{note}</Status></Row>}
     </PanelSection></div>
@@ -356,7 +364,6 @@ function GameManager({ item, seg, panel }: { item: Install; seg: string; panel?:
   }, [item.patches, item.discovery, selectedKey]);
   useEffect(() => {
     mounted.current = true;
-    void session.ensureSnapshot();
     const restoreTask = () => {
       if (document.hidden) return;
       void tasks.resume().then(() => {
@@ -392,7 +399,7 @@ function GameManager({ item, seg, panel }: { item: Install; seg: string; panel?:
     void session.work("正在更新此游戏的订阅源…", async () => {
       await setGameSource(item.game.appid, sourceId, subscribed);
       session.invalidateDiscovery(sourceId, item.game.appid);
-      await session.refreshSources();
+      await session.refreshSourceSettings();
     }, () => {
       session.setFeedback({ note: "此游戏的订阅源已更新。" }, item.game.instance_id);
     }, item.game.instance_id);
@@ -400,25 +407,23 @@ function GameManager({ item, seg, panel }: { item: Install; seg: string; panel?:
   function finishTask(task: TaskSnapshot) {
     const instance = task.instance_id ?? item.game.instance_id;
     if (task.result?.state === "needs_recovery" || task.result?.recovery?.required) {
-      if (task.result?.transaction_id) record(task.result);
       const diagnostic = task.result?.recovery?.code ?? task.result?.error ?? task.error ?? "needs_recovery";
-      refreshAfterMutation(undefined, `安装仍需恢复：${reason(diagnostic)}${task.result?.recovery?.detail ? ` · ${task.result.recovery.detail}` : ""}`, instance);
+      session.setFeedback({ error: `安装仍需恢复：${reason(diagnostic)}${task.result?.recovery?.detail ? ` · ${task.result.recovery.detail}` : ""}` }, instance);
     } else if (task.state === "completed") {
       const tx = task.result;
-      if (tx?.transaction_id) record(tx);
       const cleanup = task.result?.cleanup;
       const message = [tx ? installationResult(tx) : "文件已解压到目标目录，正在刷新状态。",
         cleanup ? cacheClearNote(cleanup) : ""].filter(Boolean).join(" ");
-      refreshAfterMutation(message, undefined, instance);
+      session.setFeedback({ note: message }, instance);
     } else if (task.state === "failed") {
       const error = task.result
         ? installationResult(task.result)
         : `${reason(task.error ?? "任务失败，请检查操作记录。")}${task.error_detail ? ` · ${task.error_detail}` : ""}`;
       session.setFeedback({ error }, instance);
-      refreshAfterMutation(undefined, error, instance);
     } else if (task.state === "cancelled") {
-      refreshAfterMutation("任务已安全取消。", undefined, instance);
+      session.setFeedback({ note: task.result ? installationResult(task.result) : "任务已取消。" }, instance);
     }
+    void session.checkInstallation();
   }
   async function beginInstall() {
     const input = installInput(patch);
@@ -466,7 +471,7 @@ function GameManager({ item, seg, panel }: { item: Install; seg: string; panel?:
     const hints = [item.game.localized_name, item.game.name, game].map(value => value?.trim() ?? "").filter(Boolean);
     void session.rematchGame(item.game.instance_id, item.game.appid, [...new Set(hints)].slice(0, 3));
   }
-  const common = <>{busy && <Status>{busy}</Status>}{error && <Status warning>{error}</Status>}{note && <Status>{note}</Status>}
+  const common = <>{busy && <Status>{busy}</Status>}{error && <Status warning>{error}</Status>}{state.installationReadError && <Status warning>{state.installationReadError}</Status>}{state.sourceReadError && <Status warning>{state.sourceReadError}</Status>}{note && <Status>{note}</Status>}
     </>;
   const selection = entries.length > 1 ? <Row><DropdownItem label="选择补丁" layout="below"
     rgOptions={entries.map(entry => ({ data: entry.key, label: entry.kind === "installable" ? entry.patch.name : `${entry.candidate.patch_title} · ${entry.candidate.version_raw || "版本待确认"} · ${candidateLanguage(entry.candidate)} · ${candidateSource(entry.candidate)}` }))}
@@ -476,6 +481,7 @@ function GameManager({ item, seg, panel }: { item: Install; seg: string; panel?:
     {common}
     <PanelSection>
       <Row><GameArtwork key={item.game.instance_id} appid={item.game.appid} /></Row>
+      {item.installation.local_archive && <Row><Status>本地补丁安装完成 · {new Date(item.installation.local_archive.completed_at * 1000).toLocaleString()}</Status><Action onClick={() => navigatePanel("records")}>查看操作记录</Action></Row>}
       {owned.some(needsRecovery) && <Row><Status warning>有未完成的操作需要处理。</Status><Action onClick={() => navigatePanel("records")}>查看操作记录</Action></Row>}
     </PanelSection>
     {selection && <PanelSection>{selection}</PanelSection>}
@@ -541,8 +547,10 @@ function GameManager({ item, seg, panel }: { item: Install; seg: string; panel?:
     {common}
     {unfinished.length > 0 && <PanelSection title="未完成的操作"><Row><Status warning>以下解压记录已中断；整理记录不会恢复或删除游戏文件，历史记录保持只读。</Status></Row>
       {unfinished.map(tx => <Row key={tx.transaction_id}><Status>{transactionGameName(report?.installs ?? [], tx.instance_id)} · {workflowState(tx.state)}</Status></Row>)}
-      <Row><Action disabled={!!busy} onClick={() => void session.work("正在整理中断记录…", recover, values => {
-        values.forEach(record); refreshAfterMutation("中断记录已整理，请检查结果；已写入文件保持原样。", undefined, item.game.instance_id);
+      <Row><Action disabled={!!busy} onClick={() => void session.work("正在整理中断记录…", async () => {
+        try { return await recover(); } finally { void session.checkInstallation(); }
+      }, () => {
+        session.setFeedback({ note: "中断记录已整理，请检查结果；已写入文件保持原样。" }, item.game.instance_id);
       }, item.game.instance_id)}>整理中断记录</Action></Row>
     </PanelSection>}
     <PanelSection title="当前游戏记录">{owned.length ? owned.map(tx => <Row key={tx.transaction_id}><Status>{tx.selection_id ?? tx.release_id ?? tx.content_id ?? tx.transaction_id} · {workflowState(tx.state)}{tx.direct ? "" : " · 历史记录（只读）"}{tx.error ? ` · ${reason(tx.error)}` : ""}</Status>
@@ -730,16 +738,16 @@ function GlobalCache() {
       });
   };
   const cleanGameCache = () => {
+    let cleaned = false;
     void session.work("正在清理本地游戏数据缓存…", async () => {
       const result = await cleanupGameCache();
+      cleaned = true;
       try { setGameCache(await gameCacheStatus()); setGameCacheError(""); }
       catch { setGameCache(null); setGameCacheError("清理已返回，但刷新本地游戏数据缓存占用失败，请重开页面查看。"); }
-      try { await session.refreshSources(); } catch { /* 刷新失败不覆盖清理结果 */ }
-      try { await session.refresh(); } catch { /* 刷新失败不覆盖清理结果 */ }
       return result;
     }, value => {
       session.update({ note: gameCacheClearNote(value) });
-    });
+    }).then(() => { if (cleaned) void session.refreshAfterCacheCleanup(); });
   };
   const cleanBackups = () => void session.work("正在清理全部安装备份…", async () => {
     const result = await cleanupBackups();
@@ -748,7 +756,7 @@ function GlobalCache() {
     return result;
   }, value => session.update({ note: backupClearNote(value) }));
   return <div className="patch-page">
-    <div>{busy && <Status>{busy}</Status>}{error && <Status warning>{error}</Status>}{note && <Status>{note}</Status>}</div>
+    <div>{busy && <Status>{busy}</Status>}{error && <Status warning>{error}</Status>}{state.sourceReadError && <Status warning>{state.sourceReadError}</Status>}{note && <Status>{note}</Status>}</div>
     <Status>全局设置，对所有游戏生效。</Status>
     <PanelSection title="下载缓存">
       {settings ? <>
@@ -866,10 +874,10 @@ function GlobalRemote() {
 }
 
 function Manager() {
+  useInstallationPolling();
   const { instance, panel } = useParams<{ instance: string; panel?: string }>();
-  const { report } = useSyncExternalStore(session.subscribe, session.getSnapshot);
+  const { report, installationReadError } = useSyncExternalStore(session.subscribe, session.getSnapshot);
   useEffect(() => {
-    void session.ensureSnapshot();
     return session.startSourcePolling();
   }, []);
   const target = instance === sourceRoute ? instance : decodeInstance(instance ?? "");
@@ -883,7 +891,7 @@ function Manager() {
       { identifier: settingsRoutes.about, route: settingsRoutes.about, title: "关于", hideTitle: true, visible: true, content: <GlobalAbout /> },
     ]} />
       : item ? <GameManager key={instance} item={item} seg={instance!} panel={panel} />
-        : <div className="patch-page"><h2>PatchHub</h2><Status>{report ? "游戏已不在当前扫描结果中。" : "正在加载游戏列表…"}</Status><Action onClick={() => Navigation.NavigateBack()}>返回游戏列表</Action></div>}
+        : <div className="patch-page"><h2>PatchHub</h2><Status>{report ? "游戏已不在当前扫描结果中。" : "正在加载游戏列表…"}</Status>{installationReadError && <Status warning>{installationReadError}</Status>}<Action onClick={() => Navigation.NavigateBack()}>返回游戏列表</Action></div>}
   </Focusable>;
 }
 function GlobalSources() {
@@ -893,7 +901,7 @@ function GlobalSources() {
   const [editor, setEditor] = useState<{ document?: ScriptSourceDocument; readOnly?: boolean } | null>(null);
   const editorSection = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    void session.refreshSources().catch(failure => session.setFeedback({ error: `刷新来源失败：${String(failure)}`, note: null }));
+    void session.refreshSourceSettings();
   }, []);
   useLayoutEffect(() => {
     if (editor) editorSection.current?.scrollIntoView({ block: "start" });
@@ -915,7 +923,7 @@ function GlobalSources() {
       const initialUpdate = sourceId === null && result.rule.role === "publisher" && result.rule.enabled;
       let refreshError: string | null = null;
       try {
-        session.commitSources(await listSourcesRpc());
+        await session.refreshSources();
         await session.projectRows(session.getSnapshot().report?.installs.map(row => row.game.instance_id) ?? []);
       } catch (failure) { refreshError = `脚本已保存，但刷新来源或游戏状态失败：${scriptSourceError(failure)}`; }
       if (initialUpdate) {
@@ -929,12 +937,12 @@ function GlobalSources() {
   const tasks = Object.values(sourceTasks).filter(task => !sourceTaskTerminal(task.state));
   const changeSources = (action: () => Promise<SourceSubscription[]>, affectsMatching = true) => void session.work("正在更新补丁源…", async () => {
     const sources = await action();
-    session.commitSources(sources);
     if (affectsMatching) session.invalidateDiscovery();
+    await session.refreshSourceSettings();
     return sources;
   }, () => {});
-  return <><div>{busy && <Status>{busy}</Status>}{error && <Status warning>{error}</Status>}{note && <Status>{note}</Status>}</div>
-    <Row><Action disabled={!!busy} onClick={() => void session.work("正在刷新来源…", () => session.refreshSources(), () => {})}>刷新来源</Action></Row>
+  return <><div>{busy && <Status>{busy}</Status>}{error && <Status warning>{error}</Status>}{state.sourceReadError && <Status warning>{state.sourceReadError}</Status>}{note && <Status>{note}</Status>}</div>
+    <Row><Action disabled={!!busy} onClick={() => void session.work("正在刷新来源…", () => session.refreshSourceSettings(), () => {})}>刷新来源</Action></Row>
     {editor && <div ref={editorSection}><ScriptSourceEditor document={editor.document} readOnly={editor.readOnly}
       onLoadPrompt={editor.document || editor.readOnly ? undefined : async () => (await getScriptSourcePrompt()).prompt}
       onSave={saveScript} onClose={() => setEditor(null)} /></div>}

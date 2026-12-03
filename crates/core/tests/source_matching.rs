@@ -993,9 +993,25 @@ fn no_enabled_publisher_source_is_incomplete_without_fallback_query() {
 
 #[test]
 fn a_later_publisher_match_hides_the_previous_fallback_candidates() {
+    use patchhub_core::sources::{builtin::BuiltinSource, registry::SourceRegistry};
     let temp = tempfile::tempdir().unwrap();
     let store = SourceStore::open(temp.path()).unwrap();
     let rules = [entry_rule(), hgamer_rule()];
+    let persisted = || {
+        SourceRegistry::load(
+            SourceStore::open(temp.path()).unwrap(),
+            rules
+                .iter()
+                .cloned()
+                .map(|rule| BuiltinSource {
+                    default_name: rule.id.clone(),
+                    rule,
+                })
+                .collect(),
+        )
+        .unwrap()
+        .cached_discovery(&game(42, "Game"))
+    };
     store
         .save_index(&index(
             &rules[0].id,
@@ -1033,6 +1049,7 @@ fn a_later_publisher_match_hides_the_previous_fallback_candidates() {
     .unwrap();
     assert_eq!(first[0].status, GameMatchStatus::FallbackMatch);
     assert!(first[0].candidates.iter().all(|c| c.source_id == "hgamer"));
+    assert_eq!(persisted().candidates, first[0].candidates);
 
     // The table source now publishes the game: no network, publisher wins.
     store
@@ -1076,6 +1093,7 @@ fn a_later_publisher_match_hides_the_previous_fallback_candidates() {
         .candidates
         .iter()
         .all(|candidate| candidate.source_id == "table-source"));
+    assert_eq!(persisted().candidates, second[0].candidates);
     // The old fallback result is retained as evidence but no longer displayed.
     assert_eq!(
         record(&store, 42).fallback.unwrap().status,

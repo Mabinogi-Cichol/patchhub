@@ -14,13 +14,13 @@ const patch = (fields: Partial<Patch> = {}): Patch => ({
 });
 
 test("install summary consumes required backend actions", () => {
-  const row = (patches: Patch[]) => ({ game: { instance_id: "g", appid: 1, name: "g", library_path: "", install_path: "", buildid: "1", availability: "installed", kind: "steam" }, match_status: "matched", patches });
+  const row = (patches: Patch[]) => ({ game: { instance_id: "g", appid: 1, name: "g", library_path: "", install_path: "", buildid: "1", availability: "installed", kind: "steam" }, match_status: "matched", installation: { source_patch_verified: false, local_archive: null }, patches });
   const guidance = patch({ support_level: "discover_only" });
   const available = patch({ actions: actions({ automatic: availability(true), primary: { operation: "overwrite", label: "install", input: "automatic" } }) });
   assert.equal(installSummary(row([guidance])), "找到补丁来源");
   assert.equal(installSummary(row([guidance, available])), "有可用补丁");
   assert.equal(installSummary(row([{ ...available, compatibility: "manual_selection_required" }])), "有可用补丁");
-  assert.equal(installSummary(row([{ ...available, detection: { status: "installed_managed", files: [] } }])), "已安装补丁");
+  assert.equal(installSummary({ ...row([{ ...available, detection: { status: "installed_managed", files: [] } }]), installation: { source_patch_verified: true, local_archive: null } }), "已安装补丁");
   assert.equal(installSummary(row([{ ...available, actions: actions({ overwrite: availability(true) }), detection: { status: "partial_or_conflict", files: [] } }])), "补丁文件不完整，可覆盖安装");
 });
 

@@ -119,6 +119,28 @@
       ],
       "type": "string"
     },
+    "AutomaticSourceUpdates": {
+      "additionalProperties": false,
+      "properties": {
+        "on_open": {
+          "items": {
+            "$ref": "#/$defs/ScheduledSourceUpdate"
+          },
+          "type": "array"
+        },
+        "periodic": {
+          "items": {
+            "$ref": "#/$defs/ScheduledSourceUpdate"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "on_open",
+        "periodic"
+      ],
+      "type": "object"
+    },
     "BackupCleanupResult": {
       "additionalProperties": false,
       "properties": {
@@ -576,6 +598,17 @@
             "$ref": "#/$defs/Diagnostic"
           },
           "type": "array"
+        },
+        "source_revisions": {
+          "additionalProperties": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
         },
         "status": {
           "type": "string"
@@ -1525,6 +1558,28 @@
       ],
       "type": "object"
     },
+    "InstanceInstallation": {
+      "additionalProperties": false,
+      "properties": {
+        "local_archive": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalArchiveCommit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source_patch_verified": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "source_patch_verified"
+      ],
+      "type": "object"
+    },
     "InstanceProjection": {
       "additionalProperties": false,
       "properties": {
@@ -1546,6 +1601,9 @@
         },
         "game": {
           "$ref": "#/$defs/GameInstall"
+        },
+        "installation": {
+          "$ref": "#/$defs/InstanceInstallation"
         },
         "match_status": {
           "$ref": "#/$defs/MatchStatus"
@@ -1579,6 +1637,7 @@
         "game",
         "match_status",
         "patches",
+        "installation",
         "diagnostics"
       ],
       "type": "object"
@@ -1630,6 +1689,24 @@
       },
       "required": [
         "host"
+      ],
+      "type": "object"
+    },
+    "LocalArchiveCommit": {
+      "additionalProperties": false,
+      "properties": {
+        "completed_at": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "transaction_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "transaction_id",
+        "completed_at"
       ],
       "type": "object"
     },
@@ -1862,6 +1939,17 @@
           "minimum": 0,
           "type": "integer"
         },
+        "source_revisions": {
+          "additionalProperties": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
         "status": {
           "description": "One of the six `GameMatchStatus` values (snake_case).",
           "type": "string"
@@ -1942,6 +2030,12 @@
         },
         {
           "items": {
+            "$ref": "#/$defs/TransactionRecord"
+          },
+          "type": "array"
+        },
+        {
+          "items": {
             "$ref": "#/$defs/Transaction"
           },
           "type": "array"
@@ -1962,10 +2056,7 @@
           "$ref": "#/$defs/CleanupResult"
         },
         {
-          "items": {
-            "$ref": "#/$defs/SourceSummary"
-          },
-          "type": "array"
+          "$ref": "#/$defs/SourceListSnapshot"
         },
         {
           "items": {
@@ -3171,6 +3262,12 @@
           },
           "type": "array"
         },
+        "pending_match_instances": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "platform": {
           "$ref": "#/$defs/Platform"
         },
@@ -3210,7 +3307,24 @@
         "roots",
         "steam_languages",
         "installs",
+        "pending_match_instances",
         "diagnostics"
+      ],
+      "type": "object"
+    },
+    "ScheduledSourceUpdate": {
+      "additionalProperties": false,
+      "properties": {
+        "force": {
+          "type": "boolean"
+        },
+        "source_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_id",
+        "force"
       ],
       "type": "object"
     },
@@ -3719,6 +3833,31 @@
       ],
       "type": "object"
     },
+    "SourceListSnapshot": {
+      "additionalProperties": false,
+      "properties": {
+        "automatic_updates": {
+          "$ref": "#/$defs/AutomaticSourceUpdates"
+        },
+        "settings_revision": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sources": {
+          "items": {
+            "$ref": "#/$defs/SourceSummary"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "settings_revision",
+        "sources",
+        "automatic_updates"
+      ],
+      "type": "object"
+    },
     "SourceMatch": {
       "additionalProperties": false,
       "description": "Output of `matches()`: the matched source entry plus its rule/ release ids\n(field names mirror the Python `{**selected, source_id, release_id}` dict).",
@@ -4205,12 +4344,6 @@
       ],
       "type": "object"
     },
-    "Sources": {
-      "items": {
-        "$ref": "#/$defs/SourceSummary"
-      },
-      "type": "array"
-    },
     "SteamDlc": {
       "properties": {
         "appid": {
@@ -4421,6 +4554,89 @@
         "updated_at"
       ],
       "type": "object"
+    },
+    "TransactionRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "can_finalize_interrupted_direct": {
+          "type": "boolean"
+        },
+        "content_id": {
+          "default": null,
+          "description": "Dynamic publisher content identity (`exe-content-*`). `None` for ZIP and\nsigned transactions, and for journals written before the field existed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "created_at": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "direct": {
+          "default": false,
+          "description": "Direct EXE extraction: an unfinished journal is reported as incomplete\nand never blocks a fresh install. Legacy rows omit this field.",
+          "type": "boolean"
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "has_replacements": {
+          "default": false,
+          "description": "Whether this operation temporarily snapshots existing bytes for failure\nrecovery. Successful new installations do not retain those snapshots.",
+          "type": "boolean"
+        },
+        "instance_id": {
+          "type": "string",
+          "x-max-utf8-bytes": 16384
+        },
+        "plan_id": {
+          "type": "string"
+        },
+        "release_id": {
+          "type": "string"
+        },
+        "selection_id": {
+          "default": null,
+          "description": "Dynamic publisher selection identity (`zip-selection-*` / `exe-selection-*`).\n`None` for signed (`managed_zip`) transactions and for journals written\nbefore the field existed (p1-host-contract §1.1/§6.3).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "type": "string"
+        },
+        "transaction_id": {
+          "type": "string"
+        },
+        "updated_at": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "transaction_id",
+        "plan_id",
+        "instance_id",
+        "release_id",
+        "state",
+        "created_at",
+        "updated_at",
+        "can_finalize_interrupted_direct"
+      ],
+      "type": "object"
+    },
+    "TransactionRecords": {
+      "items": {
+        "$ref": "#/$defs/TransactionRecord"
+      },
+      "type": "array"
     },
     "Transactions": {
       "items": {

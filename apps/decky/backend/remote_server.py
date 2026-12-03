@@ -336,8 +336,8 @@ class RemoteServer:
             return {"installation": self._installation}
         if parts == ["sources"]:
             if method == "GET":
-                sources = await plugin.list_sources()
-                return {"sources": sources, "settings_revision": plugin.sources.settings_revision}
+                snapshot = await plugin.list_sources()
+                return {"sources": snapshot["sources"], "settings_revision": snapshot["settings_revision"]}
             if method == "POST" and set(data) == {"code"}:
                 return await self._import(data["code"])
         if parts == ["script-prompt"] and method == "GET":
@@ -346,7 +346,7 @@ class RemoteServer:
             force = data.get("force", False)
             if type(force) is not bool:
                 raise ValueError("invalid_request")
-            sources = await plugin.list_sources()
+            sources = (await plugin.list_sources())["sources"]
             active = {task["key"] for task in await plugin.source_task_status()
                       if task["kind"] == "update_source" and task["state"] not in TERMINAL}
             tasks = []

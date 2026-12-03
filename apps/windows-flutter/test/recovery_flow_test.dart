@@ -15,6 +15,7 @@ class RecoveryClient extends FixtureClient {
       'state': 'needs_recovery',
       'updated_at': 0,
       'direct': true,
+      'can_finalize_interrupted_direct': true,
     },
     {
       'instance_id': 'other-game',
@@ -23,6 +24,7 @@ class RecoveryClient extends FixtureClient {
       'state': 'applying',
       'updated_at': 0,
       'direct': true,
+      'can_finalize_interrupted_direct': true,
     },
   ];
   int recoverCalls = 0;

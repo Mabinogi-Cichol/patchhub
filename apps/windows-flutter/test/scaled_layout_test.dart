@@ -21,6 +21,7 @@ void main() {
         addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
         addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
         final model = AppModel(FixtureClient());
+        await tester.runAsync(model.initialize);
         await tester.pumpWidget(PatchHubApp(home: LibraryPage(model: model)));
         await tester.pumpAndSettle();
         await tester.tap(find.text('查看全部游戏'));

@@ -4,7 +4,6 @@ import sys
 import os
 import asyncio
 import logging
-import time
 import uuid
 import decky
 
@@ -12,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).parent / "backend"))
 from bridge import CoreBridge, CoreError
 from protocol_validation import validate_id, MAX_INSTANCE_ID_BYTES
 from plugin_settings import Settings, _no_links
-from source_service import SourceService, due_source_ids
+from source_service import SourceService
 from state_host import prepare_host_state
 from tasks import TaskManager
 from app_update import AppUpdate
@@ -54,7 +53,9 @@ class Plugin:
         await self.bridge.preflight()
         prepare_host_state(state_dir, home, run_uid, run_gid)
         self.downloads = (home / "Downloads").resolve()
-        self.tasks = TaskManager(state_dir=state_dir / "host-v3")
+        self._installation_epoch = str(uuid.uuid4())
+        self._installation_revision = 0
+        self.tasks = TaskManager(state_dir=state_dir / "host-v3", on_install_terminal=self._installation_changed)
         self.settings = Settings(state_dir)
         self.sources = await SourceService(self.bridge, state_dir).initialize()
         self.remote = RemoteServer(self, root / "remote")
@@ -84,26 +85,12 @@ class Plugin:
     async def _read_report(self):
         # A scan is one read-only whole-library projection; source work never
         # triggers extra scans or a second projection.
+        sequence = self.sources.next_read_sequence()
         report = await self.bridge.scan()
-        self.sources.prime(report)
+        self.sources.prime(report, sequence)
         self._scan_generation = getattr(self, "_scan_generation", 0) + 1
         report["generation"] = self._scan_generation
-        report["settings_revision"] = self.sources.settings_revision
         return report
-
-    def _pending_match_instances(self, report):
-        instances = []
-        for row in report.get("installs", []):
-            game = row.get("game") or {}
-            if game.get("availability") != "installed":
-                continue
-            discovery = row.get("discovery")
-            if discovery is not None and discovery.get("status") != "pending":
-                continue
-            instance = game.get("instance_id")
-            if isinstance(instance, str):
-                instances.append(instance)
-        return instances
 
     def _start_pending_match(self, report):
         """Queue one incremental match for first-seen local games (design §3.3).
@@ -114,11 +101,11 @@ class Plugin:
         """
         if getattr(self, '_app_update_gate', False):
             return None
-        instances = self._pending_match_instances(report)
-        if not instances:
+        revision = report.get("settings_revision")
+        if revision is not None and revision != self.sources.settings_revision:
             return None
-        if not any(source.get("enabled") is True and source.get("role") == "publisher"
-                   for source in self.sources.list_sources()):
+        instances = report["pending_match_instances"]
+        if not instances:
             return None
         return self.sources.start_match_games(instances, force_details=False)
 
@@ -149,14 +136,17 @@ class Plugin:
                                              {"instance_ids": list(instance_ids)})
         revision = result.get("settings_revision")
         if type(revision) is int:
-            self.sources.settings_revision = revision
+            self.sources.observe_revision(revision)
         return result
 
     async def preview(self, instance_id, selection_id=None):
         return await self.bridge.preview(instance_id, selection_id)
 
     async def list_sources(self):
-        return await self.sources.reload_sources()
+        return await self.sources.reload_snapshot()
+
+    async def source_settings_revision(self):
+        return self.sources.settings_revision
 
     def _require_idle(self):
         if self.tasks.busy():
@@ -249,18 +239,19 @@ class Plugin:
                                                     type(error).__name__)
             await asyncio.sleep(SCHEDULER_INTERVAL_SECONDS)
 
-    async def _check_due_sources(self, now=None):
+    async def _check_due_sources(self):
         if getattr(self, '_app_update_gate', False):
             return []
-        summaries = await self.sources.reload_sources()
-        if getattr(self, '_app_update_gate', False):
+        snapshot = await self.sources.reload_snapshot()
+        if (getattr(self, '_app_update_gate', False)
+                or snapshot["settings_revision"] != self.sources.settings_revision):
             return []
-        moment = int(time.time()) if now is None else now
         started = []
-        for source_id in due_source_ids(summaries, moment):
+        for item in snapshot["automatic_updates"]["periodic"]:
+            source_id = item["source_id"]
             if self.sources.has_active_source_task(source_id):
                 continue
-            self.sources.start_update_source(source_id)
+            self.sources.start_update_source(source_id, item["force"])
             started.append(source_id)
         return started
 
@@ -404,9 +395,18 @@ class Plugin:
     async def list_transactions(self):
         return await self.bridge.list_transactions()
 
+    def _installation_changed(self):
+        self._installation_revision += 1
+
+    async def installation_revision(self):
+        return {"epoch": self._installation_epoch, "revision": self._installation_revision}
+
     async def recover(self):
         self._require_idle()
-        return await self.bridge.recover()
+        try:
+            return await self.bridge.recover()
+        finally:
+            self._installation_changed()
 
     async def discard_plan(self, plan_id):
         self._require_idle()
@@ -431,7 +431,7 @@ class Plugin:
 
         return self.tasks.start("install", work, instance_id=instance_id,
             selection_id=selection_id, operation=operation, request_id=request_id,
-            manual_download=manual_download)
+            manual_download=manual_download, owner="native")
 
     def _start_remote_install(self, instance_id, upload_id, archive_format, path):
         if getattr(self, '_app_update_gate', False):
@@ -446,7 +446,7 @@ class Plugin:
                 local_archive={"upload_id": upload_id, "format": archive_format})
 
         receipt = self.tasks.start("install", work, instance_id=instance_id,
-                                   operation="overwrite", request_id=request_id)
+                                   operation="overwrite", request_id=request_id, owner="remote")
         self.tasks.get(receipt["task_id"]).worker.add_done_callback(
             lambda _: path.unlink(missing_ok=True))
         return receipt
@@ -497,7 +497,7 @@ def _await_startup(method):
             await event.wait()
             if self._startup_error is not None and method.__name__ not in update_methods:
                 raise RuntimeError("plugin_startup_failed") from self._startup_error
-        allowed = {'get_capabilities', 'list_tasks', 'source_task_status', 'get_app_update_status',
+        allowed = {'get_capabilities', 'list_tasks', 'source_task_status', 'installation_revision', 'get_app_update_status',
                    'get_remote_status', 'stop_remote',
                    'prepare_app_update', 'finish_app_update', 'check_app_update', 'skip_app_update', 'cancel_app_update', 'recover_app_update', 'claim_app_update_notice', 'task_status', 'cancel_task', 'cancel_source_task', 'restart_app_update_client'}
         if getattr(self, '_app_update_gate', False) and method.__name__ not in allowed:
