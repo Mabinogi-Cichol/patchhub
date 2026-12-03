@@ -37,6 +37,168 @@ use patchhub_core::sources::model::*;
 use patchhub_core::sources::store::SourceStore;
 use patchhub_core::sources::update::{update_source, SourceUpdateOutcome};
 
+#[test]
+fn published_index_only_backfills_subscribed_apps_and_preserves_partial_work() {
+    use patchhub_core::sources::{
+        update::{update_source_with_matches, SourceRefreshEvent},
+        Sources,
+    };
+    use std::sync::atomic::Ordering;
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut sources = Sources::open(temp.path()).unwrap();
+    let imported = sources.import_script_source(None, 1, ENTRY_SCRIPT).unwrap();
+    let id = imported.rule.id;
+    sources
+        .registry_mut()
+        .set_game_source(44, &id, false)
+        .unwrap();
+    let fake = Arc::new(FakeFetcher::new());
+    let queue_index = |slug: &str| {
+        let body = table_html(&[
+            table_row("First", &format!("first-{slug}"), "42"),
+            table_row("Second", &format!("second-{slug}"), "43"),
+            table_row("Unsubscribed", "unsubscribed", "44"),
+        ]);
+        fake.push(response(200, &body, "https://example.com/list1"));
+        fake.push(response(
+            200,
+            "<table></table>",
+            "https://example.com/list2",
+        ));
+    };
+    let games = || {
+        Ok([
+            (42, "First"),
+            (42, "First"),
+            (43, "Second"),
+            (44, "Unsubscribed"),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (appid, name))| GameQuery {
+            appid,
+            name: name.into(),
+            localized_name: None,
+            related_dlc: Vec::new(),
+            instance_id: Some(format!("fixture-{index}")),
+        })
+        .collect())
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    queue_index("v1");
+    let first = update_source_with_matches(
+        &sources,
+        &id,
+        true,
+        &[],
+        &mut context(&fake),
+        &cancel,
+        games,
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(first.affected_appids, [42, 43]);
+    assert!(first.rematch_error.is_none());
+    let second_game = sources.store().load_match(43).unwrap().unwrap();
+    assert!(sources.store().load_match(44).unwrap().is_none());
+
+    queue_index("v1");
+    let same = update_source_with_matches(
+        &sources,
+        &id,
+        true,
+        &[],
+        &mut context(&fake),
+        &cancel,
+        || panic!("an unchanged index must not scan games"),
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(same.published.revision, first.published.revision);
+    assert!(same.affected_appids.is_empty());
+
+    queue_index("v2");
+    let mut published_revision = None;
+    let partial = update_source_with_matches(
+        &sources,
+        &id,
+        true,
+        &[],
+        &mut context(&fake),
+        &cancel,
+        games,
+        |event| match event {
+            SourceRefreshEvent::Published(published) => {
+                published_revision = Some(published.revision)
+            }
+            SourceRefreshEvent::Match(matched) => {
+                assert_eq!(matched.appid, 42);
+                assert!(published_revision.is_some());
+                cancel.store(true, Ordering::Relaxed);
+            }
+            SourceRefreshEvent::Progress { .. } => {}
+        },
+    )
+    .unwrap();
+    assert!(partial.published.revision > first.published.revision);
+    assert_eq!(published_revision, Some(partial.published.revision));
+    assert_eq!(partial.affected_appids, [42]);
+    assert_eq!(partial.rematch_error.unwrap().code, "task_cancelled");
+    assert_eq!(
+        sources.store().load_index(&id).unwrap().unwrap().revision,
+        partial.published.revision
+    );
+    let first_game = sources.store().load_match(42).unwrap().unwrap();
+    assert_eq!(
+        first_game.sources[&id].index_revision,
+        partial.published.revision
+    );
+    let second_game_after_cancel = sources.store().load_match(43).unwrap().unwrap();
+    assert_eq!(
+        second_game_after_cancel.sources[&id].index_revision,
+        second_game.sources[&id].index_revision
+    );
+
+    cancel.store(false, Ordering::Relaxed);
+    queue_index("v3");
+    let second_path = sources.store().paths().matches(43);
+    let previous_second = fs::read(&second_path).unwrap();
+    let failed = update_source_with_matches(
+        &sources,
+        &id,
+        true,
+        &[],
+        &mut context(&fake),
+        &cancel,
+        games,
+        |event| {
+            if let SourceRefreshEvent::Match(matched) = event {
+                assert_eq!(matched.appid, 42);
+                fs::write(&second_path, b"{").unwrap();
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(failed.affected_appids, [42]);
+    assert!(failed.rematch_error.is_some());
+    assert!(failed.published.revision > partial.published.revision);
+    assert_eq!(
+        sources.store().load_index(&id).unwrap().unwrap().revision,
+        failed.published.revision
+    );
+    let first_game = sources.store().load_match(42).unwrap().unwrap();
+    assert_eq!(
+        first_game.sources[&id].index_revision,
+        failed.published.revision
+    );
+    fs::write(&second_path, previous_second).unwrap();
+    assert_eq!(
+        sources.store().load_match(43).unwrap().unwrap(),
+        second_game_after_cancel
+    );
+}
+
 // ---- helpers -------------------------------------------------------------
 
 fn context(fake: &Arc<FakeFetcher>) -> RequestContext {

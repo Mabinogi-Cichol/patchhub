@@ -11,7 +11,11 @@ use super::http::RequestContext;
 use super::index::{self, content_revision, normalize_entries};
 use super::model::{SourceIndex, SourceIndexEntry, SourceRole, SourceRule, SourceStatus};
 use super::store::SourceStore;
-use super::{invalid, Result, SOURCE_INDEX_SCHEMA_VERSION};
+use super::{
+    invalid, matching, GameMatch, GameQuery, Result, Sources, SOURCE_INDEX_SCHEMA_VERSION,
+};
+use crate::projection::DomainError;
+use std::collections::HashSet;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -25,6 +29,107 @@ pub struct SourceUpdateOutcome {
     pub status: SourceStatus,
     pub revision: u64,
     pub complete: bool,
+}
+
+pub struct SourceRefreshFacts {
+    pub published: SourceUpdateOutcome,
+    pub settings_revision: u64,
+    pub affected_appids: Vec<u32>,
+    pub rematch_error: Option<DomainError>,
+}
+
+pub enum SourceRefreshEvent<'a> {
+    Progress {
+        phase: &'static str,
+        completed: usize,
+        total: usize,
+        running: bool,
+    },
+    Published(&'a SourceUpdateOutcome),
+    Match(&'a GameMatch),
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn update_source_with_matches(
+    sources: &Sources,
+    source_id: &str,
+    force: bool,
+    name_hints: &[String],
+    ctx: &mut RequestContext,
+    cancel: &Arc<AtomicBool>,
+    load_games: impl FnOnce() -> std::result::Result<Vec<GameQuery>, DomainError>,
+    mut emit: impl FnMut(SourceRefreshEvent<'_>),
+) -> std::result::Result<SourceRefreshFacts, DomainError> {
+    let registry = sources.registry();
+    let now = registry.now_unix();
+    let rule = registry
+        .rules()
+        .iter()
+        .find(|rule| rule.id == source_id)
+        .ok_or_else(|| DomainError::code("unknown_source"))?;
+    let store = sources.store();
+    let previous_revision = store
+        .load_index(source_id)
+        .map_err(DomainError::from_operation)?
+        .map_or(0, |index| index.revision);
+    let progress = |phase, completed, total, running| SourceRefreshEvent::Progress {
+        phase,
+        completed,
+        total,
+        running,
+    };
+    emit(progress("index", 0, 0, true));
+    let published = update_source(store, rule, force, ctx, cancel, |_| {});
+    emit(progress("index", 0, 0, false));
+    let published = published.map_err(DomainError::from_operation)?;
+    emit(SourceRefreshEvent::Published(&published));
+
+    let mut affected_appids = Vec::new();
+    let rematch_error = if published.revision == previous_revision {
+        None
+    } else {
+        (|| {
+            if cancelled(cancel) {
+                return Err(DomainError::code("task_cancelled"));
+            }
+            let mut appids = HashSet::new();
+            let games: Vec<_> = load_games()?
+                .into_iter()
+                .filter(|game| {
+                    registry.game_subscribed(game.appid, source_id) && appids.insert(game.appid)
+                })
+                .collect();
+            let total = games.len();
+            emit(progress("details", 0, total, true));
+            let result = matching::rematch_source(
+                store,
+                registry.rules(),
+                registry.overrides(),
+                &games,
+                source_id,
+                name_hints,
+                ctx,
+                cancel,
+                now,
+                |matched| {
+                    emit(SourceRefreshEvent::Match(matched));
+                    affected_appids.push(matched.appid);
+                    emit(progress("matched", affected_appids.len(), total, true));
+                },
+            );
+            emit(progress("matched", affected_appids.len(), total, false));
+            result.map_err(DomainError::from_operation)?;
+            Ok(())
+        })()
+        .err()
+    };
+    affected_appids.sort_unstable();
+    Ok(SourceRefreshFacts {
+        published,
+        settings_revision: sources.settings_revision(),
+        affected_appids,
+        rematch_error,
+    })
 }
 
 /// Updates one source's shared index once, so every game can reuse it.

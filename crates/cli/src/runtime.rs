@@ -241,34 +241,7 @@ fn worker_runtime() -> Result<patchhub_core::installer::WorkerRuntime, DomainErr
 /// Preserve exact machine codes. Only established diagnostic prefixes are split;
 /// free-form OS/database text remains detail and can never become a wire code.
 fn err(error: impl std::fmt::Display) -> DomainError {
-    let text = error.to_string();
-    if !text.is_empty()
-        && text.len() <= 128
-        && text
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-    {
-        return DomainError::code(text);
-    }
-    for prefix in [
-        "invalid_source_meta",
-        "script_source_syntax_error",
-        "script_source_runtime_error",
-        "script_source_contract_error",
-        "script_source_digest_mismatch",
-        "unsupported_script_api_version",
-        "journal_error",
-        "invalid_zip",
-        "zip_member",
-        "file_changed",
-        "recovery_conflict",
-        "baseline_conflict",
-    ] {
-        if let Some(detail) = text.strip_prefix(prefix).and_then(|s| s.strip_prefix(':')) {
-            return DomainError::new(prefix, detail);
-        }
-    }
-    DomainError::new("io_error", text)
+    DomainError::from_operation(error)
 }
 fn value(data: impl Serialize) -> Result<Value, DomainError> {
     serde_json::to_value(data).map_err(err)
@@ -1023,6 +996,8 @@ fn update_source_impl(
     browser: Option<crate::BrowserReplies>,
     emit: &mut dyn FnMut(Value),
 ) -> Result<Value, DomainError> {
+    use sources::update::SourceRefreshEvent;
+
     let state = state(params)?;
     state_safe(&state)?;
     let source_id = params
@@ -1030,98 +1005,66 @@ fn update_source_impl(
         .as_deref()
         .ok_or_else(|| DomainError::code("source_id_required"))?;
     let handle = sources::Sources::open(&state).map_err(err)?;
-    let rules = handle.registry().rules().to_vec();
-    let rule = rules
-        .iter()
-        .find(|rule| rule.id == source_id)
-        .cloned()
-        .ok_or_else(|| DomainError::code("unknown_source"))?;
-    let overrides = handle.registry().overrides().clone();
     let revision = handle.settings_revision();
-    let now = handle.registry().now_unix();
-    let store = handle.store();
-    let previous_revision = store
-        .load_index(source_id)
-        .map_err(err)?
-        .map(|index| index.revision)
-        .unwrap_or(0);
     let mut ctx = source_http_context()?;
 
     if let Some(replies) = browser {
+        let rule = handle
+            .registry()
+            .rules()
+            .iter()
+            .find(|rule| rule.id == source_id)
+            .ok_or_else(|| DomainError::code("unknown_source"))?;
         ctx.set_browser_transport(Box::new(crate::TaskBrowser {
             replies: std::sync::Mutex::new(replies),
             hosts: rule.page_hosts.clone(),
         }));
     }
 
-    emit(source_progress_value(
-        source_id, "index", 0, 0, true, revision,
-    ));
-    let outcome =
-        sources::update::update_source(store, &rule, params.force, &mut ctx, cancel, |_| {});
-    emit(source_progress_value(
-        source_id, "index", 0, 0, false, revision,
-    ));
-    let outcome = outcome.map_err(err)?;
-    emit(json!({
-        "event": "source_update",
-        "source_id": source_id,
-        "status": outcome.status,
-        "settings_revision": revision,
-    }));
-
-    let mut affected_appids = Vec::new();
-    // No index content change means there is nothing to re-derive.
-    if outcome.revision != previous_revision {
-        let report = steam::scan(&scan_roots(params));
-        let games: Vec<sources::GameQuery> = report
-            .installs
-            .iter()
-            .filter(|game| {
-                game.availability == "installed"
-                    && handle.registry().game_subscribed(game.appid, source_id)
-            })
-            .map(game_query)
-            .collect();
-        let total = games.len();
-        emit(source_progress_value(
-            source_id, "details", 0, total, true, revision,
-        ));
-        let mut completed = 0usize;
-        let results = sources::matching::rematch_source(
-            store,
-            &rules,
-            &overrides,
-            &games,
-            source_id,
-            &params.name_hints,
-            &mut ctx,
-            cancel,
-            now,
-            |result| {
-                emit(match_update_value(result, revision));
-                completed += 1;
-                emit(source_progress_value(
-                    source_id, "matched", completed, total, true, revision,
-                ));
-            },
-        )
-        .map_err(err)?;
-        emit(source_progress_value(
-            source_id, "matched", completed, total, false, revision,
-        ));
-        affected_appids = results.iter().map(|result| result.appid).collect();
-        affected_appids.sort_unstable();
-        affected_appids.dedup();
+    let facts = sources::update::update_source_with_matches(
+        &handle,
+        source_id,
+        params.force,
+        &params.name_hints,
+        &mut ctx,
+        cancel,
+        || {
+            Ok(steam::scan(&scan_roots(params))
+                .installs
+                .iter()
+                .filter(|game| game.availability == "installed")
+                .map(game_query)
+                .collect())
+        },
+        |event| {
+            emit(match event {
+                SourceRefreshEvent::Progress {
+                    phase,
+                    completed,
+                    total,
+                    running,
+                } => source_progress_value(source_id, phase, completed, total, running, revision),
+                SourceRefreshEvent::Published(outcome) => json!({
+                    "event": "source_update",
+                    "source_id": source_id,
+                    "status": outcome.status,
+                    "settings_revision": revision,
+                }),
+                SourceRefreshEvent::Match(result) => match_update_value(result, revision),
+            });
+        },
+    )?;
+    if let Some(error) = facts.rematch_error {
+        return Err(error);
     }
 
     Ok(json!({
         "source_id": source_id,
-        "settings_revision": revision,
-        "status": outcome.status,
-        "revision": outcome.revision,
-        "complete": outcome.complete,
-        "affected_appids": affected_appids,
+        "settings_revision": facts.settings_revision,
+        "status": facts.published.status,
+        "revision": facts.published.revision,
+        "complete": facts.published.complete,
+        "affected_appids": facts.affected_appids,
     }))
 }
 

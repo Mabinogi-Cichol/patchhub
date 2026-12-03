@@ -39,6 +39,38 @@ impl DomainError {
             detail: Some(detail.into()),
         }
     }
+
+    /// Preserve recognized operation codes and keep free-form I/O text as detail.
+    pub fn from_operation(error: impl fmt::Display) -> Self {
+        let text = error.to_string();
+        if !text.is_empty()
+            && text.len() <= 128
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        {
+            return Self::code(text);
+        }
+        for prefix in [
+            "invalid_source_meta",
+            "script_source_syntax_error",
+            "script_source_runtime_error",
+            "script_source_contract_error",
+            "script_source_digest_mismatch",
+            "unsupported_script_api_version",
+            "journal_error",
+            "invalid_zip",
+            "zip_member",
+            "file_changed",
+            "recovery_conflict",
+            "baseline_conflict",
+        ] {
+            if let Some(detail) = text.strip_prefix(prefix).and_then(|s| s.strip_prefix(':')) {
+                return Self::new(prefix, detail);
+            }
+        }
+        Self::new("io_error", text)
+    }
 }
 impl fmt::Display for DomainError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
