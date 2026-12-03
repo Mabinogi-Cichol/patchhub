@@ -221,7 +221,7 @@ class RemoteServer:
                     async for chunk in request.content.iter_chunked(256 * 1024):
                         output.write(chunk)
                         received += len(chunk)
-                except ClientPayloadError as failure:
+                except (ClientPayloadError, ConnectionResetError) as failure:
                     raise ValueError("upload_incomplete") from failure
             if received == 0 or (request.content_length is not None and received != request.content_length):
                 raise ValueError("upload_incomplete")

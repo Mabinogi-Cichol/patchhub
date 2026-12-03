@@ -10,6 +10,8 @@ import tempfile
 import types
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
+from urllib.parse import urlsplit
+from uuid import uuid4
 
 from aiohttp import ClientSession, ClientConnectorError, web
 from bridge import CoreError
@@ -127,6 +129,47 @@ class RemoteServerTests(unittest.IsolatedAsyncioTestCase):
                                            ("game", {}, (409, "installer_busy"))):
             async with self.client.post(self.status["url"] + f"/api/games/{game_id}/installations", data=b"data", headers={**headers, **changes}) as response:
                 self.assertEqual((response.status, (await response.json())["code"]), expected)
+
+    async def test_disconnected_upload_reports_incomplete_without_starting_core(self):
+        self.plugin.tasks = types.SimpleNamespace(busy=lambda: False)
+        self.plugin._start_remote_install = Mock()
+        state = Path(self.temp.name) / "state"
+        uploads = state / "host-v3" / "remote-uploads"
+        uploads.mkdir(parents=True)
+        self.plugin.bridge = types.SimpleNamespace(state_dir=state, process_identity=None)
+        self.server._games["game"] = ({"game_id": "game", "appid": 42, "name": "Game"}, "instance")
+        origin = urlsplit(self.status["url"])
+        submission = str(uuid4())
+        _, writer = await asyncio.open_connection(origin.hostname, origin.port)
+        try:
+            writer.write((
+                "POST /api/games/game/installations HTTP/1.1\r\n"
+                f"Host: {origin.netloc}\r\n"
+                f"Origin: {self.status['url']}\r\n"
+                f"Authorization: Bearer {self.status['access_key']}\r\n"
+                "Content-Type: application/octet-stream\r\n"
+                "Content-Length: 4096\r\n"
+                "X-Patch-Format: zip\r\n"
+                f"X-Submission-Id: {submission}\r\n\r\n"
+                "partial"
+            ).encode("ascii"))
+            await writer.drain()
+            async with asyncio.timeout(5):
+                while self.server._installation is None:
+                    await asyncio.sleep(0)
+            self.assertEqual(self.server._installation["state"], "receiving")
+        finally:
+            writer.close()
+            await writer.wait_closed()
+        async with asyncio.timeout(5):
+            while self.server._receiving is not None:
+                await asyncio.sleep(0)
+        _, current = await self.request("GET", "/api/games/installations/current")
+        self.assertEqual(current["installation"]["submission_id"], submission)
+        self.assertEqual(current["installation"]["state"], "upload_failed")
+        self.assertEqual(current["installation"]["error"]["code"], "upload_incomplete")
+        self.plugin._start_remote_install.assert_not_called()
+        self.assertEqual(list(uploads.iterdir()), [])
 
     async def test_static_resources_are_local_and_never_contain_key(self):
         nonces = []
