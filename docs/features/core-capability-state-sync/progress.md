@@ -1,6 +1,6 @@
 # Core 能力与安装状态同步进展
 
-**状态：设计已确认，P1–P4 生产实现与验收待完成。**
+**状态：P1–P4 已实现，Windows 原生和 WLAN 安装关键路径通过。最终 Flutter 复验、Windows 重启和来源页面、Steam Deck 原生和局域网验收待完成。**
 
 - [全仓库架构调研与迁移复盘](architecture-review.md)
 - [Remote 安装专项调研](research.md)
@@ -62,3 +62,89 @@
 
 - 用户确认先提交设计与调研文档，再在新会话开始施工，并将 P1–P4 全部完成和验收设为持续目标。P4 施工前先核对两端原有调度语义。
 - 文档提交交接时，四个阶段均尚未开始生产实现或实施后验收。基线检查及隔离复现沿用上文。后续逐阶段记录改动、验证结果和实机证据。
+
+## 2026-12-02 · P1 Core 投影与协议
+
+- 在 `620760f` 的干净功能分支开始施工。Core 从已有事务快照按实例索引当前提交，结合现有来源候选检测生成 `installation`。同秒提交无法区分、最新计划不可读或日志身份不完整时，投影给出诊断。安装时间和事务链接不要求再次读取归档文件。
+- `projection_version` 提升到 4，信封保持 v5。已运行 `./scripts/cargo.ps1 run --offline --locked -p patchhub-contract-gen -- generate` 并同步 Flutter 内嵌 schema。
+- `./scripts/cargo.ps1 test --offline --locked -p patchhub-core --test projection` 通过 19 项，覆盖同 AppID 多实例、手工选择身份、过期事务、最新记录损坏和同秒歧义。宿主、跨端和实机验收继续进行。
+
+### P1 宿主与定向验证
+
+- Windows AppModel 订阅统一安装终点，独立读取记录和目标实例，对话框等待同一次读取。Decky 宿主记录安装版本及任务归属，原生只接管原生任务，可见页面共用版本轮询。两端已安装筛选只消费投影的来源验证字段，另外提供本地安装及记录入口。
+- `./scripts/cargo.ps1 test --offline --locked -p patchhub-protocol` 通过 5 项。CLI 单测 `local_archive_task_installs_and_projects_commit_without_candidate` 通过，已删除暂存归档后仍从全量与定向途径读回同一记录。使用实际 worker 运行 `local_archive_exe_installs_static_golden_members -- --ignored` 通过。
+- `./scripts/cargo.ps1 clippy --offline --locked -p patchhub-core -p patchhub-cli -p patchhub-protocol -p patchhub-contract-gen --all-targets -- -D warnings` 通过。契约生成器 `check` 和 Windows 内嵌 schema 的哈希对比通过。共享展示夹具新增本地安装且无来源候选场景。
+- Decky `npm test -w @patchhub/decky` 首轮通过 117 项。集成复核后，`node --experimental-strip-types --test tests/session.test.ts tests/game-manager.test.ts` 通过 45 项，`npm run typecheck -w @patchhub/decky` 通过。Python `test_tasks test_cache_cleanup` 通过 17 项。
+- Windows 安装、Remote、补丁管理、桌面和安装同步定向测试首轮通过 38 项。集成复核增加未载入目标、单次刷新错误、记录定位和跨端展示夹具，六个定向测试文件共 54 项通过，六个相关文件的 Flutter analyze 通过。
+- Windows WSL Ubuntu 可用。SteamOS Devkit Client 配对接口无监听，用户确认 Steam Deck 暂时无法连接。Deck 原生、局域网、页面重开和实体手柄验收待设备恢复后执行。
+- Windows 真实 CLI 与 worker 的隔离双库样本通过。两个已安装实例共用 AppID，分别安装 ZIP64（解压 4,294,971,392 字节）和合成 EXE（成员 SHA-256 一致）。请求重放返回同一事务。删除暂存后，新的 CLI 进程全量和定向投影逐实例一致。
+
+## 2026-12-02 · P2 来源状态与共享规则
+
+- 在 P1 的定向自动化通过后开始 P2。设备连接不影响独立实现和自动化，P1 的实机项继续保留。
+- `list_sources` 同时返回来源与同一设置快照的修订号。修订判断用到实例与流式匹配的来源索引修订。操作历史新增 Core 计算的可整理字段，复用生产恢复筛选谓词。流式候选和落盘候选统一使用 Core 角色顺序。
+- Rust 协议 5 项通过。Core `source_matching` 26 项和 `projection` 19 项通过，另有配置快照同源测试通过。全量 CLI 首轮发现基线能力白名单少列已存在的 `steam_library_artwork`，更新该测试后重跑。
+- 当前 Chrome 的 Remote 浏览器测试在移动宽度下任务入口焦点断言超时。生产 Web 构建和共享契约检查已运行。浏览器焦点继续核实，服务侧安装和原生联动另有验证路径。
+- Windows 全量 Flutter analyze 通过。来源、缓存、恢复、Remote 和共享展示的八个定向测试文件共 62 项通过、1 项需空内置来源 Core 而跳过。新增设置保存补扫后再跑相关三个文件，22 项通过。
+- Decky `npm test -w @patchhub/decky` 通过 124 项，typecheck 通过。缓存失败路径补检后，session/game-manager 通过 49 项。使用缓存的 aiohttp 依赖运行 Python Remote、安装和来源测试，HTTP 通过。投影测试替身缺少 P2 的修订接口，需更新并重跑。
+
+## 2026-12-02 · P3 Core 编排
+
+- `ProjectionState::load_ro` 负责读取事务与来源快照。全量和定向使用同一快照中的匹配记录，CLI 收拢为宿主校验、依赖接线和编码。无状态目录仍保持只读。
+- Core 调度来源索引发布后的增量回填。未改变的索引不扫库，变更后按订阅筛选、按 AppID 去重，并保留索引已发布、已回填游戏和回填错误。现有流式事件与错误终态继续表达各自的事实。
+- `cargo test --offline --locked -p patchhub-core --test source_update published_index_only_backfills_subscribed_apps_and_preserves_partial_work` 通过。CLI 52 项单测通过，集成用例继续复验。
+
+## 2026-12-02 · P4 施工前调度对照
+
+- 用同一份 `packages/contracts/fixtures/automatic-source-scheduling.json` 在当前生产调度代码上验证触发时机，运行时行为尚未切换。
+- Windows `flutter test test/automatic_scheduling_fixture_test.dart` 4 项通过。启动依现有顺序同时处理首次和到期，首次 force 为 true。
+- Decky TS `session.test.ts` 的共享夹具 1 项通过，打开原生页面只启动首次任务。Python `test_shared_fixture_periodic_due_dedup_and_maintenance_gate` 1 项通过，周期只启动已到期的任务，force 为 false。两端过滤正在运行的同来源任务，Decky 的维护门控在读取前后均有效。
+
+## 2026-12-03 · P4 实现与并发复核
+
+- Core 输出首次和周期更新资格以及自动待匹配实例。Windows 启动时合并首次和到期并保留首次 force，Decky 前端只消费首次，Python 保留原频率消费周期。两端继续在宿主去重，Decky 保留维护门控。Python 跳过已被更新设置淘汰的周期结果。
+- 独立复核复现旧全量读取覆盖新本地安装、候选事件丢掉核实安装的定向读取，以及已发布索引的部分匹配在 Decky 失败或取消后未补读。两端按读取顺序分别提交本地记录和候选。Decky 在所有终态重读已持久的部分结果，来源摘要不可读时仍尝试读取受影响游戏行。
+- Core 调度夹具 4 项通过，投影 19 项、来源匹配 26 项、来源更新 19 项通过。CLI 单测 52 项、进程集成 6 项、协议 5 项通过。四包 all-targets Clippy 通过。Decky TS typecheck 和全部 128 项通过。
+- Windows Release 构建通过。该包生成于安装读取竞态复核修复之前。新增回归后的全量 Flutter analyze 只剩测试夹具的五处花括号 lint，待修复后继续复跑并重建原生包。Linux Release Core/worker 已在 WSL 构建成功，临时产物未跨会话保留。当前 Linux 二进制的 Decky 真实桥接复验待继续。
+
+## 2026-12-03 · Windows 实机的同机 WLAN 验收
+
+- 使用隔离 AppData 和两个合成 Steam 库。原生窗口打开正确的游戏详情后，先经 Windows WLAN 地址上传 ZIP，再从实际 Chrome 的生产 Remote 网页上传静态提取 EXE。保持原生应用开启，两次均无需手动扫描。列表、详情和操作记录更新，主库与副库各自拿到正确事务，已安装来源补丁筛选仍是 0。
+- ZIP 任务返回 `completed`，主库标记文件哈希一致，副库当时仍显示暂无补丁结果。Chrome 明确显示 EXE 安装完成，副库成员 SHA-256 与夹具一致，主库文件未改，上传暂存已清空。验证证据在 `.artifacts/core-capability-state-sync/windows-native/`。
+- 访问端和 Windows 宿主在同一台机器，实际通过绑定的 WLAN 地址访问。另一台物理设备访问 Windows、Windows 完整重启和来源设置的原生联动仍待验证。用户按实体 Escape 停止了 Windows 窗口控制。本轮结束时保留窗口与服务的当前状态。Steam Deck 仍无法连接。
+
+## 2026-12-03 · Windows 来源联动、退出与构建复验
+
+- 恢复窗口控制后，在已打开的原生来源页通过实际 Remote 依次改名、设置 72 小时周期、启用、导入合成 Lua、停用、替换及删除该 Lua。设置修订从 6 递增到 13。原生实时显示改名、启停和新增卡片，替换后的源码可在原生编辑器读到，删除后卡片自动消失。证据为 `.artifacts/core-capability-state-sync/windows-native/remote-source-native-result.json` 和 `native-source-accessibility.json`。
+- 正常关闭隔离 Windows 应用后，确认原进程退出、旧 WLAN 端口不再响应，且已清除测试会话密钥文件。用并发修复后的 Release 包重新启动同一隔离数据目录。捕获新窗口前再次收到实体 Escape 停止信号，应用重启后的记录展示仍待验收。
+- 修复全量测试发现的两项夹具问题。普通扫描保留无本地提交语义，本地安装使用独立 wire 成功样本。Flutter 布局测试等待涉及文件 I/O 的真实初始化。首轮全量测试因夹具和实机 Remote 占用默认端口失败；关闭 Remote 后启动复跑。
+- 用户已唤醒并选中 Steam Deck。Devkit 返回当前配对信息，先核验 SSH 主机、Loader 和活动任务再部署。
+
+## 2026-12-03 · 全量复验与 Steam Deck 开发部署
+
+- Windows Flutter `analyze` 通过，`test` 全量通过 363 项、跳过 4 项。`npm run test:contracts` 和 `./scripts/cargo.ps1 run --offline --locked -q -p patchhub-contract-gen -- check` 通过。`git diff --check` 通过，仅有自动换行提示。
+- WSL 使用隔离的 Python 3.12、`PATCHHUB_TEST_CORE` 指向新构建的 Linux Release Core，运行真实 `test_bridge.BridgeIntegrationTests`、EXE RPC、Scan、来源、调度、`TaskTests`、`InstallationRevisionTests`、Remote 和安装流水线，共 72 项通过。旧假子进程夹具在 WSL 的取消测试中阻塞，本次 WSL 定向复验排除该夹具。Windows Python Decky 全套在此前通过 138 项、跳过 4 项。
+- 已配对设备的 SSH 主机密钥与仓库本地信任记录一致。核对 Decky Loader v3.3.1 的当前重新安装入口，部署前原生 RPC 只有一个 PatchHub 实例且没有活动任务。使用 `npm run package:plugin -w apps/decky` 和 `python scripts/package-artifacts.py --platform decky` 打包，完成本机、设备暂存 ZIP 和正式目录的 31 个文件哈希校验，Core 和 worker 执行位正常。
+- Steam 游戏模式重新加载后，真实 RPC 在旧数据上读出 32 个游戏行和 33 条历史记录，能力为 JSONL v5、投影 v4、来源调度 v1，安装及来源设置版本可读。设备实际服务的前端 bundle 与本轮构建 SHA-256 一致。已打开合成游戏在真实 Steam 大屏幕模式下的原生详情，确认安装前显示「暂无补丁结果」。跨设备 ZIP、EXE 和来源写入仍在验收。
+
+## 2026-12-03 · 双向物理局域网、原生重开和持久状态
+
+- Windows Chrome 通过 WLAN 向 Steam Deck 的合成实例上传 ZIP 和 EXE，网页均报安装完成。两种文件在目标目录的 SHA-256 与夹具一致。真实 Steam 大屏幕详情保持打开，无需手动扫描即可显示本地完成及操作记录入口。操作记录中的早期安装随后按 Core 事务状态显示为已替代。
+- 另用大 ZIP 在 Decky 详情打开时开始安装。离开详情前与到达 Steam 库首页后，真实任务均仍在运行。重新打开 QAM 后任务提交，QAM 列表显示本地完成。经 Loader 再次重载，安装纪元改变，旧 Remote 端口关闭，已提交事务仍由全量和定向投影一致读出，原生详情重开后标记恢复。
+- Steam Deck 是反向验收的独立客户机。通过生产 Windows Remote 向同 AppID 的合成主库上传新 ZIP，Core 返回 `committed`。Windows 磁盘核对主库文件哈希正确，副库没有该标记。重启后的 Windows 原生列表、原生详情和操作记录读出主库安装及被替代状态，副库的重启前 EXE 仍指向原事务。关闭隔离 Windows 应用后确认进程和 Remote 退出，临时密钥已移除。
+- Windows 对 Decky Remote 写入合成 Lua 时保持原生来源页打开，设置修订从 39 升到 47。逐次从真实游戏模式页面核对导入、改名、停用、改为 3 天、启用、替换后的站点路径和删除后的卡片消失。测试后生产来源的名称、启停和周期与基线一致。
+- 负向 WLAN 实测中，坏 ZIP 返回 `local_archive_invalid`。中断传输未启动 Core，但 Linux 上 aiohttp 抛出的 `ConnectionResetError` 被误映射为存储错误。现将该错误归为 `upload_incomplete`，新增真实 loopback 断流回归。继续复验新包的断流、过期目标和暂存清理。
+
+## 2026-12-03 · 四阶段最终验收
+
+| 阶段 | 验收结果与证据 |
+| --- | --- |
+| P1 安装状态闭环 | Windows 和 Steam Deck 原生联动及双向物理 WLAN 通过。最终 Decky 包在真机复验坏 ZIP、连接中断和选择后目标实例移除，依次得到 `local_archive_invalid`、`upload_incomplete`、`instance_not_found`。断流没有启动 Core，暂存目录为空。Core 隔离样本验证同一 ZIP 和 EXE 字节分别由原生来源路径及 Remote 本地路径安装。来源安装可由文件证明，重复上传的同字节内容仍以本地事务展示。双库、ZIP64、请求重放、取消和写入/历史读取失败由 CLI、Core 和客户端回归覆盖。 |
+| P2 来源和缓存状态及共享规则 | Windows 和 Decky 的原生来源页均在打开时接受 Remote 写入。Core 的匹配对照夹具确认取消订阅后晚到结果隐藏旧候选，磁盘历史保持原字节。Flutter 和 Decky 回归验证旧设置及来源修订拒收、终态补读、缓存清理的独立反馈及后续扫描、筛选和实例保留。Core 自动化验证候选角色优先级和事务可整理资格。 |
+| P3 Core 业务编排 | 定向与全量读一致，无状态目录保持不创建。未变索引的夹具确保不读取 Steam 游戏输入。变化索引只回填订阅且已安装的 AppID，同 AppID 去重。索引发布后取消和失败保留已发布事实、已处理实例和错误终态，两端宿主使用现有任务入口消费。 |
+| P4 来源自动调度资格 | 改造前后使用同一份共享夹具，Windows 启动同时处理首次和到期，Decky QAM 打开只处理首次，Python 周期处理到期。Core 和宿主回归覆盖禁用角色、失败重排、周期为 0、维护门控、去重、待匹配实例、无索引及手动操作。 |
+
+- Windows 原生权限下 `./scripts/cargo.ps1 test --offline --locked -p patchhub-core` 通过 539 项，10 项按配置忽略。另以 `SF_WORKER_TEST_BIN` 指向 Windows Release worker，单独运行 `--test installer_service script_source_update_to_isolated_zip_and_exe_install -- --ignored` 通过。四包 `cargo clippy --all-targets -- -D warnings` 和 `cargo fmt --all -- --check` 通过。
+- 扩展 P3 回填夹具，在首个 AppID 写入后损坏第二个 AppID 的独立缓存文件。用 `./scripts/cargo.ps1 test --offline --locked -p patchhub-core --test source_update` 重跑 19 项通过，确认失败终态保留发布索引及第一个 AppID 的匹配。该用例的 Clippy 复查通过。
+- 用 Python 3.12 和真实 Linux Release Core 运行 `python3.12 -m unittest discover -v -p "test_*.py"`，最终 143 项通过，覆盖旧假进程夹具和新增断流。新增断流在 Windows loopback 同样通过。Decky TypeScript 128 项、Flutter 363 项、协议与生成物检查沿用前述通过记录。
+- 最终 Decky 开发包 SHA-256 为 `46225fb6664fc22d35a3d3964a82e59347ffdc5faf8d3d264e3c705b38427418`，与上一个实机包的唯一文件差异为 `backend/remote_server.py`。最终包在 Loader 安装后核对 31 个文件。双端临时 Remote 会话均关闭并移除临时密钥，Deck 合成 Steam 条目、游戏目录和设备暂存已清理，Loader 仍运行。本地证据保留于 `.artifacts/core-capability-state-sync/`。
