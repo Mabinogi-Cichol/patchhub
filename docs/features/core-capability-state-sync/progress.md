@@ -148,3 +148,37 @@
 - 扩展 P3 回填夹具，在首个 AppID 写入后损坏第二个 AppID 的独立缓存文件。用 `./scripts/cargo.ps1 test --offline --locked -p patchhub-core --test source_update` 重跑 19 项通过，确认失败终态保留发布索引及第一个 AppID 的匹配。该用例的 Clippy 复查通过。
 - 用 Python 3.12 和真实 Linux Release Core 运行 `python3.12 -m unittest discover -v -p "test_*.py"`，最终 143 项通过，覆盖旧假进程夹具和新增断流。新增断流在 Windows loopback 同样通过。Decky TypeScript 128 项、Flutter 363 项、协议与生成物检查沿用前述通过记录。
 - 最终 Decky 开发包 SHA-256 为 `46225fb6664fc22d35a3d3964a82e59347ffdc5faf8d3d264e3c705b38427418`，与上一个实机包的唯一文件差异为 `backend/remote_server.py`。最终包在 Loader 安装后核对 31 个文件。双端临时 Remote 会话均关闭并移除临时密钥，Deck 合成 Steam 条目、游戏目录和设备暂存已清理，Loader 仍运行。本地证据保留于 `.artifacts/core-capability-state-sync/`。
+
+## 2026-12-04 · 补丁状态简化方案
+
+- 在 `d797be4` 上静态核对当前事务索引、目标文件摘要、候选检测，以及 Windows 和 Decky 的状态展示与刷新。新增[补丁状态简化方案](patch-status-fix-plan.md)，待用户确认、待实现。
+- 文档验证覆盖相对链接、代码围栏、Mermaid 图类型、表格和空白。大包读盘开销、协议更新与双端实机结果待施工验证。
+- 按用户澄清修订方案。安装成功后以已有事务更新游戏缓存，普通扫描也从事务恢复标记。删除原方案中对目标文件重新计算摘要的步骤。方案待确认、待实现。
+- 用户确认安装状态直接按游戏缓存判断。方案已补充对应的读取、更新和验收条件，代码待实现。
+
+## 2026-12-04 · 补丁状态简化施工启动
+
+- 从 `main` 的 `d797be4` 创建 `fix/patch-status-simplification`，保留原有未提交方案与进度。以已确认方案为施工依据，Core 和协议由主会话负责，Windows 与 Decky 在各自目录实施。
+
+### Core 与协议
+
+- Core 从事务快照取同一实例的当前有效提交，经既有计划归属检查生成 `patch_installed`。普通投影删除文件摘要和候选 `detection`，覆盖文案沿用事务身份。磁盘事务保持原格式。
+- 协议投影升为 5，更新 JSON Schema、TypeScript、Python、Windows 资源和跨端夹具。CLI 进程测试发现了单独以旧候选形状校验 `scan` 的分支，已移除该检查；真实手动直链测试新增事务前后的状态断言。
+- Core 投影 19 项通过。installer service 默认 5 项通过，另使用 Windows Release worker 单独复跑源安装和本地 ZIP／EXE 用例通过。测试覆盖外部文件变化、失去来源、同 AppID 多库、无候选本地事务及失败、取消、回滚或卸载终态。
+
+### 客户端与定向验证
+
+- Windows 列表、详情与已安装筛选读取同一游戏缓存字段。Decky 列表和详情使用 `installSummary`，已安装筛选读取同一缓存字段。来源结果单独合并，较旧扫描按既有顺序判定能否覆盖安装标记。双端消费 `packages/contracts/fixtures/patch-status.json`。
+- Windows `flutter analyze` 通过，72 项定向测试通过，其后来源回归文件 7 项通过。Decky `npm run test -w apps/decky` 129 项，`npm run typecheck -w apps/decky` 及 `npm run test:contracts` 通过。
+- 使用 Release Core，经合成 Lua 来源的手动直链分别安装同结构的 1 MiB 和 128 MiB 单文件 ZIP。以 Windows `GetProcessIoCounters` 在独立进程重复三次，两个样本的 `scan` 均读取 26,081 字节，`project_instances` 均读取 26,416 字节。安装后删除暂存 ZIP，目标文件和操作记录均核对。证据为 `.artifacts/patch-status-simplification/projection-read-io.json`。
+- Devkit 的本机选择接口拒绝连接，对上次确认设备的严格 SSH 连接超时。Steam Deck 生产包的设备部署与原生交互待设备在线后验证。
+
+### 集成复验与实机状态
+
+| 范围 | 当前结果 |
+| --- | --- |
+| Rust | `cargo test --offline --locked -p patchhub-core --no-fail-fast` 通过 539 项、按配置忽略 10 项。CLI 52 项单测和 6 项进程测试、协议 5 项通过。四包 `cargo clippy --all-targets -- -D warnings`、`cargo fmt --all -- --check`、生成物检查与 `git diff --check` 通过。 |
+| Windows | 在本机权限下 `flutter analyze --no-pub` 通过，`flutter test --no-pub --reporter expanded` 371 项通过、4 项跳过。详情有候选和无候选均使用「更多游戏信息」。Release 从隔离输出目录构建并核对程序与协议资源。新进程被 Windows runner 的 `Local\PatchHub.SingleInstance` 转交到已运行的旧窗口，原生交互与重启验收待从旧应用释放单实例锁后执行。 |
+| Decky | 最终 TS 129 项、类型检查通过。Python 在 Windows 使用真实 Core 运行 143 项、跳过 4 项；WSL 使用新构建的 Linux Release Core 运行 143 项，通过。重新打包并核对 31 个文件、两份 ELF 执行位和协议资源。候选 ZIP SHA-256 为 `8102b8a8424473e2047166995c09f44d25c50266b8dbfab45bc2d55ea0ece17a`。Steam Deck Loader、真机 RPC 和游戏模式交互待验收。 |
+
+- 本地功能提交 `ed66baa`。实机验收仍在进行中。证据和构建候选保存在 `.artifacts/patch-status-simplification/`。

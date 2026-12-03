@@ -6,7 +6,7 @@
 
 生成：`cargo run --locked -p patchhub-contract-gen -- generate`；检查：`cargo run --locked -p patchhub-contract-gen -- check`。生成器不打入插件，core 不依赖 wire 协议。
 
-当前使用 v5 信封，契约版本为 `projection_version=4`、`actions_version=2`、`outcome_version=1`、`request_validation_version=3`。`scan` 和 `project_instances` 的实例都带有 `installation`。`source_patch_verified` 表示本次投影发现了已验证的来源候选。`local_archive` 为 `null` 或同一 Steam 库实例当前可确认的本地提交，包含 `transaction_id` 和 Unix 秒单位的 `completed_at`。本地提交记录描述完成写入的时间，当前文件状态由候选检测提供。
+当前使用 v5 信封，契约版本为 `projection_version=5`、`actions_version=2`、`outcome_version=1`、`request_validation_version=3`。`scan` 和 `project_instances` 的实例均带有必需的布尔字段 `patch_installed`，表示当前 Steam 库实例有可确认的成功安装事务。普通投影读取事务记录，候选的安装与覆盖能力由 `actions` 提供。安装时间和事务结果可通过 `list_transactions` 读取。
 
 `list_sources` 返回同一次读取的 `settings_revision`、`sources` 与 `automatic_updates`。宿主用 `on_open` 和 `periodic` 选择当前触发时机，并按自身任务状态去重。`scan.pending_match_instances` 给出可以自动匹配的已安装实例。实例 `discovery` 和流式 `match_update` 可以提供 `source_revisions`，供客户端判断候选是否比已应用结果旧。`list_transactions` 的记录带 `can_finalize_interrupted_direct`，使用与生产 `recover` 相同的 Core 谓词。
 
@@ -34,7 +34,7 @@
 
 旧 `refresh_sources`/`scan_sources`/`discover_game` 已删除，调用返回 `unsupported_method`；更早的 `plan_install` 等已删除方法同样如此。
 
-`get_capabilities` 是唯一能力协商入口，返回 installer、sources 与 methods。contracts 版本为 projection=3、actions=2、outcome=1、request_validation=3。唯一安装入口为任务通道的 `install_patch`。业务参数包括 `instance_id`、`operation`、`cleanup_policy`，以及 `selection_id`、`manual_download`、`local_archive` 中的一项。缺少安装项返回 `selection_required`。幂等 ID 使用外层 `request_id`。`preview` 接受 `instance_id` 与 `selection_id`。`release_id` 作为结果和历史事务身份。`PatchActions` 包含 automatic、reinstall、overwrite 和 primary。
+`get_capabilities` 是唯一能力协商入口，返回 installer、sources、methods 与上文列出的 contracts 版本。唯一安装入口为任务通道的 `install_patch`。业务参数包括 `instance_id`、`operation`、`cleanup_policy`，以及 `selection_id`、`manual_download`、`local_archive` 中的一项。缺少安装项返回 `selection_required`。幂等 ID 使用外层 `request_id`。`preview` 接受 `instance_id` 与 `selection_id`。`release_id` 作为结果和历史事务身份。`PatchActions` 包含 automatic、reinstall、overwrite 和 primary。
 
 来源面参数与结果：
 
@@ -46,7 +46,7 @@
 - `GameMatch{appid, instance_id?, status, candidates, diagnostics, source_revisions}`，status 六态：`pending|publisher_match|fallback_match|no_match|incomplete|failed`。
 - `list_sources` 的 `SourceSummary` 新增 `revision`、`complete`、`interval_hours`、`next_due_at?`；到期时间只由 `checked_at + interval_hours*3600` 派生，不单独持久化。
 
-`scan.result` 每行含 `game`、`match_status`、`patches`、`discovery`。`patches[].actions` 是必需动作 DTO，包含 automatic、reinstall、overwrite 的可用性与结构化阻断，以及 primary 的 operation、label、input。`scan` 是整库只读投影，`discovery` 来自持久化匹配记录。无记录时为 `pending` 且候选为空。`preview.result` 只读，`executable` 恒为 `false`。
+`scan.result` 每行含 `game`、`match_status`、`patches`、`patch_installed`、`discovery`。`patches[].actions` 是必需动作 DTO，包含 automatic、reinstall、overwrite 的可用性与结构化阻断，以及 primary 的 operation、label、input。`scan` 是整库只读投影，`discovery` 来自持久化匹配记录。无记录时为 `pending` 且候选为空。`preview.result` 只读，`executable` 恒为 `false`。
 
 ## 事件
 
