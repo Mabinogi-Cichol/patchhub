@@ -23,3 +23,8 @@
 - Windows 通过 `./scripts/cargo.ps1 fmt --all -- --check`、`./scripts/cargo.ps1 clippy --offline --locked -p patchhub-cli --all-targets '--' '-D' 'warnings'`。使用仓库隔离工具链运行 `.tools/cargo/bin/cargo.exe test --offline --locked -p patchhub-cli`，53 项单测和 6 项进程集成测试全部通过。
 - Ubuntu WSL 使用非 root 的 ext4 工作副本，核对两份变更文件 SHA-256 与 Windows 工作区一致。通过 `cargo fmt --all -- --check`、`cargo clippy --offline --locked -p patchhub-cli --all-targets -- -D warnings`、`cargo test --offline --locked -p patchhub-cli`，53 项单测和 6 项进程集成测试全部通过。WSL 已验证，待实机终验。
 - Windows `./scripts/cargo.ps1 run --offline --locked -p patchhub-cli '--' get_capabilities` 与 WSL `cargo run --offline --locked -p patchhub-cli -- get_capabilities` 均返回协议 v5 和全部 28 个方法。双端命令行探针覆盖 33 个根目录、8 项参数错误、`update_source --name-hint` 对重匹配 `input_key` 的影响。`git diff --check` 通过。
+
+### P2 范围确认
+
+- 静态核对发现 Decky 正式包复制的生成版 `protocol.py` 另含一份完整 `SCHEMA`。Windows 无头探针、集成测试与 CI 仍引用旧资源路径。
+- 用户确认将契约生成器及生成的 Python 常量模块、Windows 旧资源及其直接调用方、相关打包清单和契约回归纳入 P2。已更新设计清单，P2 代码与验收待实施。

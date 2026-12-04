@@ -31,16 +31,17 @@
 ### P2：移除生产期手写 JSON Schema 运行时校验
 - **目标**：停止在同版本打包的本地 IPC 通道上运行 Python/Dart 手写 JSON Schema 解释器，并不再随客户端分发 4,746 行 Schema 资产。
 - **改动范围**：
-  - `crates/protocol/src/lib.rs`
-  - `apps/decky/backend/{protocol_validation.py,bridge.py}`、`apps/decky/main.py`
-  - `apps/windows-flutter/lib/host/protocol_models.dart`、`apps/windows-flutter/lib/main.dart`、`apps/windows-flutter/pubspec.yaml`
-  - `apps/decky/scripts/package-plugin.mjs`、`scripts/build-windows-flutter.ps1`、`scripts/package-artifacts.py`
+  - `crates/protocol/src/lib.rs`、`crates/contract-gen/src/main.rs`、`packages/contracts/generated/protocol.py`。
+  - `apps/decky/backend/{protocol_validation.py,bridge.py}`、`apps/decky/main.py`、Decky 后端相关契约测试及 `apps/decky/scripts/package-plugin.mjs`。
+  - `apps/windows-flutter/lib/host/protocol_models.dart`、`apps/windows-flutter/lib/main.dart`、`apps/windows-flutter/pubspec.yaml`、`apps/windows-flutter/assets/protocol-v5.schema.json`，以及 `apps/windows-flutter/{test,integration_test,tool}/` 中的资源加载调用方和相关契约测试。
+  - `scripts/build-windows-flutter.ps1`、`scripts/package-artifacts.py`、`scripts/test_package_artifacts.py`、`.github/workflows/ci.yml`。
 - **实施内容**：
   1. `crates/protocol/src/lib.rs` 的 `matches_schema` 与 `packages/contracts/generated/v5.schema.json` 仅保留用于 CI 与契约测试。
-  2. **Decky Python 端**：删除 `protocol_validation.py` 中的 `_valid` / `_bytes_valid` 递归 Schema 解释器，保留轻量信封校验（`protocol_version`、`request_id`、`ok`/`error`）、`validate_id` 与启动期 `validate_capabilities`。
-  3. **Windows Flutter 端**：删除 `protocol_models.dart` 中的 `WireProtocol.matches` / `bounds` 及硬编码 `results` 映射表，改为轻量信封解包与 `validateCapabilities`。
-  4. **打包与测试同步**：从 `package-plugin.mjs`、`build-windows-flutter.ps1`、`pubspec.yaml`、`package-artifacts.py` 移除生产包内的 `v5.schema.json` / `protocol-v5.schema.json` 复制与存在性断言；两端契约单测在开发/CI 环境直接读取仓库 `packages/contracts/generated/v5.schema.json` 保持回归覆盖。
+  2. **Decky Python 端**：删除 `protocol_validation.py` 中的 `_valid` / `_bytes_valid` 递归 Schema 解释器，保留轻量信封校验（`protocol_version`、`request_id`、`ok`/`error`）、`validate_id` 与启动期 `validate_capabilities`。从契约生成器的 Python 输出移除 `SCHEMA` 与 `RESULT_TYPES`，运行 `patchhub-contract-gen generate` 更新 `protocol.py`。Decky 正式包继续使用该纯常量模块，移除独立的 `v5.schema.json`。
+  3. **Windows Flutter 端**：删除 `protocol_models.dart` 中的 `WireProtocol.matches` / `bounds` 及硬编码 `results` 映射表，改为无 Schema 依赖的轻量信封校验，保留 `validateCapabilities`。删除旧 `assets/protocol-v5.schema.json` 文件，清理 `pubspec.yaml`、打包脚本和 CI 中的资源路径，同步移除应用、单测、集成测试及无头探针中的旧资源加载。
+  4. **打包与测试同步**：更新双端打包清单和对应夹具，核对生产包中已移除 Schema 资源。Python 契约测试与 Flutter `wire_contract_test.dart` 等专属契约回归直接读取仓库 `packages/contracts/generated/v5.schema.json`。
 - **验收**：
+  - `cargo run -p patchhub-contract-gen -- generate` 与 `cargo run -p patchhub-contract-gen -- check`
   - `cargo test -p patchhub-protocol`
   - `pytest apps/decky/backend`
   - `flutter test`（含 `wire_contract_test.dart`）
