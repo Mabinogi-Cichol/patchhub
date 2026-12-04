@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:patchhub_windows/app.dart';
@@ -86,14 +85,7 @@ void main() {
             '"AppState" { "appid" "3137110" "name" "SACRIFICE VILLAINS" "installdir" "Sacrifice" "StateFlags" "4" }',
           );
       final paths = SourcePaths(root, '$evidence/state', library.path);
-      final client = ObservedClient(
-        paths,
-        WireProtocol(
-          jsonDecode(
-            await rootBundle.loadString('assets/protocol-v5.schema.json'),
-          ) as Map<String, dynamic>,
-        ),
-      );
+      final client = ObservedClient(paths, const WireProtocol());
       final model = AppModel(client);
       try {
         await tester.runAsync(model.loadSources);

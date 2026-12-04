@@ -271,10 +271,7 @@ void main() {
       addTearDown(() => sandbox.deleteSync(recursive: true));
       final client = CoreClient(
         CorePaths(binary: emptyCore!, stateDirectory: sandbox.path),
-        WireProtocol(
-          jsonDecode(File('assets/protocol-v5.schema.json').readAsStringSync())
-              as Map<String, dynamic>,
-        ),
+        const WireProtocol(),
       );
       const resource = '../../crates/core/resources';
       final config =

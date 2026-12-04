@@ -9,13 +9,7 @@ Future<void> main(List<String> args) async {
   if (args.length != 2) {
     throw ArgumentError('core_probe <core.exe> <state-copy>');
   }
-  final protocol = WireProtocol(
-    jsonDecode(
-      await File.fromUri(
-        Platform.script.resolve('../assets/protocol-v5.schema.json'),
-      ).readAsString(),
-    ) as Map<String, dynamic>,
-  );
+  final protocol = const WireProtocol();
   final client = CoreClient(
     CorePaths(binary: args[0], stateDirectory: args[1]),
     protocol,

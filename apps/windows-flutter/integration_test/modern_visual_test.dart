@@ -23,12 +23,7 @@ import 'package:window_manager/window_manager.dart';
 // This target only renders an existing scan snapshot. No core process is started.
 class VisualReadClient extends CoreClient {
   VisualReadClient(this.data)
-    : super(
-        CorePaths(binary: '', stateDirectory: ''),
-        WireProtocol(
-          jsonDecode(File('assets/protocol-v5.schema.json').readAsStringSync()),
-        ),
-      );
+    : super(CorePaths(binary: '', stateDirectory: ''), const WireProtocol());
   final Map<String, dynamic> data;
   @override
   Future<Object?> call(

@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -16,10 +15,7 @@ void main() {
         'patchhub-script-client-',
       );
       addTearDown(() => temp.delete(recursive: true));
-      final protocol = WireProtocol(
-        jsonDecode(File('assets/protocol-v5.schema.json').readAsStringSync())
-            as Map<String, dynamic>,
-      );
+      final protocol = const WireProtocol();
       final paths = CorePaths(
         binary: binary.path,
         stateDirectory: '${temp.path}/state',

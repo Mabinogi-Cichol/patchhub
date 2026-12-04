@@ -20,13 +20,7 @@ Future<void> main(List<String> args) async {
   final spec = jsonDecode(
     await File(args.single).readAsString(),
   ) as Map<String, dynamic>;
-  final protocol = WireProtocol(
-    jsonDecode(
-      await File.fromUri(
-        Platform.script.resolve('../assets/protocol-v5.schema.json'),
-      ).readAsString(),
-    ) as Map<String, dynamic>,
-  );
+  final protocol = const WireProtocol();
   final client = CoreClient(ProbePaths(spec), protocol);
   final scan = await client.call('scan') as Map<String, dynamic>;
   final rows = scan['installs'] as List;

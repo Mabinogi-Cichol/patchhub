@@ -60,8 +60,9 @@ class PackagingTests(unittest.TestCase):
             self.write(plugin, 'licenses/' + name, data)
         for name in packager.PRODUCTION_BACKEND:
             self.write(plugin, 'backend/' + name)
-        for name in ('protocol.py', 'v5.schema.json'):
-            self.write(root, 'packages/contracts/generated/' + name)
+        protocol = (packager.ROOT / 'packages/contracts/generated/protocol.py').read_bytes()
+        self.write(root, 'packages/contracts/generated/protocol.py', protocol)
+        self.write(plugin, 'backend/protocol.py', protocol)
         files = []
         for name in ('patchhub-core', 'patchhub-worker'):
             data = b'\x7fELF' + name.encode()
@@ -90,7 +91,6 @@ class PackagingTests(unittest.TestCase):
                          'screen_retriever_windows_plugin.dll', 'webview_flutter_windows_plugin.dll',
                          'WebView2Loader.dll', 'data/icudtl.dat', 'data/app.so',
                          'data/flutter_assets/AssetManifest.bin', 'data/flutter_assets/NOTICES.Z',
-                         'data/flutter_assets/assets/protocol-v5.schema.json',
                          'resources/licenses/Flutter-LICENSE', 'resources/licenses/Dart-LICENSE'):
                 self.write(bundle, path)
             self.write(root, 'apps/windows-flutter/pubspec.lock', b'dart lock')
@@ -127,6 +127,11 @@ class PackagingTests(unittest.TestCase):
             with zipfile.ZipFile(root / '.artifacts/patchhub-decky.zip') as archive:
                 for name in ('patchhub-core', 'patchhub-worker'):
                     self.assertEqual(archive.getinfo('patchhub/bin/' + name).external_attr >> 16 & 0o777, 0o755)
+                self.assertFalse(any('schema.json' in name for name in archive.namelist()))
+                protocol = archive.read('patchhub/backend/protocol.py')
+                self.assertNotIn(b'SCHEMA =', protocol)
+                self.assertNotIn(b'RESULT_TYPES =', protocol)
+                self.assertEqual(protocol, (root / 'packages/contracts/generated/protocol.py').read_bytes())
                 self.assertIn('patchhub/dependencies.cdx.json', archive.namelist())
                 self.assertIn('patchhub/licenses/sfextract-MIT.txt', archive.namelist())
 
@@ -138,6 +143,7 @@ class PackagingTests(unittest.TestCase):
             self.run_package(root, 'windows')
             self.assertFalse((root / '.artifacts/patchhub-decky.zip').exists())
             with zipfile.ZipFile(root / '.artifacts/patchhub-windows-portable.zip') as archive:
+                self.assertFalse(any('schema.json' in name for name in archive.namelist()))
                 self.assertIn('patchhub-worker.exe', archive.namelist())
                 self.assertNotIn('.patchhub-maintenance.lock', archive.namelist())
                 manifest = json.loads(archive.read('update-manifest.json'))
@@ -154,8 +160,8 @@ class PackagingTests(unittest.TestCase):
                 self.run_package(root, 'windows')
             self.assertFalse(list((root / '.artifacts').glob('*.zip')))
 
-    def test_rejects_second_production_engine(self):
-        for name in ('publisher.py', 'source_engine.py', 'exe_worker'):
+    def test_rejects_extra_production_backend_files(self):
+        for name in ('publisher.py', 'source_engine.py', 'exe_worker', 'v5.schema.json'):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp); plugin = self.fixture(root)
                 self.write(plugin, 'backend/' + name)
@@ -175,13 +181,12 @@ class PackagingTests(unittest.TestCase):
                 self.assertFalse(list((root / '.artifacts').glob('*.zip')))
 
     def test_generated_contract_tampering_refuses_before_zip(self):
-        for name in ('protocol.py', 'v5.schema.json'):
-            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp); plugin = self.fixture(root)
-                self.write(plugin, 'backend/' + name, b'old contract')
-                with self.assertRaisesRegex(ValueError, 'generated contract mismatch'):
-                    self.run_package(root, 'decky')
-                self.assertFalse(list((root / '.artifacts').glob('*.zip')))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); plugin = self.fixture(root)
+            self.write(plugin, 'backend/protocol.py', b'old contract')
+            with self.assertRaisesRegex(ValueError, 'generated contract mismatch'):
+                self.run_package(root, 'decky')
+            self.assertFalse(list((root / '.artifacts').glob('*.zip')))
 
     def test_missing_sbom_refuses(self):
         for platform in ('windows', 'decky'):

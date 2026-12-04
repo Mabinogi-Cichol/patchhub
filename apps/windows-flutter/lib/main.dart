@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'app.dart';
@@ -62,11 +61,7 @@ Future<void> main(List<String> arguments) async {
           request['version'] != metadata['version']) {
         throw StateError('更新目标不匹配');
       }
-      final protocol = WireProtocol(
-        jsonDecode(
-          await rootBundle.loadString('assets/protocol-v5.schema.json'),
-        ) as Map<String, dynamic>,
-      );
+      final protocol = const WireProtocol();
       await CoreClient(CorePaths.resolve(), protocol).capabilities();
       runApp(
         const PatchHubApp(
@@ -93,10 +88,7 @@ Future<void> main(List<String> arguments) async {
   AppModel? model;
   Widget home;
   try {
-    final protocol = WireProtocol(
-      jsonDecode(await rootBundle.loadString('assets/protocol-v5.schema.json'))
-          as Map<String, dynamic>,
-    );
+    final protocol = const WireProtocol();
     final client = CoreClient(CorePaths.resolve(), protocol);
     model = AppModel(client);
     tasks = model.tasks;

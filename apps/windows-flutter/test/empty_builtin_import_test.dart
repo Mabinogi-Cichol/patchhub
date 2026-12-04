@@ -62,10 +62,7 @@ Directory prepareLibrary(String path) {
   return library;
 }
 
-WireProtocol protocol() => WireProtocol(
-  jsonDecode(File('assets/protocol-v5.schema.json').readAsStringSync())
-      as Map<String, dynamic>,
-);
+WireProtocol protocol() => const WireProtocol();
 
 void main() {
   testWidgets(

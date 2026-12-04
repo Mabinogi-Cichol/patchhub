@@ -239,17 +239,7 @@ class CoreTask {
                   try {
                     result = client.protocol.response(value, wireId, method);
                   } on CoreError catch (failure) {
-                    if (value is Map &&
-                        value['ok'] == false &&
-                        value['error'] is Map &&
-                        failure.code == value['error']['code'] &&
-                        failure.detail == value['error']['detail'] &&
-                        value['protocol_version'] == 5 &&
-                        value['request_id'] == wireId &&
-                        client.protocol.matches(
-                          value,
-                          client.protocol.schema[r'$defs']['ErrorResponse'],
-                        )) {
+                    if (WireProtocol.isErrorResponse(value, wireId)) {
                       error = failure;
                     } else {
                       rethrow;

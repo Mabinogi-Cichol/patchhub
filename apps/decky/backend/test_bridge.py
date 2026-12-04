@@ -9,7 +9,9 @@ import unittest
 from unittest.mock import AsyncMock, patch
 from bridge import CoreBridge, CoreError, METHODS, _unique_object
 from protocol_validation import validate_response, validate_event, validate_request, validate_id
-from protocol_test_support import CASES, response, event, outcome
+from protocol_test_support import (CASES, response, event, outcome,
+    validate_request as validate_contract_request, validate_response as validate_contract_response,
+    validate_event as validate_contract_event)
 
 class _FakeProcess:
     """Minimal subprocess stand-in: builds stdout from the captured request."""
@@ -64,23 +66,38 @@ class GeneratedContractTests(unittest.TestCase):
             with self.subTest(name=case["name"]):
                 if case.get("error"):
                     with self.assertRaises((ValueError, RuntimeError)):
-                        validate_request(case["request"], case.get("task_channel"))
+                        validate_contract_request(case["request"], case.get("task_channel"))
                 else:
-                    validate_request(case["request"], case.get("task_channel"))
+                    validate_contract_request(case["request"], case.get("task_channel"))
         for case in CASES["responses"]:
             with self.subTest(name=case["name"]):
                 if case.get("error"):
                     with self.assertRaises((ValueError, RuntimeError)):
-                        validate_response(case["response"], case["method"], "fixture")
+                        validate_contract_response(case["response"], case["method"], "fixture")
                 else:
-                    validate_response(case["response"], case["method"], "fixture")
+                    validate_contract_response(case["response"], case["method"], "fixture")
         for case in CASES["events"]:
             with self.subTest(name=case["name"]):
                 if case.get("error"):
                     with self.assertRaises((ValueError, RuntimeError)):
-                        validate_event(case["event"], "fixture")
+                        validate_contract_event(case["event"], "fixture")
                 else:
-                    validate_event(case["event"], "fixture")
+                    validate_contract_event(case["event"], "fixture")
+
+    def test_startup_versions_require_json_integers(self):
+        from protocol_validation import validate_capabilities
+        cases = [("protocol_version", None, 5.0, "unsupported_protocol"),
+                 ("contracts", "outcome_version", True, "capability_mismatch"),
+                 ("installer", "schema_version", True, "installer_schema_unsupported"),
+                 ("sources", "script_api_version", 1.0, "installer_schema_unsupported")]
+        for group, key, value, code in cases:
+            caps = response("get_capabilities")["result"]
+            if key is None:
+                caps[group] = value
+            else:
+                caps[group][key] = value
+            with self.subTest(group=group), self.assertRaisesRegex(ValueError, code):
+                validate_capabilities(caps)
 
     def test_shared_sequence_and_raw_json_cases(self):
         for case in CASES["sequences"]:
@@ -92,7 +109,7 @@ class GeneratedContractTests(unittest.TestCase):
                     continue
                 try:
                     validate_event(row, "fixture")
-                    sequence = CoreBridge._source_event(row, "fixture", last)
+                    sequence = CoreBridge._source_event(row, last)
                     decisions.append("drop" if sequence <= last else "accept")
                     last = max(last, sequence)
                 except RuntimeError:
@@ -231,10 +248,9 @@ class BridgeStreamTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result["disposition"], disposition)
             self.assertIn("core_exit_after_terminal: 17", captured.output[0])
 
-    async def test_unknown_missing_bool_counter_wrong_id_gap_and_v3_events_rejected(self):
+    async def test_wrong_id_gap_unsafe_sequence_and_v3_events_rejected(self):
         self.bridge._preflight_done = True
-        mutations = [lambda row: row.update(extra=True), lambda row: row.pop("total"),
-                     lambda row: row.update(completed=True), lambda row: row.update(request_id="wrong"),
+        mutations = [lambda row: row.update(sequence=True), lambda row: row.update(request_id="wrong"),
                      lambda row: row.update(sequence=1), lambda row: row.update(protocol_version=3),
                      lambda row: row.update(sequence=9007199254740992)]
         for mutate in mutations:
@@ -246,22 +262,50 @@ class BridgeStreamTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaisesRegex(RuntimeError, "contract_mismatch|unsupported_protocol"):
                     await self.bridge._call("update_source", {"source_id": "fixture"})
 
-    async def test_actions_missing_unknown_response_or_invalid_error_are_refused(self):
-        for mutate in (lambda row: row.update(extra=True), lambda row: row["result"].pop("installs"),
-                       lambda row: row["result"]["installs"][0]["patches"][0].pop("actions")):
-            def factory(request_id, request):
-                row = response("scan", request_id)
-                mutate(row)
-                return [], row
-            with patch("bridge.asyncio.create_subprocess_exec", return_value=_FakeProcess(factory)):
+    async def test_response_envelope_refuses_unknown_fields_and_invalid_errors(self):
+        rows = [lambda rid: {**response("scan", rid), "extra": True},
+                lambda rid: {"protocol_version": 5, "request_id": rid, "ok": False,
+                             "error": {"code": "bad; human text", "detail": None}},
+                lambda rid: {"protocol_version": 5, "request_id": rid, "ok": False,
+                             "error": {"code": "valid", "detail": 1}}]
+        for make in rows:
+            with patch("bridge.asyncio.create_subprocess_exec", return_value=_FakeProcess(lambda rid, req: ([], make(rid)))):
                 with self.assertRaisesRegex(RuntimeError, "contract_mismatch"):
                     await self.bridge.scan()
-        def factory(request_id, request):
-            return [], {"protocol_version": 5, "request_id": request_id, "ok": False,
-                        "error": {"code": "bad; human text", "detail": None}}
-        with patch("bridge.asyncio.create_subprocess_exec", return_value=_FakeProcess(factory)):
-            with self.assertRaisesRegex(RuntimeError, "contract_mismatch"):
-                await self.bridge.scan()
+
+    async def test_result_payload_is_consumed_without_recursive_schema_validation(self):
+        payload = {"future": {"value": 1.5}}
+        with patch("bridge.asyncio.create_subprocess_exec", return_value=_FakeProcess(
+                lambda rid, req: ([], {"protocol_version": 5, "request_id": rid, "ok": True, "result": payload}))):
+            self.assertEqual(await self.bridge.scan(), payload)
+
+    async def test_domain_error_preserves_optional_and_complete_detail(self):
+        for detail in ({}, {"detail": None}, {"detail": "完整错误\n" * 1000}):
+            error = {"code": "invalid_core_response", **detail}
+            with patch("bridge.asyncio.create_subprocess_exec", return_value=_FakeProcess(
+                    lambda rid, req: ([], {"protocol_version": 5, "request_id": rid, "ok": False, "error": error}))):
+                with self.assertRaises(CoreError) as captured:
+                    await self.bridge.scan()
+            self.assertEqual(captured.exception.code, error["code"])
+            self.assertEqual(captured.exception.detail, error.get("detail"))
+
+    async def test_shared_capability_fixtures_use_the_production_startup_handshake(self):
+        for case in CASES["responses"]:
+            if case["method"] != "get_capabilities" or not case["response"]["ok"]:
+                continue
+            self.bridge._preflight_done = False
+            def factory(rid, request):
+                row = copy.deepcopy(case["response"])
+                row["request_id"] = rid
+                return [], row
+            with self.subTest(name=case["name"]), patch("bridge.asyncio.create_subprocess_exec", return_value=_FakeProcess(factory)):
+                if case.get("error"):
+                    with self.assertRaisesRegex((ValueError, RuntimeError), case["error"]):
+                        await self.bridge.preflight()
+                    self.assertFalse(self.bridge._preflight_done)
+                else:
+                    await self.bridge.preflight()
+                    self.assertTrue(self.bridge._preflight_done)
 
     async def test_large_request_is_sent_without_a_fixed_line_limit(self):
         self.bridge._preflight_done = True

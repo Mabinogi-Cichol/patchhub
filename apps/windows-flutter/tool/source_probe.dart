@@ -6,13 +6,7 @@ import 'package:patchhub_windows/host/core_paths.dart';
 import 'package:patchhub_windows/host/core_task.dart';
 
 Future<void> main(List<String> args) async {
-  final protocol = WireProtocol(
-    jsonDecode(
-      await File.fromUri(
-        Platform.script.resolve('../assets/protocol-v5.schema.json'),
-      ).readAsString(),
-    ) as Map<String, dynamic>,
-  );
+  final protocol = const WireProtocol();
   final client = CoreClient(
     CorePaths(binary: args[0], stateDirectory: args[1]),
     protocol,

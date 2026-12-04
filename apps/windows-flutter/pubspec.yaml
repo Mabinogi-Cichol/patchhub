@@ -24,5 +24,4 @@ flutter:
   uses-material-design: true
 
   assets:
-    - assets/protocol-v5.schema.json
     - assets/branding/logo.png

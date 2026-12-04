@@ -10,9 +10,9 @@ from threading import Event
 from weakref import WeakValueDictionary
 from tasks import current_task
 
-from protocol_validation import (PROTOCOL_VERSION, METHODS, SOURCE_METHODS, CONTROLLED_METHODS,
-    SOURCE_EVENTS, INSTALL_STAGES, MAX_INSTANCE_ID_BYTES,
-    validate_id, validate_request, validate_response, validate_event, validate_capabilities, JS_MAX_INTEGER)
+from protocol_validation import (PROTOCOL_VERSION, METHODS, CONTROLLED_METHODS,
+    MAX_INSTANCE_ID_BYTES,
+    validate_id, validate_request, validate_response, validate_event, JS_MAX_INTEGER)
 TERMINAL_DRAIN_SECONDS = 1.0
 # UI wait budget for trailing core diagnostics after the verified terminal receipt;
 # independent of ordinary response size (defensive-logic-simplification §7).
@@ -83,8 +83,7 @@ class CoreBridge:
     async def preflight(self):
         async with self._preflight_lock:
             if not self._preflight_done:
-                caps = await self._call("get_capabilities", {})
-                validate_capabilities(caps)
+                await self._call("get_capabilities", {})
                 self._preflight_done = True
         return True
 
@@ -158,12 +157,8 @@ class CoreBridge:
         return await self._call("cleanup_game_cache", {})
 
     @staticmethod
-    def _source_event(row, request_id, last_sequence):
+    def _source_event(row, last_sequence):
         """Validate one interleaved source event; returns its (new) sequence."""
-        if row.get("protocol_version") != PROTOCOL_VERSION:
-            raise RuntimeError("unsupported_protocol")
-        if row.get("request_id") != request_id or type(row.get("sequence")) is not int:
-            raise RuntimeError("contract_mismatch")
         sequence = row["sequence"]
         if (sequence < 0 or sequence > JS_MAX_INTEGER
                 or (last_sequence == -1 and sequence != 0)
@@ -261,17 +256,16 @@ class CoreBridge:
                         await process.stdin.drain()
                     continue
                 if "event" in row:
-                    if not controlled or row.get("event") not in SOURCE_EVENTS | {"install_progress"}:
+                    if not controlled:
                         raise RuntimeError("contract_mismatch")
                     validate_event(row, request_id)
-                    sequence = self._source_event(row, request_id, last_sequence)
+                    sequence = self._source_event(row, last_sequence)
                     if sequence <= last_sequence:
                         continue
                     last_sequence = sequence
                     if row["event"] == "install_progress":
                         if (method != "install_patch" or row.get("instance_id") != params.get("instance_id")
-                                or row.get("selection_id") != params.get("selection_id")
-                                or row.get("stage") not in INSTALL_STAGES):
+                                or row.get("selection_id") != params.get("selection_id")):
                             raise RuntimeError("contract_mismatch")
                         if task:
                             task.update(**{key: value for key, value in row.items() if key in PROGRESS_FIELDS})

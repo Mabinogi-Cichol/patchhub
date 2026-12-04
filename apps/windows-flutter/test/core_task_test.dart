@@ -53,6 +53,23 @@ void main() {
     },
   );
 
+  for (final scenario in ['domain_error', 'domain_error_detail']) {
+    test('real child error receipt seals task: $scenario', () async {
+      final task = CoreTask.start(
+        ProcessFixtureClient(scenario),
+        'install_patch',
+        {},
+      );
+      await task.done;
+      expect(task.error?.code, 'invalid_core_response');
+      expect(
+        task.error?.detail,
+        scenario == 'domain_error_detail' ? '完整错误\n下一行' : null,
+      );
+      expect(task.cancelRequested, isFalse);
+      expect(task.diagnostics, contains('after_terminal'));
+    });
+  }
   final protocol = ProcessFixtureClient('chunked').protocol;
   final corpus = jsonDecode(
     File('../../packages/contracts/fixtures/v5/cases.json').readAsStringSync(),

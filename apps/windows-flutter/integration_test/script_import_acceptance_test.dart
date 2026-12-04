@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:patchhub_windows/app.dart';
@@ -47,11 +46,7 @@ void main() {
       ).readAsStringSync();
       final library = Directory('$evidence/library')..createSync(recursive: true);
       final paths = ImportPaths(root, '$evidence/state', library.path);
-      final protocol = WireProtocol(
-        jsonDecode(
-          await rootBundle.loadString('assets/protocol-v5.schema.json'),
-        ) as Map<String, dynamic>,
-      );
+      final protocol = const WireProtocol();
       final client = CoreClient(paths, protocol);
       final model = AppModel(client);
       const assignedId = 'kagurafan-com';

@@ -46,7 +46,6 @@ if (-not $SkipRust) {
             '-p','patchhub-installer-worker','--bin','patchhub-core','--bin','patchhub-worker')
     } finally { Pop-Location }
 }
-Copy-Item -LiteralPath (Join-Path $taskRoot 'packages/contracts/generated/v5.schema.json') -Destination (Join-Path $taskApp 'assets/protocol-v5.schema.json')
 Push-Location $taskApp
 try {
     Invoke-Checked $Flutter @('pub','get','--enforce-lockfile')

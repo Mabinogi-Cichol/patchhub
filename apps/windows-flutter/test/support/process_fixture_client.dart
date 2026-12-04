@@ -19,13 +19,7 @@ String dartExecutable() {
 
 class ProcessFixtureClient extends CoreClient {
   ProcessFixtureClient(this.scenario, {this.gate})
-    : super(
-        CorePaths(binary: '', stateDirectory: ''),
-        WireProtocol(
-          jsonDecode(File('assets/protocol-v5.schema.json').readAsStringSync())
-              as Map<String, dynamic>,
-        ),
-      );
+    : super(CorePaths(binary: '', stateDirectory: ''), const WireProtocol());
   final String scenario;
   final Completer<void>? gate;
   @override

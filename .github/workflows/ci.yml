@@ -87,7 +87,7 @@ jobs:
       - run: python scripts/build-sbom.py .artifacts/cargo-metadata.json --flutter-deps .artifacts/windows-flutter/pub-deps.json --flutter-version .artifacts/windows-flutter/flutter-version.json
       - run: python scripts/package-artifacts.py --platform windows
       - run: ./scripts/build-windows-installer.ps1 -Makensis 'C:/Program Files (x86)/NSIS/makensis.exe'
-      - run: git diff --exit-code -- Cargo.lock package-lock.json apps/decky/package.json packages/ui/package.json apps/windows-flutter/pubspec.yaml apps/windows-flutter/pubspec.lock packages/contracts/generated packages/contracts/fixtures apps/windows-flutter/assets/protocol-v5.schema.json
+      - run: git diff --exit-code -- Cargo.lock package-lock.json apps/decky/package.json packages/ui/package.json apps/windows-flutter/pubspec.yaml apps/windows-flutter/pubspec.lock packages/contracts/generated packages/contracts/fixtures
       - uses: actions/upload-artifact@v4
         with:
           name: windows-portable

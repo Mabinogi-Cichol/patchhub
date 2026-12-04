@@ -4,7 +4,6 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:window_manager/window_manager.dart';
@@ -70,11 +69,7 @@ void main() {
       }
       final output = Directory(spec['evidence_directory'] as String)
         ..createSync(recursive: true);
-      final protocol = WireProtocol(
-        jsonDecode(
-          await rootBundle.loadString('assets/protocol-v5.schema.json'),
-        ),
-      );
+      final protocol = const WireProtocol();
       final client = CoreClient(AcceptancePaths(spec), protocol);
       for (final source in await client.call('list_sources') as List) {
         await client.call('set_source_enabled', {

@@ -23,10 +23,7 @@ void main() {
         binary: binary.path,
         stateDirectory: '${temp.path}/state',
       );
-      final protocol = WireProtocol(
-        jsonDecode(File('assets/protocol-v5.schema.json').readAsStringSync())
-            as Map<String, dynamic>,
-      );
+      final protocol = const WireProtocol();
       final model = AppModel(CoreClient(paths, protocol));
       final server = model.remote;
       final http = HttpClient();

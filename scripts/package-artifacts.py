@@ -17,7 +17,7 @@ INSTALLER_FILES = (
 )
 SCRIPT_LICENSES = ('Lua-5.4-LICENSE.txt', 'mlua-MIT.txt')
 SFEXTRACT_COMMIT = '21f5c5595a70e9284fff83476c0e307d5b92f573'
-PRODUCTION_BACKEND = {'bridge.py', 'source_service.py', 'source_browser.py', 'tasks.py', 'plugin_settings.py', 'state_host.py', 'protocol.py', 'protocol_validation.py', 'v5.schema.json', 'app_update.py', 'install-decky.py', 'remote_server.py'}
+PRODUCTION_BACKEND = {'bridge.py', 'source_service.py', 'source_browser.py', 'tasks.py', 'plugin_settings.py', 'state_host.py', 'protocol.py', 'protocol_validation.py', 'app_update.py', 'install-decky.py', 'remote_server.py'}
 
 
 def validate_sbom(sbom, plugin, decky):
@@ -64,11 +64,9 @@ def validate_decky(plugin):
     actual = {path.name for path in (plugin / 'backend').iterdir()}
     if actual != PRODUCTION_BACKEND:
         raise ValueError('Rebuild Decky plugin: unexpected or missing production backend modules')
-    for name in ('protocol.py', 'v5.schema.json'):
-        source = ROOT / 'packages/contracts/generated' / name
-        bundled = plugin / 'backend' / name
-        if source.read_bytes() != bundled.read_bytes():
-            raise ValueError('Rebuild Decky plugin: generated contract mismatch')
+    source = ROOT / 'packages/contracts/generated/protocol.py'
+    if source.read_bytes() != (plugin / 'backend/protocol.py').read_bytes():
+        raise ValueError('Rebuild Decky plugin: generated contract mismatch')
     runtime = json.loads((plugin / 'bin/runtime.json').read_text(encoding='utf-8'))
     if runtime.get('protocol_version') != 5 or runtime.get('worker_protocol') != 1:
         raise ValueError('Rebuild Decky plugin: invalid runtime manifest')
@@ -150,13 +148,9 @@ def main():
                      'screen_retriever_windows_plugin.dll', 'webview_flutter_windows_plugin.dll',
                      'WebView2Loader.dll', 'data/icudtl.dat', 'data/app.so',
                      'data/flutter_assets/AssetManifest.bin', 'data/flutter_assets/NOTICES.Z',
-                     'data/flutter_assets/assets/protocol-v5.schema.json',
                      'resources/licenses/Flutter-LICENSE', 'resources/licenses/Dart-LICENSE'):
             if not (bundle / name).is_file():
                 raise FileNotFoundError(f'Missing Flutter runtime input: {name}')
-        if ((bundle / 'data/flutter_assets/assets/protocol-v5.schema.json').read_bytes()
-                != (ROOT / 'packages/contracts/generated/v5.schema.json').read_bytes()):
-            raise ValueError('Rebuild Flutter: generated contract mismatch')
         inventory = json.loads(sbom.read_text(encoding='utf-8'))
         properties = {p['name']: p['value'] for p in inventory['metadata']['properties']}
         if properties.get('patchhub:dart-lock-sha256') != hashlib.sha256((ROOT / 'apps/windows-flutter/pubspec.lock').read_bytes()).hexdigest():

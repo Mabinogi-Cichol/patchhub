@@ -156,6 +156,19 @@ Future<void> main(List<String> args) async {
     await stdout.flush();
     exit(0);
   }
+  if (scenario.startsWith('domain_error')) {
+    await emit({
+      'protocol_version': 5,
+      'request_id': id,
+      'ok': false,
+      'error': {
+        'code': 'invalid_core_response',
+        if (scenario == 'domain_error_detail') 'detail': '完整错误\n下一行',
+      },
+    });
+    await emit('after terminal diagnostic');
+    exit(0);
+  }
   await emit(response('$method-success'));
   if (scenario == 'late_noise') {
     await emit('not json');

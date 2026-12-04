@@ -105,10 +105,7 @@ void main() {
             jsonDecode(await File('$path/release.json').readAsString())
                 as Map<String, dynamic>,
       );
-      final protocol = WireProtocol(
-        jsonDecode(File('assets/protocol-v5.schema.json').readAsStringSync())
-            as Map<String, dynamic>,
-      );
+      final protocol = const WireProtocol();
       final tasks = AppTasks(
         CoreClient(
           CorePaths(

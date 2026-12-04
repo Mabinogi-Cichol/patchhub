@@ -36,7 +36,11 @@ void main() {
     final value = responses.firstWhere(
       (item) => item['name'] == 'scan-success',
     );
-    final result = decodeResponse(jsonEncode(value['response']), 'fixture');
+    final result = const WireProtocol().response(
+      value['response'],
+      'fixture',
+      'scan',
+    );
     final snapshot = ScanSnapshot(result as Map<String, dynamic>);
     expect(snapshot.rows.single.id, 'instance');
     expect(snapshot.rows.single.matched, isTrue);
@@ -44,14 +48,15 @@ void main() {
   });
   test('unknown errors retain complete detail', () {
     expect(
-      () => decodeResponse(
-        jsonEncode({
+      () => const WireProtocol().response(
+        {
           'protocol_version': 5,
           'request_id': 'fixture',
           'ok': false,
           'error': {'code': 'new_core_error', 'detail': '完整错误\n下一行'},
-        }),
+        },
         'fixture',
+        'scan',
       ),
       throwsA(
         isA<CoreError>()
@@ -77,7 +82,7 @@ void main() {
       },
     ]) {
       expect(
-        () => decodeResponse(jsonEncode(response), 'fixture'),
+        () => const WireProtocol().response(response, 'fixture', 'scan'),
         throwsA(isA<CoreError>()),
       );
     }

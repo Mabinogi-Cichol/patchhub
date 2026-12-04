@@ -15,13 +15,7 @@ import 'package:patchhub_windows/pages/library_page.dart';
 
 class FixtureClient extends CoreClient {
   FixtureClient()
-    : super(
-        CorePaths(binary: '', stateDirectory: ''),
-        WireProtocol(
-          jsonDecode(File('assets/protocol-v5.schema.json').readAsStringSync())
-              as Map<String, dynamic>,
-        ),
-      );
+    : super(CorePaths(binary: '', stateDirectory: ''), const WireProtocol());
   bool fail = false;
   int scans = 0;
   @override
