@@ -28,6 +28,18 @@
 - 发布前不强制跑全套本地 CI 矩阵，双平台完整构建与打包由 GitHub Actions 承担；排查 CI 失败仅重跑必要步骤。需本地全检时参考 [local-ci-validation.md](docs/features/patchhub-ci-fix/local-ci-validation.md)。
 - 实际执行的验证命令与结果记入 `progress.md`（小修复记入提交说明）；仅文档改动不重跑无关构建。
 
+### Windows 端验收优先级（默认禁用 Computer Use）
+
+1. 核心与业务链路优先用 `cargo test` 及 `patchhub-core` CLI 子命令 / `serve` 管道验收。
+2. Flutter 逻辑、宿主链路与 UI 行为优先用 `flutter test`（`apps/windows-flutter/test/`）及无头探针（`apps/windows-flutter/tool/`）验收。
+3. 需要真实 Windows 窗口、WebView 或端到端界面交互验收时，使用 `flutter test integration_test/<file>.dart -d windows`（必要时补充对应 `integration_test` 用例）。
+4. **禁止默认使用 Computer Use（截图/模拟键鼠）做 Windows 功能验收**；仅在涉及安装向导（NSIS/Setup）、系统级窗口/托盘行为或用户明确要求人工视角视觉核对且无法用 Flutter 测试覆盖时，先说明原因再使用。
+
+### Decky 端验收优先级（默认 WSL 闭环，不要求开 Steam Deck）
+
+1. 日常功能、重构与修复默认在 WSL 内完成全部验收：Linux `cargo test`、`patchhub-core` CLI、Decky 后端 `pytest apps/decky/backend`、前端 `npm run typecheck && npm test` 及打包校验 `scripts/test_package_artifacts.py`。
+2. **禁止默认要求用户开机连接 Steam Deck**；仅在改动涉及 Decky Loader 加载/重载、游戏模式真实 UI 布局/手柄焦点、SteamOS 自更新重启或发布前终验，且获用户明确授权时，才调用 `decky-deploy-verify` 做真机验证；未做真机验收的项在 `progress.md` 中标注“WSL 已验证，待实机终验”即可。
+
 ## Git 提交
 
 - 按功能拆分提交，文档变更与功能代码拆分提交；同一文件跨任务时按改动块暂存。
