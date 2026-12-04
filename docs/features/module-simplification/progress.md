@@ -1,11 +1,11 @@
 # 模块复杂度精简施工记录
 
-设计文档：[design.md](design.md)。当前状态：P1 已完成，P2–P6 待实施。
+设计文档：[design.md](design.md)。当前状态：P1–P2 已完成，P3–P6 待实施。
 
 ## 阶段进度
 
 - [x] P1：CLI 强类型分发与死代码清理
-- [ ] P2：移除生产期手写 JSON Schema 运行时校验
+- [x] P2：移除生产期手写 JSON Schema 运行时校验
 - [ ] P3：`crates/core/src/installer` 编排收敛与测试归位
 - [ ] P4：`crates/core/src/sources` 去冗余与目录清理原语统一
 - [ ] P5：双宿主重复基础设施收敛（`app_update` 下沉 + `remote_server` 瘦身）
@@ -29,3 +29,16 @@
 - 静态核对发现 Decky 正式包复制的生成版 `protocol.py` 另含一份完整 `SCHEMA`。Windows 无头探针、集成测试与 CI 仍引用旧资源路径。
 - 用户确认将契约生成器及生成的 Python 常量模块、Windows 旧资源及其直接调用方、相关打包清单和契约回归纳入 P2。已更新设计清单，P2 代码与验收待实施。
 - 用户补充确认 `core_task.dart` 的终态错误回执判断纳入 P2，复用轻量错误信封校验。
+
+### P2 双宿主 Schema 退场已验收
+
+- 代码提交 `8bfc408`。双宿主采用轻量 IPC 信封校验，保留启动握手、事件序列、取消和终态语义。生成版 `protocol.py` 移除 `SCHEMA` 与 `RESULT_TYPES`，从 63,297 字节降至 1,839 字节。Windows 删除 4,650 行重复 Schema 资产。双端完整契约回归直接读取仓库 Schema，测试辅助代码留在测试目录。
+- 完整 diff 审阅通过，已核对最终提交的 36 个路径与验收源码。净减 4,405 行（增加 828、删除 5,233），其中生产代码与配置净减 330 行，测试与探针净增 577 行，资产和生成物净减 4,652 行。双端生成器检查通过，唯一有变化的生成物是 `protocol.py`。
+
+| 验收 | 实跑命令与结果 |
+| --- | --- |
+| Rust 与生成物 | Windows 通过 `./scripts/cargo.ps1 run --offline --locked -p patchhub-contract-gen '--' generate`。双端通过 `cargo run --offline --locked -p patchhub-contract-gen -- check`、`cargo fmt --all -- --check`、`cargo clippy --offline --locked -p patchhub-protocol -p patchhub-contract-gen --all-targets -- -D warnings` 和 `cargo test --offline --locked -p patchhub-protocol -p patchhub-cli`，各 64 项测试通过。Windows 使用仓库 Cargo 脚本，WSL 使用非 root ext4 副本。双端真实 Core JSONL `get_capabilities` 和 `scan` 冒烟通过。 |
+| Decky WSL | `python -m pytest apps/decky/backend -q` 使用本轮 Linux Core，147 项测试和 264 个子用例通过。`npm run typecheck -w @patchhub/decky` 和 `npm test -w @patchhub/decky` 通过，前端 129 项测试通过。WSL 已验证，待实机终验。 |
+| Flutter Windows | `flutter analyze --no-pub` 通过。`flutter test --no-pub` 在正常 Windows 子进程权限下 377 项通过、4 项条件跳过。沙箱中的 `terminal_nonzero` 失败在独立基线副本同样复现，正式重跑通过。 |
+| Windows 原生 | 隔离副本执行 `flutter test integration_test/p2_startup_smoke_test.dart -d windows --no-pub --dart-define=PATCHHUB_SMOKE_CORE=<本轮 release Core>`，1 项通过，真实握手返回协议 v5 和 28 个方法，合成库扫描成功，Flutter 资产清单无 Schema。旧 `script_import_acceptance_test.dart` 原生导入测试等待后终止。`dart run tool/core_probe.dart` 遇到 Dart VM 无法加载已有 `dart:ui` 依赖。 |
+| 打包 | `python scripts/test_package_artifacts.py` 双端各 12 项通过。Windows `./scripts/build-windows-flutter.ps1 -SkipRust -ProtocolTestsOnly` 通过并完成 142 项 wire 契约测试和 release 构建。WSL `npm run package:plugin -w @patchhub/decky` 通过。分别运行 `scripts/package-artifacts.py --platform windows` 与 `--platform decky` 并核对实际 ZIP，Windows 50 个条目、Decky 30 个条目，均无 Schema 资源。Decky 包内 `protocol.py` 与生成源码 SHA-256 一致。 |
