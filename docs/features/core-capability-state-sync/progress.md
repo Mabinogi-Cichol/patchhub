@@ -189,3 +189,8 @@
 - WSL 从已核对 SHA-256 的 Decky 候选 ZIP 加载真实 Python 宿主并运行包内 Linux Core、worker。通过 `.artifacts/patch-status-simplification/decky_remote_host_probe.py` 复验同样的三次上传。全量扫描和定向投影的标记一致，安装版本从 0 依次增至 1、2、3。重新加载宿主时安装纪元更新，两项标记和事务恢复，暂存目录为空。证据为 `decky-remote-host-result.json`。
 - 上述两项覆盖真实上传、宿主、进程和事务链路。Windows 窗口交互和 Steam Deck Loader、游戏模式仍需分别验收。
 - 三轮均确认原生验收受环境阻塞。最后一轮复核中，Windows 旧窗口仍持有单实例锁，Devkit 未监听，已有配对的严格 SSH 连接超时。持续目标标为受阻，等待旧窗口释放与 Steam Deck 重新联机后恢复原生验收。
+
+### 恢复目标后的原生环境复核
+
+- Windows 旧窗口已退出。使用隔离 AppData 和双合成 Steam 库启动新版 Release，核对新进程路径和可见窗口属于本轮候选包。Computer Use 返回 `Computer Use was not approved to use PatchHub`，列表、详情、筛选、操作记录和窗口重开仍待在授权后操作。候选窗口保持打开。
+- 启动本机已安装的 SteamOS Devkit Client，确认本机选择接口已响应，当前设备选择为空。对先前配对的设备，TCP 已能建立，但 SSH 在收到服务端握手信息之前断开。Steam Deck 的部署和游戏模式验收等待当前设备选中且 SSH 身份通过校验。
