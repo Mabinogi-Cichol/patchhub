@@ -1,7 +1,8 @@
 mod runtime;
 
-use patchhub_core::catalog::Platform;
-use runtime::{execute, Params};
+use patchhub_protocol::ValidatedRequest as Request;
+use patchhub_protocol::*;
+use runtime::execute;
 use serde_json::{json, Value};
 use std::{
     env,
@@ -13,27 +14,6 @@ use std::{
         Arc,
     },
 };
-
-use patchhub_protocol::PROTOCOL_VERSION;
-
-/// Internal execution arguments, constructed only after the sole wire decoder.
-struct Request {
-    request_id: String,
-    method: String,
-    params: Params,
-}
-fn parse_request(
-    bytes: &[u8],
-    task_channel: bool,
-) -> Result<Request, patchhub_protocol::ProtocolError> {
-    let wire = patchhub_protocol::decode_request(bytes, task_channel)?;
-    let params = Params::from_wire(&wire);
-    Ok(Request {
-        request_id: wire.request_id,
-        method: wire.method.as_str().to_owned(),
-        params,
-    })
-}
 
 fn error_with_detail(id: Option<&str>, code: &str, detail: Option<&str>) -> Value {
     let mut value = json!({
@@ -50,23 +30,15 @@ fn error_with_detail(id: Option<&str>, code: &str, detail: Option<&str>) -> Valu
 
 fn respond(bytes: &[u8]) -> Value {
     let cancel = Arc::new(AtomicBool::new(false));
-    respond_with_channel(bytes, &cancel, false)
-}
-
-/// `serve` and `serve-task` share this parser/executor; only `serve-task` may
-/// dispatch the task-channel methods (`install_patch` and the streaming source
-/// tasks).
-fn respond_with(bytes: &[u8], cancel: &Arc<AtomicBool>) -> Value {
-    respond_with_channel(bytes, cancel, true)
-}
-
-fn respond_with_channel(bytes: &[u8], cancel: &Arc<AtomicBool>, task_channel: bool) -> Value {
-    let request = match parse_request(bytes, task_channel) {
+    let request = match decode_request(bytes, false) {
         Ok(r) => r,
         Err(e) => return error_with_detail(e.request_id.as_deref(), &e.code, e.detail.as_deref()),
     };
-    let params = request.params;
-    match runtime::execute_controlled(&request.method, params, cancel) {
+    respond_request(&request, &cancel)
+}
+
+fn respond_request(request: &Request, cancel: &Arc<AtomicBool>) -> Value {
+    match runtime::execute_controlled(&request.params, &request.request_id, cancel) {
         Ok(result) => {
             json!({ "protocol_version": PROTOCOL_VERSION, "request_id": request.request_id, "ok": true, "result": result })
         }
@@ -193,28 +165,50 @@ fn run_task_with_browser(
     browser: Option<BrowserReplies>,
     mut emit: impl FnMut(Value) + 'static,
 ) -> Value {
-    if let Ok(request) = parse_request(bytes, true) {
-        if runtime::SOURCE_STREAM_METHODS.contains(&request.method.as_str()) {
-            return stream_sources_task(request, &cancel, browser, emit);
+    let request = match decode_request(bytes, true) {
+        Ok(request) => request,
+        Err(error) => {
+            return error_with_detail(
+                error.request_id.as_deref(),
+                &error.code,
+                error.detail.as_deref(),
+            )
         }
-        let mut cursor = runtime::ProgressCursor::new(
-            PROTOCOL_VERSION,
-            request.request_id.clone(),
-            request.params.instance_id.clone(),
-            request.params.selection_id.clone(),
-        );
-        return patchhub_core::operation::run(
-            Arc::clone(&cancel),
-            move |progress| {
-                if progress.stage != "finalizing" {
-                    emit(cursor.event(progress));
-                }
-            },
-            || respond_with(bytes, &cancel),
-        );
+    };
+    if matches!(
+        request.params,
+        RequestParams::UpdateSource(_)
+            | RequestParams::MatchGames(_)
+            | RequestParams::RematchGame(_)
+    ) {
+        return stream_sources_task(request, &cancel, browser, emit);
     }
-    let cancel_ref = Arc::new(AtomicBool::new(false));
-    respond_with(bytes, &cancel_ref)
+    let (instance_id, selection_id) = match &request.params {
+        RequestParams::InstallPatch(params) => (
+            Some(params.instance_id.clone()),
+            params.selection_id.clone(),
+        ),
+        RequestParams::Preview(params) => (
+            Some(params.instance_id.clone()),
+            params.selection_id.clone(),
+        ),
+        _ => (None, None),
+    };
+    let mut cursor = runtime::ProgressCursor::new(
+        PROTOCOL_VERSION,
+        request.request_id.clone(),
+        instance_id,
+        selection_id,
+    );
+    patchhub_core::operation::run(
+        Arc::clone(&cancel),
+        move |progress| {
+            if progress.stage != "finalizing" {
+                emit(cursor.event(progress));
+            }
+        },
+        || respond_request(&request, &cancel),
+    )
 }
 
 /// Streams a sources task: `source_progress`/`source_update` lines carrying the
@@ -226,16 +220,13 @@ fn stream_sources_task(
     mut emit: impl FnMut(Value),
 ) -> Value {
     let Request {
-        request_id,
-        method,
-        params,
-        ..
+        request_id, params, ..
     } = request;
     let mut sequence = 0_u64;
     // Install the operation scope so `operation::check` inside the source
     // fetchers observes this stream task's cancel flag.
     let response = patchhub_core::operation::with_cancel(cancel.clone(), || {
-        runtime::execute_streaming_with_browser(&method, params, cancel, browser, &mut |payload| {
+        runtime::execute_streaming_with_browser(&params, cancel, browser, &mut |payload| {
             let mut object = match payload {
                 Value::Object(map) => map,
                 other => {
@@ -303,50 +294,65 @@ fn run() -> Result<(), String> {
         }
         return serve(&mut io::stdin().lock(), &mut io::stdout().lock()).map_err(|e| e.to_string());
     }
-    let mut params = Params::default();
+    let mut roots = Vec::new();
+    let mut platform = None;
+    let mut state_dir = None;
+    let mut request_id = None;
+    let mut instance_id = None;
+    let mut selection_id = None;
+    let mut source_id = None;
+    let mut interval_hours = None;
+    let mut instance_ids = Vec::new();
+    let mut instances = Vec::new();
+    let mut appid = None;
+    let mut enabled = None;
+    let mut name = None;
+    let mut subscribed = None;
+    let mut name_hints = Vec::new();
+    let mut operation = patchhub_core::install::InstallOperation::Install;
+    let mut force = false;
+    let mut force_details = false;
     while let Some(flag) = args.next() {
         if flag == "--force" {
-            params.force = true;
+            force = true;
             continue;
         }
         if flag == "--force-details" {
-            params.force_details = Some(true);
+            force_details = true;
             continue;
         }
         let value = args.next().ok_or_else(|| format!("missing_value:{flag}"))?;
         match flag.as_str() {
-            "--selection" => params.selection_id = Some(value),
-            "--state-dir" => params.state_dir = Some(PathBuf::from(value)),
-            "--request-id" => params.request_id = Some(value),
-            "--source-id" => params.source_id = Some(value),
+            "--selection" => selection_id = Some(value),
+            "--state-dir" => state_dir = Some(PathBuf::from(value)),
+            "--request-id" => request_id = Some(value),
+            "--source-id" => source_id = Some(value),
             "--interval-hours" => {
-                params.interval_hours = Some(
+                interval_hours = Some(
                     value
                         .parse()
                         .map_err(|_| "invalid_interval_hours".to_string())?,
                 )
             }
-            "--instance-id" => params.instance_ids.push(value),
-            "--match-instance" => params.instances.push(value),
-            "--appid" => {
-                params.appid = Some(value.parse().map_err(|_| "invalid_appid".to_string())?)
-            }
-            "--enabled" => params.enabled = Some(parse_bool(&value)?),
-            "--name" => params.name = Some(value),
-            "--subscribed" => params.subscribed = Some(parse_bool(&value)?),
-            "--name-hint" => params.name_hints.push(value),
+            "--instance-id" => instance_ids.push(value),
+            "--match-instance" => instances.push(value),
+            "--appid" => appid = Some(value.parse().map_err(|_| "invalid_appid".to_string())?),
+            "--enabled" => enabled = Some(parse_bool(&value)?),
+            "--name" => name = Some(value),
+            "--subscribed" => subscribed = Some(parse_bool(&value)?),
+            "--name-hint" => name_hints.push(value),
             "--operation" => {
-                params.operation = match value.as_str() {
+                operation = match value.as_str() {
                     "install" => patchhub_core::install::InstallOperation::Install,
                     "reinstall" => patchhub_core::install::InstallOperation::Reinstall,
                     "overwrite" => patchhub_core::install::InstallOperation::Overwrite,
                     _ => return Err("invalid_operation".into()),
                 }
             }
-            "--steam-root" => params.roots.push(PathBuf::from(value)),
-            "--instance" if params.instance_id.is_none() => params.instance_id = Some(value),
-            "--platform" if params.platform.is_none() => {
-                params.platform = Some(match value.as_str() {
+            "--steam-root" => roots.push(PathBuf::from(value)),
+            "--instance" if instance_id.is_none() => instance_id = Some(value),
+            "--platform" if platform.is_none() => {
+                platform = Some(match value.as_str() {
                     "windows" => Platform::Windows,
                     "steamos" => Platform::Steamos,
                     _ => return Err("invalid_platform".into()),
@@ -355,7 +361,143 @@ fn run() -> Result<(), String> {
             _ => return Err(format!("unknown_or_duplicate_option:{flag}")),
         }
     }
-    let result = execute(&command, params).map_err(|e| e.to_string())?;
+    let method: Method =
+        serde_json::from_value(json!(command)).map_err(|_| "unsupported_method".to_string())?;
+    if method == Method::Scan && (instance_id.is_some() || selection_id.is_some()) {
+        return Err("unexpected_preview_arguments".into());
+    }
+    if method == Method::InstallPatch && request_id.is_none() {
+        return Err("request_id_required".into());
+    }
+    if matches!(
+        method,
+        Method::ListGameSources | Method::SetGameSource | Method::RematchGame
+    ) && instance_id.is_none()
+        && appid.is_none()
+    {
+        return Err("instance_required".into());
+    }
+    let host = HostInputs {
+        roots,
+        state_dir,
+        platform: platform.unwrap_or(if cfg!(windows) {
+            Platform::Windows
+        } else {
+            Platform::Steamos
+        }),
+    };
+    let params = match method {
+        Method::GetCapabilities => RequestParams::GetCapabilities(HostParams { host }),
+        Method::Scan => RequestParams::Scan(HostParams { host }),
+        Method::ListTransactions => RequestParams::ListTransactions(HostParams { host }),
+        Method::Recover => RequestParams::Recover(HostParams { host }),
+        Method::CleanupCache => RequestParams::CleanupCache(HostParams { host }),
+        Method::CacheStatus => RequestParams::CacheStatus(HostParams { host }),
+        Method::GameCacheStatus => RequestParams::GameCacheStatus(HostParams { host }),
+        Method::CleanupGameCache => RequestParams::CleanupGameCache(HostParams { host }),
+        Method::BackupStatus => RequestParams::BackupStatus(HostParams { host }),
+        Method::CleanupBackups => RequestParams::CleanupBackups(HostParams { host }),
+        Method::ListSources => RequestParams::ListSources(HostParams { host }),
+        Method::GetScriptSourcePrompt => RequestParams::GetScriptSourcePrompt(HostParams { host }),
+        Method::SteamLibraryArtwork => {
+            RequestParams::SteamLibraryArtwork(SteamLibraryArtworkParams {
+                host,
+                appids: Vec::new(),
+            })
+        }
+        Method::ProjectInstances => {
+            RequestParams::ProjectInstances(ProjectInstancesParams { host, instance_ids })
+        }
+        Method::Preview => {
+            let selection_id = selection_id.ok_or("selection_required")?;
+            if !selection_id.starts_with("exe-selection-")
+                && !selection_id.starts_with("zip-selection-")
+            {
+                return Err("invalid_selection_id".into());
+            }
+            RequestParams::Preview(PreviewParams {
+                host,
+                instance_id: instance_id.ok_or("instance_not_found")?,
+                selection_id: Some(selection_id),
+            })
+        }
+        Method::InstallPatch => RequestParams::InstallPatch(InstallPatchParams {
+            host,
+            instance_id: instance_id.ok_or("instance_required")?,
+            selection_id: Some(selection_id.ok_or("selection_required")?),
+            manual_download: None,
+            local_archive: None,
+            operation,
+            cleanup_policy: patchhub_core::installer::service::CleanupPolicy::Disabled,
+        }),
+        Method::DiscardPlan => return Err("plan_required".into()),
+        Method::ListGameSources => RequestParams::ListGameSources(ListGameSourcesParams {
+            host,
+            instance_id,
+            appid,
+        }),
+        Method::SetSourceEnabled => RequestParams::SetSourceEnabled(SetSourceEnabledParams {
+            host,
+            source_id: source_id.ok_or("source_id_required")?,
+            enabled: enabled.ok_or("enabled_required")?,
+        }),
+        Method::SetSourceName => RequestParams::SetSourceName(SetSourceNameParams {
+            host,
+            source_id: source_id.ok_or("source_id_required")?,
+            name: name.ok_or("name_required")?,
+        }),
+        Method::SetGameSource => RequestParams::SetGameSource(SetGameSourceParams {
+            host,
+            source_id: source_id.ok_or("source_id_required")?,
+            subscribed: subscribed.ok_or("subscribed_required")?,
+            instance_id,
+            appid,
+        }),
+        Method::ImportScriptSource => return Err("code_required".into()),
+        Method::GetScriptSource => RequestParams::GetScriptSource(GetScriptSourceParams {
+            host,
+            source_id: source_id.ok_or("source_id_required")?,
+        }),
+        Method::SetSourceUpdateInterval => {
+            RequestParams::SetSourceUpdateInterval(SetSourceUpdateIntervalParams {
+                host,
+                source_id: source_id.ok_or("source_id_required")?,
+                interval_hours: interval_hours.ok_or("interval_hours_required")?,
+            })
+        }
+        Method::UpdateSource => RequestParams::UpdateSource(UpdateSourceParams {
+            host,
+            source_id: source_id.ok_or("source_id_required")?,
+            force,
+        }),
+        Method::MatchGames => RequestParams::MatchGames(MatchGamesParams {
+            host,
+            instances,
+            name_hints: std::mem::take(&mut name_hints),
+            force_details,
+        }),
+        Method::RematchGame => RequestParams::RematchGame(RematchGameParams {
+            host,
+            instance_id,
+            appid,
+            name_hints: std::mem::take(&mut name_hints),
+        }),
+        Method::RemoveSource => RequestParams::RemoveSource(RemoveSourceParams {
+            host,
+            source_id: source_id.ok_or("source_id_required")?,
+        }),
+    };
+    let result = match &params {
+        RequestParams::UpdateSource(params) => runtime::update_source_impl(
+            params,
+            &name_hints,
+            &Arc::new(AtomicBool::new(false)),
+            None,
+            &mut |_| {},
+        ),
+        _ => execute(&params, request_id.as_deref().unwrap_or("")),
+    }
+    .map_err(|e| e.to_string())?;
     println!(
         "{}",
         serde_json::to_string_pretty(&result).map_err(|e| e.to_string())?
@@ -411,7 +553,10 @@ mod tests {
         });
         let bytes = serde_json::to_vec(&request).unwrap();
         assert!(bytes.len() > 64 * 1024);
-        assert_eq!(parse_request(&bytes, true).unwrap().method, "match_games");
+        assert_eq!(
+            decode_request(&bytes, true).unwrap().method,
+            Method::MatchGames
+        );
     }
 
     #[test]
@@ -849,11 +994,18 @@ mod tests {
         assert_eq!(inventory["result"]["diagnostics"], json!([]));
         assert!(downloads.join("artifact.zip").exists());
         let result = execute(
-            "cleanup_cache",
-            Params {
-                state_dir: Some(state.clone()),
-                ..Default::default()
-            },
+            &RequestParams::CleanupCache(patchhub_protocol::HostParams {
+                host: HostInputs {
+                    roots: Vec::new(),
+                    state_dir: Some(state.clone()),
+                    platform: if cfg!(windows) {
+                        Platform::Windows
+                    } else {
+                        Platform::Steamos
+                    },
+                },
+            }),
+            "cleanup",
         )
         .unwrap();
         assert_eq!(result["performed"], true);

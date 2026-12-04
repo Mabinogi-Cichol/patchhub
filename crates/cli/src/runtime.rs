@@ -1,8 +1,10 @@
 use base64::Engine;
 #[cfg(test)]
 use patchhub_core::catalog;
+#[cfg(test)]
+use patchhub_core::catalog::Platform;
 use patchhub_core::projection::DomainError;
-use patchhub_core::{catalog::Platform, clock, install, installer, projection, sources, steam};
+use patchhub_core::{clock, install, installer, projection, sources, steam};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -12,117 +14,21 @@ use std::{
     sync::atomic::AtomicBool,
 };
 
-#[derive(Debug, Default, Clone, Serialize)]
-pub struct Params {
-    pub roots: Vec<PathBuf>,
-    pub platform: Option<Platform>,
-    pub instance_id: Option<String>,
-    /// AppID alternative to `instance_id` for game-scoped source methods
-    /// (P5 §1; resolution priority `instance_id` → `appid`).
-    pub appid: Option<u32>,
-    pub appids: Vec<u32>,
-    pub state_dir: Option<PathBuf>,
-    pub plan_id: Option<String>,
-    /// Exactly one of selection_id, manual_download and local_archive is used.
-    pub selection_id: Option<String>,
-    pub manual_download: Option<installer::service::ManualDownloadInput>,
-    pub local_archive: Option<installer::service::LocalArchiveInput>,
-    pub operation: install::InstallOperation,
-    pub request_id: Option<String>,
-    pub cleanup_policy: installer::service::CleanupPolicy,
-    pub source_id: Option<String>,
-    pub name: Option<String>,
-    pub enabled: Option<bool>,
-    pub subscribed: Option<bool>,
-    /// Automatic update interval for `set_source_update_interval` (0 = off).
-    pub interval_hours: Option<u64>,
-    /// `match_games` instance filter (empty = every installed game).
-    pub instances: Vec<String>,
-    /// `project_instances` requested instance ids.
-    pub instance_ids: Vec<String>,
-    pub api_version: Option<u32>,
-    pub code: Option<String>,
-    pub name_hints: Vec<String>,
+#[cfg(test)]
+use patchhub_protocol::*;
+use patchhub_protocol::{HostInputs, RequestParams};
 
-    pub force: bool,
-    pub force_details: Option<bool>,
-}
-
-impl Params {
-    pub fn from_wire(request: &patchhub_protocol::ValidatedRequest) -> Self {
-        let h = request.params.host();
-        let v = request.params.params_value();
-        let text = |key: &str| v.get(key).and_then(Value::as_str).map(str::to_owned);
-        Self {
-            roots: h.roots.clone(),
-            state_dir: h.state_dir.clone(),
-            platform: Some(h.platform),
-            request_id: Some(request.request_id.clone()),
-            instance_id: text("instance_id"),
-            appid: v.get("appid").and_then(Value::as_u64).map(|n| n as u32),
-            appids: v
-                .get("appids")
-                .map(|value| serde_json::from_value(value.clone()).expect("validated AppIDs"))
-                .unwrap_or_default(),
-            selection_id: text("selection_id"),
-            manual_download: v.get("manual_download").filter(|v| !v.is_null()).map(|v| {
-                serde_json::from_value(v.clone()).expect("validated manual download input")
-            }),
-            local_archive: v
-                .get("local_archive")
-                .filter(|v| !v.is_null())
-                .map(|v| serde_json::from_value(v.clone()).expect("validated local archive input")),
-            plan_id: text("plan_id"),
-            source_id: text("source_id"),
-            name: text("name"),
-            operation: match text("operation").as_deref() {
-                Some("reinstall") => install::InstallOperation::Reinstall,
-                Some("overwrite") => install::InstallOperation::Overwrite,
-                _ => install::InstallOperation::Install,
-            },
-            cleanup_policy: match text("cleanup_policy").as_deref() {
-                Some("after_commit") => installer::service::CleanupPolicy::AfterCommit,
-                _ => installer::service::CleanupPolicy::Disabled,
-            },
-            enabled: v.get("enabled").and_then(Value::as_bool),
-            subscribed: v.get("subscribed").and_then(Value::as_bool),
-            interval_hours: v.get("interval_hours").and_then(Value::as_u64),
-            instances: string_list(&v, "instances"),
-            instance_ids: string_list(&v, "instance_ids"),
-            api_version: v
-                .get("api_version")
-                .and_then(Value::as_u64)
-                .map(|n| n as u32),
-            code: text("code"),
-            name_hints: string_list(&v, "name_hints"),
-
-            force: v.get("force").and_then(Value::as_bool).unwrap_or(false),
-            force_details: v.get("force_details").and_then(Value::as_bool),
-        }
+#[cfg(test)]
+fn test_host(roots: Vec<PathBuf>, state_dir: Option<PathBuf>) -> HostInputs {
+    HostInputs {
+        roots,
+        state_dir,
+        platform: host_platform(),
     }
 }
-
-fn string_list(value: &Value, key: &str) -> Vec<String> {
-    value
-        .get(key)
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 /// Formal methods are owned by the protocol crate.
 pub const METHODS: &[&str] = &patchhub_protocol::METHODS;
 pub const SOURCE_METHODS: &[&str] = &patchhub_protocol::SOURCE_METHODS;
-
-/// Streaming source-task methods that emit `source_progress`/`source_update`/
-/// `match_progress`/`match_update` lines before the single terminal response.
-pub const SOURCE_STREAM_METHODS: &[&str] = &["update_source", "match_games", "rematch_game"];
 
 /// Per-task cursor that renders `operation::Progress` into the flat v4
 /// `install_progress` event (p1-host-contract §2.2). The cursor owns the
@@ -185,7 +91,7 @@ impl ProgressCursor {
 
 /// `get_capabilities` v5 payload (p1-host-contract §3.1, p1-contract §9.2):
 /// installer and source sub-objects merged with the full 24-method whitelist.
-fn capabilities(_params: &Params) -> Value {
+fn capabilities() -> Value {
     let mut methods: Vec<&str> = Vec::with_capacity(METHODS.len());
     methods.extend(METHODS.iter().copied());
     json!({
@@ -297,10 +203,7 @@ mod script_error_tests {
         assert!(init_limit.detail.is_none());
     }
 }
-fn projection_error(error: DomainError) -> DomainError {
-    error
-}
-
+#[cfg(test)]
 fn host_platform() -> Platform {
     if cfg!(windows) {
         Platform::Windows
@@ -308,9 +211,8 @@ fn host_platform() -> Platform {
         Platform::Steamos
     }
 }
-fn state(params: &Params) -> Result<PathBuf, DomainError> {
-    params
-        .state_dir
+fn state(host: &HostInputs) -> Result<PathBuf, DomainError> {
+    host.state_dir
         .as_ref()
         .map(|p| std::path::absolute(p).map_err(err))
         .unwrap_or_else(|| Err(DomainError::code("state_dir_required")))
@@ -377,9 +279,9 @@ fn validate_state_boundary(
     Ok(())
 }
 
-pub fn execute(method: &str, params: Params) -> Result<Value, DomainError> {
+pub fn execute(params: &RequestParams, request_id: &str) -> Result<Value, DomainError> {
     let cancel = Arc::new(AtomicBool::new(false));
-    execute_controlled(method, params, &cancel)
+    execute_controlled(params, request_id, &cancel)
 }
 
 pub fn failed(code: impl Into<String>, detail: impl Into<String>) -> DomainError {
@@ -394,178 +296,137 @@ pub fn failed(code: impl Into<String>, detail: impl Into<String>) -> DomainError
 /// Executes one method with the task control channel available to
 /// `install_patch` (p1-zip-orchestration §3.10/§4.1).
 pub fn execute_controlled(
-    method: &str,
-    params: Params,
+    params: &RequestParams,
+    request_id: &str,
     cancel: &Arc<AtomicBool>,
 ) -> Result<Value, DomainError> {
-    if !METHODS.contains(&method) {
-        return Err(DomainError::code("unsupported_method"));
-    }
-    if params.roots.len() > 32 {
-        return Err(DomainError::code("too_many_roots"));
-    }
-    if method == "scan" && (params.instance_id.is_some() || params.selection_id.is_some()) {
-        return Err(DomainError::code("unexpected_preview_arguments"));
-    }
-    if let Some(code) = installer::host_identity_blocker() {
-        if [
-            "install_patch",
-            "apply",
-            "recover",
-            "discard_plan",
-            "cleanup_cache",
-            "cleanup_backups",
-        ]
-        .contains(&method)
-        {
+    use RequestParams::*;
+    let host = params.host();
+    if matches!(
+        params,
+        InstallPatch(_) | Recover(_) | DiscardPlan(_) | CleanupCache(_) | CleanupBackups(_)
+    ) {
+        if let Some(code) = installer::host_identity_blocker() {
             return Err(DomainError::code(code));
         }
     }
-    if method == "get_capabilities" {
-        return Ok(capabilities(&params));
+    match params {
+        GetCapabilities(_) => return Ok(capabilities()),
+        SteamLibraryArtwork(p) => {
+            let posters: std::collections::BTreeMap<_, _> = patchhub_core::steam_artwork::library_posters(&host.roots, &p.appids)
+                .into_iter().map(|(appid, poster)| (appid.to_string(), json!({"mime": poster.mime, "base64": base64::engine::general_purpose::STANDARD.encode(poster.bytes)}))).collect();
+            return Ok(json!({"posters": posters}));
+        }
+        GetScriptSourcePrompt(_) => {
+            return Ok(json!({"prompt": sources::script::AI_SOURCE_PROMPT}))
+        }
+        BackupStatus(_) | CleanupBackups(_) => {
+            return backups(host, matches!(params, CleanupBackups(_)))
+        }
+        CacheStatus(_) | CleanupCache(_) => return cache(host, matches!(params, CleanupCache(_))),
+        GameCacheStatus(_) | CleanupGameCache(_) => {
+            return game_cache(host, matches!(params, CleanupGameCache(_)))
+        }
+        UpdateSource(_) | MatchGames(_) | RematchGame(_) => {
+            return execute_streaming_with_browser(params, cancel, None, &mut |_| {})
+        }
+        _ => (),
     }
-    if method == "steam_library_artwork" {
-        let posters: std::collections::BTreeMap<_, _> = patchhub_core::steam_artwork::library_posters(&params.roots, &params.appids)
-            .into_iter()
-            .map(|(appid, poster)| (appid.to_string(), json!({"mime": poster.mime, "base64": base64::engine::general_purpose::STANDARD.encode(poster.bytes)})))
-            .collect();
-        return Ok(json!({"posters": posters}));
-    }
-    if method == "get_script_source_prompt" {
-        return Ok(json!({ "prompt": sources::script::AI_SOURCE_PROMPT }));
-    }
-    if method == "backup_status" || method == "cleanup_backups" {
-        return backups(&params, method == "cleanup_backups");
-    }
-    if method == "cache_status" || method == "cleanup_cache" {
-        return cache(&params, method == "cleanup_cache");
-    }
-    if method == "game_cache_status" || method == "cleanup_game_cache" {
-        return game_cache(&params, method == "cleanup_game_cache");
-    }
-    // Source tasks stream progress; direct CLI invocations run the same
-    // implementation with no event sink.
-    if SOURCE_STREAM_METHODS.contains(&method) {
-        return execute_streaming(method, params, cancel, &mut |_| {});
-    }
-    let roots = if params.roots.is_empty() {
-        steam::discover_roots()
-    } else {
-        params.roots.clone()
-    };
+    let roots = scan_roots(host);
     let report = steam::scan(&roots);
-    if let Some(state) = &params.state_dir {
+    if let Some(state) = &host.state_dir {
         validate_state_boundary(state, &report.installs)?;
     }
-    if SOURCE_METHODS.contains(&method) && method != "project_instances" {
-        return execute_source_method(method, &params, &report);
-    }
-    if ["discard_plan", "list_transactions", "recover"].contains(&method) {
-        let state = state(&params)?;
-        state_safe(&state)?;
-        let paths = installer::InstallerPaths::new(&state);
-        return match method {
-            "list_transactions" => value(
+    match params {
+        ListTransactions(_) => {
+            let state = state(host)?;
+            state_safe(&state)?;
+            let paths = installer::InstallerPaths::new(&state);
+            value(
                 install::list_transactions_at(paths.root())
                     .map_err(err)?
                     .into_iter()
                     .map(install::TransactionRecord::from)
                     .collect::<Vec<_>>(),
-            ),
-            _ => {
-                let host = installer::service::ValidatedHostContext::new(
-                    &state,
-                    &roots,
-                    params.platform.unwrap_or_else(host_platform),
-                )
-                .map_err(projection_error)?;
-                if method == "discard_plan" {
-                    let id = installer::service::PlanId::new(
-                        params
-                            .plan_id
-                            .as_deref()
-                            .ok_or_else(|| DomainError::code("plan_required"))?,
-                    )
-                    .map_err(projection_error)?;
-                    value(installer::service::discard_plan(&host, &id).map_err(projection_error)?)
-                } else {
-                    value(installer::service::recover(&host).map_err(projection_error)?)
-                }
-            }
-        };
-    }
-    let platform = params.platform.unwrap_or_else(host_platform);
-    if method == "install_patch" {
-        return install_patch(&params, &report, platform, cancel);
-    }
-    let projection_now = clock::now().map_err(err)?;
-    let state =
-        projection::ProjectionState::load_ro(params.state_dir.as_deref(), &report, projection_now)?;
-    let capabilities = projection::HostCapabilities {
-        zip: projection::LinkCapability {
-            available: installer::host_identity_blocker().is_none(),
-            blockers: installer::host_identity_blocker()
-                .map(projection::DomainError::code)
-                .into_iter()
-                .collect(),
-        },
-        exe: projection::LinkCapability {
-            available: installer::host_identity_blocker().is_none(),
-            blockers: installer::host_identity_blocker()
-                .map(projection::DomainError::code)
-                .into_iter()
-                .collect(),
-        },
-    };
-    let inputs = projection::ProjectionInputs {
-        steam: &report,
-        sources: state.sources.as_ref(),
-        transactions: &state.transactions,
-        roots: &roots,
-        now: projection_now,
-        platform,
-        capabilities: &capabilities,
-        cancel,
-    };
-    if method == "project_instances" {
-        let instances =
-            projection::project_batch(&inputs, &params.instance_ids).map_err(projection_error)?;
-        return Ok(json!({
-            "settings_revision": state.sources
-                .as_ref()
-                .map(|snapshot| snapshot.settings_revision()),
-            "instances": instances,
-        }));
-    }
-    if method == "preview" {
-        if params.selection_id.is_some() && params.state_dir.is_none() {
-            return Err(DomainError::code("state_dir_required"));
-        }
-        // Internal direct-call checks mirror the public protocol target boundary.
-        let target = match params.selection_id {
-            Some(id) if id.starts_with("exe-selection-") => {
-                projection::PreviewTarget::PublisherExeSelection(id)
-            }
-            Some(id) if id.starts_with("zip-selection-") => {
-                projection::PreviewTarget::PublisherZipSelection(id)
-            }
-            Some(_) => return Err(DomainError::code("invalid_selection_id")),
-            None => return Err(DomainError::code("selection_required")),
-        };
-        return value(
-            projection::preview(
-                &inputs,
-                projection::PreviewRequest {
-                    instance_id: params
-                        .instance_id
-                        .ok_or_else(|| DomainError::code("instance_not_found"))?,
-                    target,
-                },
             )
-            .map_err(projection_error)?,
-        );
+        }
+        Recover(_) | DiscardPlan(_) => {
+            let state = state(host)?;
+            state_safe(&state)?;
+            let host =
+                installer::service::ValidatedHostContext::new(&state, &roots, host.platform)?;
+            if let DiscardPlan(p) = params {
+                let id = installer::service::PlanId::new(&p.plan_id)?;
+                value(installer::service::discard_plan(&host, &id)?)
+            } else {
+                value(installer::service::recover(&host)?)
+            }
+        }
+        InstallPatch(p) => install_patch(p, request_id, cancel),
+        Scan(_) | ProjectInstances(_) | Preview(_) => {
+            let platform = host.platform;
+            let projection_now = clock::now().map_err(err)?;
+            let state = projection::ProjectionState::load_ro(
+                host.state_dir.as_deref(),
+                &report,
+                projection_now,
+            )?;
+            let capabilities = projection::HostCapabilities {
+                zip: projection::LinkCapability {
+                    available: installer::host_identity_blocker().is_none(),
+                    blockers: installer::host_identity_blocker()
+                        .map(projection::DomainError::code)
+                        .into_iter()
+                        .collect(),
+                },
+                exe: projection::LinkCapability {
+                    available: installer::host_identity_blocker().is_none(),
+                    blockers: installer::host_identity_blocker()
+                        .map(projection::DomainError::code)
+                        .into_iter()
+                        .collect(),
+                },
+            };
+            let inputs = projection::ProjectionInputs {
+                steam: &report,
+                sources: state.sources.as_ref(),
+                transactions: &state.transactions,
+                roots: &roots,
+                now: projection_now,
+                platform,
+                capabilities: &capabilities,
+                cancel,
+            };
+            match params {
+                ProjectInstances(p) => {
+                    let instances = projection::project_batch(&inputs, &p.instance_ids)?;
+                    Ok(
+                        json!({"settings_revision": state.sources.as_ref().map(|snapshot| snapshot.settings_revision()), "instances": instances}),
+                    )
+                }
+                Preview(p) => {
+                    let id = p.selection_id.as_ref().expect("validated selection target");
+                    if host.state_dir.is_none() {
+                        return Err(DomainError::code("state_dir_required"));
+                    }
+                    let target = if id.starts_with("exe-selection-") {
+                        projection::PreviewTarget::PublisherExeSelection(id.clone())
+                    } else {
+                        projection::PreviewTarget::PublisherZipSelection(id.clone())
+                    };
+                    value(projection::preview(
+                        &inputs,
+                        projection::PreviewRequest {
+                            instance_id: p.instance_id.clone(),
+                            target,
+                        },
+                    )?)
+                }
+                _ => value(projection::scan(inputs)?),
+            }
+        }
+        _ => execute_source_method(params, &report),
     }
-    value(projection::scan(inputs).map_err(projection_error)?)
 }
 
 fn match_status(status: &sources::GameMatchStatus) -> String {
@@ -575,48 +436,32 @@ fn match_status(status: &sources::GameMatchStatus) -> String {
         .unwrap_or_else(|| "pending".to_string())
 }
 
-fn backups(params: &Params, delete: bool) -> Result<Value, DomainError> {
+fn backups(params: &HostInputs, delete: bool) -> Result<Value, DomainError> {
     let state = state(params)?;
-    let host = installer::service::ValidatedHostContext::new(
-        &state,
-        &params.roots,
-        params.platform.unwrap_or(if cfg!(windows) {
-            Platform::Windows
-        } else {
-            Platform::Steamos
-        }),
-    )
-    .map_err(projection_error)?;
+    let host =
+        installer::service::ValidatedHostContext::new(&state, &params.roots, params.platform)?;
     let service = installer::backup::BackupService::new(&host);
     if delete {
-        value(service.cleanup().map_err(projection_error)?)
+        value(service.cleanup()?)
     } else {
-        value(service.inspect().map_err(projection_error)?)
+        value(service.inspect()?)
     }
 }
 
 /// Thin adapter to the validated core cache service.
-fn cache(params: &Params, delete: bool) -> Result<Value, DomainError> {
+fn cache(params: &HostInputs, delete: bool) -> Result<Value, DomainError> {
     let state = state(params)?;
-    let host = installer::service::ValidatedHostContext::new(
-        &state,
-        &params.roots,
-        params.platform.unwrap_or(if cfg!(windows) {
-            Platform::Windows
-        } else {
-            Platform::Steamos
-        }),
-    )
-    .map_err(projection_error)?;
+    let host =
+        installer::service::ValidatedHostContext::new(&state, &params.roots, params.platform)?;
     let service = installer::cache::CacheService::new(&host);
     if delete {
-        value(service.cleanup().map_err(projection_error)?)
+        value(service.cleanup()?)
     } else {
-        value(service.inspect().map_err(projection_error)?)
+        value(service.inspect()?)
     }
 }
 
-fn game_cache(params: &Params, delete: bool) -> Result<Value, DomainError> {
+fn game_cache(params: &HostInputs, delete: bool) -> Result<Value, DomainError> {
     let state = state(params)?;
     if delete {
         value(sources::store::cleanup_game_cache(&state).map_err(err)?)
@@ -651,14 +496,15 @@ fn install_for<'a>(
 /// For an `appid`-only request the trusted scan is consulted for the install
 /// name; when the game is not installed the query carries only the AppID and
 /// matching falls back to cache entries that carry it (P5 §1).
-fn game_from_params(
-    params: &Params,
+fn game_from_target(
+    instance_id: Option<&str>,
+    appid: Option<u32>,
     report: &steam::ScanReport,
 ) -> Result<sources::GameQuery, DomainError> {
-    if let Some(instance_id) = params.instance_id.as_deref() {
+    if let Some(instance_id) = instance_id {
         return Ok(game_query(install_for(report, instance_id)?));
     }
-    if let Some(appid) = params.appid {
+    if let Some(appid) = appid {
         if let Some(install) = report.installs.iter().find(|game| game.appid == appid) {
             return Ok(game_query(install));
         }
@@ -670,26 +516,28 @@ fn game_from_params(
             instance_id: None,
         });
     }
-    Err(DomainError::code("instance_required"))
+    unreachable!("validated game target")
 }
 
 /// Resolves the AppID from `instance_id` (preferred) or the numeric `appid`.
-fn resolve_appid(params: &Params, report: &steam::ScanReport) -> Result<u32, DomainError> {
-    if let Some(instance_id) = params.instance_id.as_deref() {
+fn resolve_appid(
+    instance_id: Option<&str>,
+    appid: Option<u32>,
+    report: &steam::ScanReport,
+) -> Result<u32, DomainError> {
+    if let Some(instance_id) = instance_id {
         return Ok(install_for(report, instance_id)?.appid);
     }
-    params
-        .appid
-        .ok_or_else(|| DomainError::code("instance_required"))
+    Ok(appid.expect("validated game target"))
 }
 
-fn open_sources(params: &Params) -> Result<sources::Sources, DomainError> {
+fn open_sources(params: &HostInputs) -> Result<sources::Sources, DomainError> {
     let state = state(params)?;
     state_safe(&state)?;
     sources::Sources::open(&state).map_err(err)
 }
 
-fn scan_roots(params: &Params) -> Vec<PathBuf> {
+fn scan_roots(params: &HostInputs) -> Vec<PathBuf> {
     if params.roots.is_empty() {
         steam::discover_roots()
     } else {
@@ -764,26 +612,21 @@ fn match_games_result(
 }
 
 fn execute_source_method(
-    method: &str,
-    params: &Params,
+    params: &RequestParams,
     report: &steam::ScanReport,
 ) -> Result<Value, DomainError> {
-    match method {
-        "list_sources" => value(open_sources(params)?.registry().list_snapshot()),
-        "list_game_sources" => {
-            let game = game_from_params(params, report)?;
-            value(open_sources(params)?.registry().list_game_sources(&game))
+    use RequestParams::*;
+    let host = params.host();
+    match params {
+        ListSources(_) => value(open_sources(host)?.registry().list_snapshot()),
+        ListGameSources(params) => {
+            let game = game_from_target(params.instance_id.as_deref(), params.appid, report)?;
+            value(open_sources(host)?.registry().list_game_sources(&game))
         }
-        "set_source_name" => {
-            let source_id = params
-                .source_id
-                .as_deref()
-                .ok_or_else(|| DomainError::code("source_id_required"))?;
-            let name = params
-                .name
-                .as_deref()
-                .ok_or_else(|| DomainError::code("name_required"))?;
-            let mut handle = open_sources(params)?;
+        SetSourceName(params) => {
+            let source_id = params.source_id.as_str();
+            let name = params.name.as_str();
+            let mut handle = open_sources(host)?;
             let name = handle
                 .registry_mut()
                 .set_name(source_id, name)
@@ -794,15 +637,10 @@ fn execute_source_method(
                 "name": name,
             }))
         }
-        "set_source_enabled" => {
-            let source_id = params
-                .source_id
-                .as_deref()
-                .ok_or_else(|| DomainError::code("source_id_required"))?;
-            let enabled = params
-                .enabled
-                .ok_or_else(|| DomainError::code("enabled_required"))?;
-            let mut handle = open_sources(params)?;
+        SetSourceEnabled(params) => {
+            let source_id = params.source_id.as_str();
+            let enabled = params.enabled;
+            let mut handle = open_sources(host)?;
             handle
                 .registry_mut()
                 .set_enabled(source_id, enabled)
@@ -813,16 +651,11 @@ fn execute_source_method(
                 "enabled": enabled,
             }))
         }
-        "set_game_source" => {
-            let appid = resolve_appid(params, report)?;
-            let source_id = params
-                .source_id
-                .as_deref()
-                .ok_or_else(|| DomainError::code("source_id_required"))?;
-            let subscribed = params
-                .subscribed
-                .ok_or_else(|| DomainError::code("subscribed_required"))?;
-            let mut handle = open_sources(params)?;
+        SetGameSource(params) => {
+            let appid = resolve_appid(params.instance_id.as_deref(), params.appid, report)?;
+            let source_id = params.source_id.as_str();
+            let subscribed = params.subscribed;
+            let mut handle = open_sources(host)?;
             handle
                 .registry_mut()
                 .set_game_source(appid, source_id, subscribed)
@@ -833,39 +666,28 @@ fn execute_source_method(
                 "subscribed": subscribed,
             }))
         }
-        "get_script_source" => {
-            let source_id = params
-                .source_id
-                .as_deref()
-                .ok_or_else(|| DomainError::code("source_id_required"))?;
-            match sources::snapshot::SourceSnapshot::load(&state(params)?, &[], 0).map_err(err)? {
+        GetScriptSource(params) => {
+            let source_id = params.source_id.as_str();
+            match sources::snapshot::SourceSnapshot::load(&state(host)?, &[], 0).map_err(err)? {
                 Some(snapshot) => value(snapshot.get_script_source(source_id).map_err(err)?),
                 None => value(sources::builtin::document(source_id).map_err(err)?),
             }
         }
-        "import_script_source" => {
-            let mut handle = open_sources(params)?;
+        ImportScriptSource(params) => {
+            let mut handle = open_sources(host)?;
             value(
                 handle
                     .import_script_source(
                         params.source_id.as_deref(),
-                        params
-                            .api_version
-                            .unwrap_or(sources::script::SCRIPT_API_VERSION),
-                        params
-                            .code
-                            .as_deref()
-                            .ok_or_else(|| DomainError::code("code_required"))?,
+                        params.api_version,
+                        &params.code,
                     )
                     .map_err(err)?,
             )
         }
-        "remove_source" => {
-            let source_id = params
-                .source_id
-                .as_deref()
-                .ok_or_else(|| DomainError::code("source_id_required"))?;
-            let mut handle = open_sources(params)?;
+        RemoveSource(params) => {
+            let source_id = params.source_id.as_str();
+            let mut handle = open_sources(host)?;
             handle
                 .registry_mut()
                 .remove_source(source_id)
@@ -875,15 +697,10 @@ fn execute_source_method(
                 "source_id": source_id,
             }))
         }
-        "set_source_update_interval" => {
-            let source_id = params
-                .source_id
-                .as_deref()
-                .ok_or_else(|| DomainError::code("source_id_required"))?;
-            let interval_hours = params
-                .interval_hours
-                .ok_or_else(|| DomainError::code("interval_hours_required"))?;
-            let mut handle = open_sources(params)?;
+        SetSourceUpdateInterval(params) => {
+            let source_id = params.source_id.as_str();
+            let interval_hours = params.interval_hours;
+            let mut handle = open_sources(host)?;
             handle
                 .registry_mut()
                 .set_update_interval(source_id, interval_hours)
@@ -894,43 +711,33 @@ fn execute_source_method(
                 "interval_hours": interval_hours,
             }))
         }
-        _ => Err(DomainError::code("unsupported_method")),
+        _ => unreachable!("non-source methods are dispatched above"),
     }
 }
 
 /// Streaming dispatch for `serve-task`: the source and match tasks emit their
 /// typed events through `emit` and then return the single final result.
-pub fn execute_streaming(
-    method: &str,
-    params: Params,
-    cancel: &Arc<AtomicBool>,
-    emit: &mut dyn FnMut(Value),
-) -> Result<Value, DomainError> {
-    execute_streaming_with_browser(method, params, cancel, None, emit)
-}
-
 pub(crate) fn execute_streaming_with_browser(
-    method: &str,
-    params: Params,
+    params: &RequestParams,
     cancel: &Arc<AtomicBool>,
     browser: Option<crate::BrowserReplies>,
     emit: &mut dyn FnMut(Value),
 ) -> Result<Value, DomainError> {
-    match method {
-        "update_source" => update_source_impl(&params, cancel, browser, emit),
-        "match_games" => match_games_impl(&params, cancel, emit),
-        "rematch_game" => rematch_game_impl(&params, cancel, emit),
-        _ => execute(method, params),
+    match params {
+        RequestParams::UpdateSource(p) => update_source_impl(p, &[], cancel, browser, emit),
+        RequestParams::MatchGames(p) => match_games_impl(p, cancel, emit),
+        RequestParams::RematchGame(p) => rematch_game_impl(p, cancel, emit),
+        _ => unreachable!("only source tasks use streaming dispatch"),
     }
 }
 
 /// Installed games requested by `match_games`; an empty filter means every
 /// installed game.
 fn selected_games(
-    params: &Params,
+    instances: &[String],
     report: &steam::ScanReport,
 ) -> Result<Vec<sources::GameQuery>, DomainError> {
-    if params.instances.is_empty() {
+    if instances.is_empty() {
         return Ok(report
             .installs
             .iter()
@@ -938,34 +745,34 @@ fn selected_games(
             .map(game_query)
             .collect());
     }
-    params
-        .instances
+    instances
         .iter()
         .map(|instance_id| install_for(report, instance_id).map(game_query))
         .collect()
 }
 
-fn validate_match_query(games: &[sources::GameQuery], params: &Params) -> Result<(), DomainError> {
+fn validate_match_query(
+    games: &[sources::GameQuery],
+    name_hints: &[String],
+) -> Result<(), DomainError> {
     for game in games {
-        sources::registry::SourceRegistry::validate_query(game, &params.name_hints).map_err(err)?;
+        sources::registry::SourceRegistry::validate_query(game, name_hints).map_err(err)?;
     }
     Ok(())
 }
 
-fn update_source_impl(
-    params: &Params,
+pub(crate) fn update_source_impl(
+    params: &patchhub_protocol::UpdateSourceParams,
+    name_hints: &[String],
     cancel: &Arc<AtomicBool>,
     browser: Option<crate::BrowserReplies>,
     emit: &mut dyn FnMut(Value),
 ) -> Result<Value, DomainError> {
     use sources::update::SourceRefreshEvent;
 
-    let state = state(params)?;
+    let state = state(&params.host)?;
     state_safe(&state)?;
-    let source_id = params
-        .source_id
-        .as_deref()
-        .ok_or_else(|| DomainError::code("source_id_required"))?;
+    let source_id = params.source_id.as_str();
     let handle = sources::Sources::open(&state).map_err(err)?;
     let revision = handle.settings_revision();
     let mut ctx = source_http_context()?;
@@ -987,11 +794,11 @@ fn update_source_impl(
         &handle,
         source_id,
         params.force,
-        &params.name_hints,
+        name_hints,
         &mut ctx,
         cancel,
         || {
-            Ok(steam::scan(&scan_roots(params))
+            Ok(steam::scan(&scan_roots(&params.host))
                 .installs
                 .iter()
                 .filter(|game| game.availability == "installed")
@@ -1031,22 +838,22 @@ fn update_source_impl(
 }
 
 fn match_games_impl(
-    params: &Params,
+    params: &patchhub_protocol::MatchGamesParams,
     cancel: &Arc<AtomicBool>,
     emit: &mut dyn FnMut(Value),
 ) -> Result<Value, DomainError> {
-    let state = state(params)?;
+    let state = state(&params.host)?;
     state_safe(&state)?;
-    let report = steam::scan(&scan_roots(params));
+    let report = steam::scan(&scan_roots(&params.host));
     validate_state_boundary(&state, &report.installs)?;
-    let games = selected_games(params, &report)?;
+    let games = selected_games(&params.instances, &report)?;
     let handle = sources::Sources::open(&state).map_err(err)?;
     let rules = handle.registry().rules().to_vec();
     let overrides = handle.registry().overrides().clone();
     let revision = handle.settings_revision();
     let now = handle.registry().now_unix();
     let store = handle.store();
-    validate_match_query(&games, params)?;
+    validate_match_query(&games, &params.name_hints)?;
     let mut ctx = source_http_context()?;
     let total = games.len();
     emit(match_progress_value("inventory", 0, total, true, revision));
@@ -1057,7 +864,7 @@ fn match_games_impl(
         &overrides,
         &games,
         &params.name_hints,
-        params.force_details.unwrap_or(false),
+        params.force_details,
         &mut ctx,
         cancel,
         now,
@@ -1085,22 +892,22 @@ fn match_games_impl(
 }
 
 fn rematch_game_impl(
-    params: &Params,
+    params: &patchhub_protocol::RematchGameParams,
     cancel: &Arc<AtomicBool>,
     emit: &mut dyn FnMut(Value),
 ) -> Result<Value, DomainError> {
-    let state = state(params)?;
+    let state = state(&params.host)?;
     state_safe(&state)?;
-    let report = steam::scan(&scan_roots(params));
+    let report = steam::scan(&scan_roots(&params.host));
     validate_state_boundary(&state, &report.installs)?;
-    let game = game_from_params(params, &report)?;
+    let game = game_from_target(params.instance_id.as_deref(), params.appid, &report)?;
     let handle = sources::Sources::open(&state).map_err(err)?;
     let rules = handle.registry().rules().to_vec();
     let overrides = handle.registry().overrides().clone();
     let revision = handle.settings_revision();
     let now = handle.registry().now_unix();
     let store = handle.store();
-    validate_match_query(std::slice::from_ref(&game), params)?;
+    validate_match_query(std::slice::from_ref(&game), &params.name_hints)?;
     let mut ctx = source_http_context()?;
     emit(match_progress_value("inventory", 0, 1, true, revision));
     let sink = std::cell::RefCell::new(emit);
@@ -1137,18 +944,27 @@ mod tests {
         fs::create_dir_all(&game).unwrap();
         fs::write(temp.path().join("steamapps/appmanifest_42.acf"),
             "\"AppState\" { \"appid\" \"42\" \"name\" \"Test\" \"installdir\" \"Test\" \"StateFlags\" \"4\" }").unwrap();
-        for method in ["recover", "list_transactions"] {
+        for method in [RequestParams::Recover, RequestParams::ListTransactions] {
             let result = execute(
-                method,
-                Params {
-                    roots: vec![temp.path().into()],
-                    state_dir: Some(game.clone()),
-                    ..Default::default()
-                },
+                &method(HostParams {
+                    host: test_host(vec![temp.path().into()], Some(game.clone())),
+                }),
+                "test",
             );
             assert_eq!(result.unwrap_err().code, "state_overlaps_game");
             assert_eq!(fs::read_dir(&game).unwrap().count(), 0);
         }
+    }
+
+    #[test]
+    fn capabilities_accepts_more_than_32_roots() {
+        let params = HostParams {
+            host: test_host(
+                (0..33).map(|n| PathBuf::from(n.to_string())).collect(),
+                None,
+            ),
+        };
+        assert!(execute(&RequestParams::GetCapabilities(params), "test").is_ok());
     }
 }
 
@@ -1167,42 +983,18 @@ impl installer::service::TaskLease for HostLease<'_> {
     }
 }
 fn install_patch(
-    params: &Params,
-    _report: &steam::ScanReport,
-    platform: Platform,
+    params: &patchhub_protocol::InstallPatchParams,
+    request_id: &str,
     cancel: &Arc<AtomicBool>,
 ) -> Result<Value, DomainError> {
     use installer::service::*;
-    let request = RequestId::new(
-        params
-            .request_id
-            .as_deref()
-            .ok_or_else(|| DomainError::code("request_id_required"))?,
-    )
-    .map_err(projection_error)?;
-    let instance = InstanceId::new(
-        params
-            .instance_id
-            .as_deref()
-            .ok_or_else(|| DomainError::code("instance_required"))?,
-    )
-    .map_err(projection_error)?;
-    if usize::from(params.selection_id.is_some())
-        + usize::from(params.manual_download.is_some())
-        + usize::from(params.local_archive.is_some())
-        > 1
-    {
-        return Err(DomainError::code("invalid_request"));
-    }
+    let request = RequestId::new(request_id)?;
+    let instance = InstanceId::new(&params.instance_id)?;
     let target = if let Some(input) = &params.local_archive {
-        input.validate()?;
         InstallTarget::LocalArchive {
             input: input.clone(),
         }
     } else if let Some(input) = &params.manual_download {
-        if params.selection_id.is_some() {
-            return Err(DomainError::code("invalid_request"));
-        }
         InstallTarget::ManualDownload {
             input: input.clone(),
         }
@@ -1210,22 +1002,21 @@ fn install_patch(
         let selection = params
             .selection_id
             .as_deref()
-            .ok_or_else(|| DomainError::code("selection_required"))?;
+            .expect("validated selection target");
         {
             if selection.starts_with("zip-selection-") {
                 InstallTarget::PublisherZipSelection {
-                    selection_id: ZipSelectionId::new(selection).map_err(projection_error)?,
+                    selection_id: ZipSelectionId::new(selection)?,
                 }
             } else {
                 InstallTarget::PublisherExeSelection {
-                    selection_id: ExeSelectionId::new(selection).map_err(projection_error)?,
+                    selection_id: ExeSelectionId::new(selection)?,
                 }
             }
         }
     };
-    let state = state(params)?;
-    let host =
-        ValidatedHostContext::new(&state, &params.roots, platform).map_err(projection_error)?;
+    let state = state(&params.host)?;
+    let host = ValidatedHostContext::new(&state, &params.host.roots, params.host.platform)?;
     let transport = installer::https_transport().map_err(err)?;
     let runtime_result = if matches!(
         target,
@@ -1267,9 +1058,9 @@ fn install_patch(
                 .as_ref()
                 .and_then(|result| result.as_ref().err())
                 .cloned()
-                .unwrap_or_else(|| projection_error(error))
+                .unwrap_or(error)
         } else {
-            projection_error(error)
+            error
         }
     })?;
     value(result)
@@ -1327,7 +1118,13 @@ mod sources_tests {
 
     #[test]
     fn capabilities_and_unknown_method() {
-        let capabilities = execute("get_capabilities", Params::default()).unwrap();
+        let capabilities = execute(
+            &RequestParams::GetCapabilities(HostParams {
+                host: test_host(Vec::new(), None),
+            }),
+            "test",
+        )
+        .unwrap();
         let methods: Vec<&str> = capabilities["methods"]
             .as_array()
             .unwrap()
@@ -1350,7 +1147,7 @@ mod sources_tests {
         );
         assert_eq!(capabilities["installer"]["schema_version"], 1);
         assert_eq!(
-            execute("bogus", Params::default()).unwrap_err().code,
+            crate::respond(br#"{"protocol_version":5,"request_id":"unknown","method":"bogus","params":{"host":{"roots":[],"state_dir":null,"platform":"windows"}}}"#)["error"]["code"],
             "unsupported_method"
         );
     }
@@ -1359,22 +1156,20 @@ mod sources_tests {
     fn read_only_capabilities_never_create_installer_state() {
         let temp = tempfile::tempdir().unwrap();
         let state = temp.path().join("state");
-        let first = Params {
-            state_dir: Some(state.clone()),
-            ..Default::default()
+        let first = HostParams {
+            host: test_host(Vec::new(), Some(state.clone())),
         };
-        let capabilities = execute("get_capabilities", first).unwrap();
+        let capabilities = execute(&RequestParams::GetCapabilities(first), "test").unwrap();
         assert_eq!(capabilities["installer"]["schema_version"], 1);
         assert!(
             !state.exists(),
             "read-only capabilities must not create the installer root"
         );
         // Repeated calls remain read-only.
-        let second = Params {
-            state_dir: Some(state.clone()),
-            ..Default::default()
+        let second = HostParams {
+            host: test_host(Vec::new(), Some(state.clone())),
         };
-        execute("get_capabilities", second).unwrap();
+        execute(&RequestParams::GetCapabilities(second), "test").unwrap();
         assert!(!state.exists(), "capabilities must stay read-only");
     }
 
@@ -1382,12 +1177,13 @@ mod sources_tests {
     fn list_sources_returns_defaults() {
         let temp = tempfile::tempdir().unwrap();
         let result = execute(
-            "list_sources",
-            Params {
-                roots: vec![fixture_root(temp.path())],
-                state_dir: Some(temp.path().join("state")),
-                ..Default::default()
-            },
+            &RequestParams::ListSources(HostParams {
+                host: test_host(
+                    vec![fixture_root(temp.path())],
+                    Some(temp.path().join("state")),
+                ),
+            }),
+            "test",
         )
         .unwrap();
         assert!(result["settings_revision"].is_u64());
@@ -1415,18 +1211,25 @@ mod sources_tests {
     #[test]
     fn set_source_name_returns_saved_name_and_persists_across_calls() {
         let temp = tempfile::tempdir().unwrap();
-        let params = Params {
-            roots: vec![fixture_root(temp.path())],
-            state_dir: Some(temp.path().join("state")),
-            source_id: Some("patchmoe".to_string()),
-            name: Some("  自定义发行商  ".to_string()),
-            ..Default::default()
+        let params = SetSourceNameParams {
+            host: test_host(
+                vec![fixture_root(temp.path())],
+                Some(temp.path().join("state")),
+            ),
+            source_id: "patchmoe".to_string(),
+            name: "  自定义发行商  ".to_string(),
         };
-        let result = execute("set_source_name", params.clone()).unwrap();
+        let result = execute(&RequestParams::SetSourceName(params.clone()), "test").unwrap();
         assert_eq!(result["name"], "自定义发行商");
         assert_eq!(result["source_id"], "patchmoe");
         assert_eq!(result["settings_revision"], 2);
-        let sources = execute("list_sources", params.clone()).unwrap();
+        let sources = execute(
+            &RequestParams::ListSources(HostParams {
+                host: params.host.clone(),
+            }),
+            "test",
+        )
+        .unwrap();
         assert_eq!(sources["settings_revision"], result["settings_revision"]);
         assert_eq!(sources["sources"][0]["name"], "自定义发行商");
         assert_eq!(
@@ -1435,11 +1238,12 @@ mod sources_tests {
         );
         assert_eq!(
             execute(
-                "set_source_name",
-                Params {
-                    name: Some("  ".into()),
+                &RequestParams::SetSourceName(SetSourceNameParams {
+                    host: params.host.clone(),
+                    name: "  ".into(),
                     ..params
-                }
+                }),
+                "test"
             )
             .unwrap_err()
             .code,
@@ -1452,26 +1256,22 @@ mod sources_tests {
         let temp = tempfile::tempdir().unwrap();
         let state = temp.path().join("state");
         let result = execute(
-            "set_source_enabled",
-            Params {
-                roots: vec![fixture_root(temp.path())],
-                state_dir: Some(state.clone()),
-                source_id: Some("kagura-cn".to_string()),
-                enabled: Some(false),
-                ..Default::default()
-            },
+            &RequestParams::SetSourceEnabled(SetSourceEnabledParams {
+                host: test_host(vec![fixture_root(temp.path())], Some(state.clone())),
+                source_id: "kagura-cn".to_string(),
+                enabled: false,
+            }),
+            "test",
         )
         .unwrap();
         assert!(result["settings_revision"].as_u64().unwrap() >= 2);
         assert_eq!(result["enabled"], false);
 
         let list = execute(
-            "list_sources",
-            Params {
-                roots: vec![fixture_root(temp.path())],
-                state_dir: Some(state),
-                ..Default::default()
-            },
+            &RequestParams::ListSources(HostParams {
+                host: test_host(vec![fixture_root(temp.path())], Some(state)),
+            }),
+            "test",
         )
         .unwrap();
         let kagura = list["sources"]
@@ -1520,20 +1320,18 @@ mod sources_tests {
         let temp = tempfile::tempdir().unwrap();
         let state = temp.path().join("state");
         save_match_record(&state, 42, Some(sources::FallbackMatchStatus::NoMatch));
-        let params = Params {
-            roots: vec![fixture_root(temp.path())],
-            state_dir: Some(state),
-            ..Default::default()
+        let params = HostParams {
+            host: test_host(vec![fixture_root(temp.path())], Some(state)),
         };
-        let result = execute("scan", params.clone()).unwrap();
+        let result = execute(&RequestParams::Scan(params.clone()), "test").unwrap();
         let instance = &result["installs"][0];
         let instance_id = instance["game"]["instance_id"].as_str().unwrap();
         let focused = execute(
-            "project_instances",
-            Params {
+            &RequestParams::ProjectInstances(ProjectInstancesParams {
+                host: params.host.clone(),
                 instance_ids: vec![instance_id.to_owned()],
-                ..params
-            },
+            }),
+            "test",
         )
         .unwrap();
         assert_eq!(&focused["instances"][0], instance);
@@ -1552,12 +1350,10 @@ mod sources_tests {
         let temp = tempfile::tempdir().unwrap();
         let state = temp.path().join("absent-state");
         let result = execute(
-            "scan",
-            Params {
-                roots: vec![fixture_root(temp.path())],
-                state_dir: Some(state.clone()),
-                ..Default::default()
-            },
+            &RequestParams::Scan(HostParams {
+                host: test_host(vec![fixture_root(temp.path())], Some(state.clone())),
+            }),
+            "test",
         )
         .unwrap();
         assert_eq!(result["installs"][0]["discovery"]["status"], "pending");
@@ -1577,14 +1373,15 @@ mod sources_tests {
         let temp = tempfile::tempdir().unwrap();
         let state = temp.path().join("state");
         let mut events = Vec::new();
-        let result = execute_streaming(
-            "match_games",
-            Params {
-                roots: vec![temp.path().to_path_buf()],
-                state_dir: Some(state),
-                ..Default::default()
-            },
+        let result = execute_streaming_with_browser(
+            &RequestParams::MatchGames(MatchGamesParams {
+                host: test_host(vec![temp.path().to_path_buf()], Some(state)),
+                instances: Vec::new(),
+                name_hints: Vec::new(),
+                force_details: false,
+            }),
             &Arc::new(AtomicBool::new(false)),
+            None,
             &mut |event| events.push(event),
         )
         .unwrap();
@@ -1598,19 +1395,18 @@ mod sources_tests {
 
     #[test]
     fn rematch_game_requires_an_instance_or_appid() {
-        let temp = tempfile::tempdir().unwrap();
-        let state = temp.path().join("state");
-        let error = execute_streaming(
-            "rematch_game",
-            Params {
-                roots: vec![temp.path().to_path_buf()],
-                state_dir: Some(state),
-                ..Default::default()
-            },
-            &Arc::new(AtomicBool::new(false)),
-            &mut |_| {},
-        )
-        .unwrap_err();
+        let request = patchhub_protocol::Request {
+            protocol_version: patchhub_protocol::PROTOCOL_VERSION,
+            request_id: "target".into(),
+            call: RequestParams::RematchGame(RematchGameParams {
+                host: test_host(Vec::new(), None),
+                instance_id: None,
+                appid: None,
+                name_hints: Vec::new(),
+            }),
+        };
+        let error = patchhub_protocol::decode_request(&serde_json::to_vec(&request).unwrap(), true)
+            .unwrap_err();
         assert_eq!(error.code, "instance_required");
     }
 
@@ -1625,13 +1421,11 @@ mod sources_tests {
             .remove(0)
             .instance_id;
         let result = execute(
-            "project_instances",
-            Params {
-                roots: vec![root.clone()],
-                state_dir: Some(state.clone()),
+            &RequestParams::ProjectInstances(ProjectInstancesParams {
+                host: test_host(vec![root.clone()], Some(state.clone())),
                 instance_ids: vec![instance_id.clone()],
-                ..Default::default()
-            },
+            }),
+            "test",
         )
         .unwrap();
         assert!(result["settings_revision"].is_number());
@@ -1643,13 +1437,11 @@ mod sources_tests {
         assert_eq!(result["instances"][0]["discovery"]["status"], "no_match");
 
         let missing = execute(
-            "project_instances",
-            Params {
-                roots: vec![root],
-                state_dir: Some(state),
+            &RequestParams::ProjectInstances(ProjectInstancesParams {
+                host: test_host(vec![root], Some(state)),
                 instance_ids: vec!["missing".to_string()],
-                ..Default::default()
-            },
+            }),
+            "test",
         )
         .unwrap_err();
         assert_eq!(missing.code, "instance_not_found");
@@ -1664,12 +1456,11 @@ mod sources_tests {
             .remove(0)
             .instance_id;
         let result = execute(
-            "project_instances",
-            Params {
-                roots: vec![root],
+            &RequestParams::ProjectInstances(ProjectInstancesParams {
+                host: test_host(vec![root], None),
                 instance_ids: vec![instance_id],
-                ..Default::default()
-            },
+            }),
+            "test",
         )
         .unwrap();
         assert!(result["settings_revision"].is_null());
@@ -1731,22 +1522,18 @@ mod sources_tests {
         let before = state_files(&state);
 
         let scan = execute(
-            "scan",
-            Params {
-                roots: vec![root.clone()],
-                state_dir: Some(state.clone()),
-                ..Default::default()
-            },
+            &RequestParams::Scan(HostParams {
+                host: test_host(vec![root.clone()], Some(state.clone())),
+            }),
+            "test",
         )
         .unwrap();
         let projected = execute(
-            "project_instances",
-            Params {
-                roots: vec![root],
-                state_dir: Some(state.clone()),
+            &RequestParams::ProjectInstances(ProjectInstancesParams {
+                host: test_host(vec![root], Some(state.clone())),
                 instance_ids: vec![instance_id],
-                ..Default::default()
-            },
+            }),
+            "test",
         )
         .unwrap();
 
@@ -1777,12 +1564,10 @@ mod sources_tests {
         save_match_record(&state, 42, Some(sources::FallbackMatchStatus::NoMatch));
 
         let before_removal = execute(
-            "scan",
-            Params {
-                roots: vec![root.clone()],
-                state_dir: Some(state.clone()),
-                ..Default::default()
-            },
+            &RequestParams::Scan(HostParams {
+                host: test_host(vec![root.clone()], Some(state.clone())),
+            }),
+            "test",
         )
         .unwrap();
         assert_eq!(before_removal["installs"].as_array().unwrap().len(), 1);
@@ -1793,12 +1578,10 @@ mod sources_tests {
 
         fs::remove_file(root.join("steamapps/appmanifest_42.acf")).unwrap();
         let after_removal = execute(
-            "scan",
-            Params {
-                roots: vec![root],
-                state_dir: Some(state),
-                ..Default::default()
-            },
+            &RequestParams::Scan(HostParams {
+                host: test_host(vec![root], Some(state)),
+            }),
+            "test",
         )
         .unwrap();
         assert!(
@@ -1812,14 +1595,12 @@ mod sources_tests {
         let temp = tempfile::tempdir().unwrap();
         let state = temp.path().join("state");
         let result = execute(
-            "set_source_update_interval",
-            Params {
-                roots: vec![fixture_root(temp.path())],
-                state_dir: Some(state.clone()),
-                source_id: Some("patchmoe".to_string()),
-                interval_hours: Some(6),
-                ..Default::default()
-            },
+            &RequestParams::SetSourceUpdateInterval(SetSourceUpdateIntervalParams {
+                host: test_host(vec![fixture_root(temp.path())], Some(state.clone())),
+                source_id: "patchmoe".to_string(),
+                interval_hours: 6,
+            }),
+            "test",
         )
         .unwrap();
         assert_eq!(result["interval_hours"], 6);
@@ -1839,12 +1620,10 @@ mod sources_tests {
             )
             .unwrap();
         let list = execute(
-            "list_sources",
-            Params {
-                roots: vec![fixture_root(temp.path())],
-                state_dir: Some(state),
-                ..Default::default()
-            },
+            &RequestParams::ListSources(HostParams {
+                host: test_host(vec![fixture_root(temp.path())], Some(state)),
+            }),
+            "test",
         )
         .unwrap();
         let patchmoe = list["sources"]
@@ -1862,26 +1641,22 @@ mod sources_tests {
         let temp = tempfile::tempdir().unwrap();
         let state = temp.path().join("state");
         let unknown = execute(
-            "set_source_update_interval",
-            Params {
-                roots: vec![fixture_root(temp.path())],
-                state_dir: Some(state.clone()),
-                source_id: Some("missing".to_string()),
-                interval_hours: Some(6),
-                ..Default::default()
-            },
+            &RequestParams::SetSourceUpdateInterval(SetSourceUpdateIntervalParams {
+                host: test_host(vec![fixture_root(temp.path())], Some(state.clone())),
+                source_id: "missing".to_string(),
+                interval_hours: 6,
+            }),
+            "test",
         )
         .unwrap_err();
         assert_eq!(unknown.code, "unknown_source");
         let fallback = execute(
-            "set_source_update_interval",
-            Params {
-                roots: vec![fixture_root(temp.path())],
-                state_dir: Some(state),
-                source_id: Some("hgamer".to_string()),
-                interval_hours: Some(6),
-                ..Default::default()
-            },
+            &RequestParams::SetSourceUpdateInterval(SetSourceUpdateIntervalParams {
+                host: test_host(vec![fixture_root(temp.path())], Some(state)),
+                source_id: "hgamer".to_string(),
+                interval_hours: 6,
+            }),
+            "test",
         )
         .unwrap_err();
         assert_eq!(fallback.code, "source_not_indexable");
@@ -1891,28 +1666,26 @@ mod sources_tests {
     fn update_source_rejects_unknown_and_fallback_sources_without_network() {
         let temp = tempfile::tempdir().unwrap();
         let state = temp.path().join("state");
-        let unknown = execute_streaming(
-            "update_source",
-            Params {
-                roots: vec![fixture_root(temp.path())],
-                state_dir: Some(state.clone()),
-                source_id: Some("missing".to_string()),
-                ..Default::default()
-            },
+        let unknown = execute_streaming_with_browser(
+            &RequestParams::UpdateSource(UpdateSourceParams {
+                host: test_host(vec![fixture_root(temp.path())], Some(state.clone())),
+                source_id: "missing".to_string(),
+                force: false,
+            }),
             &Arc::new(AtomicBool::new(false)),
+            None,
             &mut |_| {},
         )
         .unwrap_err();
         assert_eq!(unknown.code, "unknown_source");
-        let fallback = execute_streaming(
-            "update_source",
-            Params {
-                roots: vec![fixture_root(temp.path())],
-                state_dir: Some(state),
-                source_id: Some("hgamer".to_string()),
-                ..Default::default()
-            },
+        let fallback = execute_streaming_with_browser(
+            &RequestParams::UpdateSource(UpdateSourceParams {
+                host: test_host(vec![fixture_root(temp.path())], Some(state)),
+                source_id: "hgamer".to_string(),
+                force: false,
+            }),
             &Arc::new(AtomicBool::new(false)),
+            None,
             &mut |_| {},
         )
         .unwrap_err();
@@ -1926,12 +1699,10 @@ mod sources_tests {
         seed(&state);
         let roots = vec![fixture_root(temp.path())];
         let result = execute(
-            "scan",
-            Params {
-                roots: roots.clone(),
-                state_dir: Some(state.clone()),
-                ..Default::default()
-            },
+            &RequestParams::Scan(HostParams {
+                host: test_host(roots.clone(), Some(state.clone())),
+            }),
+            "test",
         )
         .unwrap();
         let instance = result["installs"][0]["game"]["instance_id"]
@@ -1945,9 +1716,7 @@ mod sources_tests {
             b"{broken".to_vec(),
         ] {
             fs::write(paths.root().join("preexisting-installations.json"), marker).unwrap();
-            let result = execute(
-                "scan",
-                Params { roots: roots.clone(), state_dir: Some(state.clone()), ..Default::default() },
+            let result = execute(&RequestParams::Scan(HostParams { host: test_host(roots.clone(), Some(state.clone())) }), "test",
             ).unwrap();
             assert!(result["installs"][0].get("preexisting_installation").is_none());
             assert!(result["installs"][0]["patches"].as_array().unwrap().iter().all(|patch| {
@@ -1955,15 +1724,7 @@ mod sources_tests {
                     blocker == "preexisting_installation_requires_review")
             }));
             for selection_id in [Some("zip-selection-test".into()), Some("exe-selection-test".into())] {
-                let error = execute(
-                    "install_patch",
-                    Params {
-                        roots: roots.clone(), state_dir: Some(state.clone()),
-                        instance_id: Some(instance.clone()), selection_id,
-                        request_id: Some("new-user-action".into()),
-                        operation: install::InstallOperation::Overwrite,
-                        ..Default::default()
-                    },
+                let error = execute(&RequestParams::InstallPatch(InstallPatchParams { host: test_host(roots.clone(), Some(state.clone())), instance_id: instance.clone(), selection_id, manual_download: None, local_archive: None, operation: install::InstallOperation::Overwrite, cleanup_policy: installer::service::CleanupPolicy::Disabled }), "new-user-action",
                 ).unwrap_err().code;
                 assert_ne!(error, "preexisting_installation_requires_review");
                 assert_ne!(error, "preexisting_protection_invalid");
@@ -1977,12 +1738,10 @@ mod sources_tests {
         let state = temp.path().join("state");
         seed(&state);
         let result = execute(
-            "scan",
-            Params {
-                roots: vec![fixture_root(temp.path())],
-                state_dir: Some(state),
-                ..Default::default()
-            },
+            &RequestParams::Scan(HostParams {
+                host: test_host(vec![fixture_root(temp.path())], Some(state)),
+            }),
+            "test",
         )
         .unwrap();
         assert!(result["settings_revision"].as_u64().unwrap() >= 1);
@@ -2049,7 +1808,7 @@ mod sources_tests {
             "resolve_source_record",
         ] {
             assert_eq!(
-                execute(method, Params::default()).unwrap_err().code,
+                crate::respond(&serde_json::to_vec(&json!({"protocol_version":5,"request_id":"deleted","method":method,"params":{"host":{"roots":[],"state_dir":null,"platform":"windows"}}})).unwrap())["error"]["code"],
                 "unsupported_method",
                 "deleted source method {method} must be rejected"
             );
@@ -2060,12 +1819,13 @@ mod sources_tests {
     fn list_sources_includes_origin() {
         let temp = tempfile::tempdir().unwrap();
         let result = execute(
-            "list_sources",
-            Params {
-                roots: vec![fixture_root(temp.path())],
-                state_dir: Some(temp.path().join("state")),
-                ..Default::default()
-            },
+            &RequestParams::ListSources(HostParams {
+                host: test_host(
+                    vec![fixture_root(temp.path())],
+                    Some(temp.path().join("state")),
+                ),
+            }),
+            "test",
         )
         .unwrap();
         let array = result["sources"].as_array().unwrap();
@@ -2085,12 +1845,10 @@ mod sources_tests {
         let state = temp.path().join("state");
         seed_patchmoe(&state);
         let result = execute(
-            "scan",
-            Params {
-                roots: vec![fixture_root(temp.path())],
-                state_dir: Some(state),
-                ..Default::default()
-            },
+            &RequestParams::Scan(HostParams {
+                host: test_host(vec![fixture_root(temp.path())], Some(state)),
+            }),
+            "test",
         )
         .unwrap();
         let matches = result["installs"][0]["matches"].as_array().unwrap();
@@ -2104,12 +1862,10 @@ mod sources_tests {
         let state = temp.path().join("state");
         seed_patchmoe(&state);
         let result = execute(
-            "scan",
-            Params {
-                roots: vec![fixture_root(temp.path())],
-                state_dir: Some(state),
-                ..Default::default()
-            },
+            &RequestParams::Scan(HostParams {
+                host: test_host(vec![fixture_root(temp.path())], Some(state)),
+            }),
+            "test",
         )
         .unwrap();
         let patches = result["installs"][0]["patches"].as_array().unwrap();
@@ -2127,27 +1883,25 @@ mod sources_tests {
         let state = temp.path().join("state");
         let root = fixture_root(temp.path());
         let write = execute(
-            "set_game_source",
-            Params {
-                roots: vec![root.clone()],
-                state_dir: Some(state.clone()),
+            &RequestParams::SetGameSource(SetGameSourceParams {
+                host: test_host(vec![root.clone()], Some(state.clone())),
+                source_id: "kagura-cn".to_string(),
+                subscribed: false,
+                instance_id: None,
                 appid: Some(42),
-                source_id: Some("kagura-cn".to_string()),
-                subscribed: Some(false),
-                ..Default::default()
-            },
+            }),
+            "test",
         )
         .unwrap();
         assert!(write["settings_revision"].as_u64().unwrap() >= 2);
 
         let subscriptions = execute(
-            "list_game_sources",
-            Params {
-                roots: vec![root],
-                state_dir: Some(state),
+            &RequestParams::ListGameSources(ListGameSourcesParams {
+                host: test_host(vec![root], Some(state)),
+                instance_id: None,
                 appid: Some(42),
-                ..Default::default()
-            },
+            }),
+            "test",
         )
         .unwrap();
         assert!(subscriptions.is_array());
@@ -2156,24 +1910,30 @@ mod sources_tests {
     #[test]
     fn set_source_update_interval_streams_no_events_and_returns_the_setting() {
         let temp = tempfile::tempdir().unwrap();
-        let state = temp.path().join("state");
-        let mut events = Vec::new();
-        let result = execute_streaming(
-            "set_source_update_interval",
-            Params {
-                roots: vec![temp.path().to_path_buf()],
-                state_dir: Some(state),
-                source_id: Some("patchmoe".to_string()),
-                interval_hours: Some(24),
-                ..Default::default()
-            },
-            &Arc::new(AtomicBool::new(false)),
-            &mut |event| events.push(event),
-        )
-        .unwrap();
-        assert!(events.is_empty());
-        assert_eq!(result["interval_hours"], 24);
-        assert!(result["settings_revision"].is_number());
+        let request = patchhub_protocol::Request {
+            protocol_version: patchhub_protocol::PROTOCOL_VERSION,
+            request_id: "setting".into(),
+            call: RequestParams::SetSourceUpdateInterval(SetSourceUpdateIntervalParams {
+                host: test_host(
+                    vec![temp.path().to_path_buf()],
+                    Some(temp.path().join("state")),
+                ),
+                source_id: "patchmoe".into(),
+                interval_hours: 24,
+            }),
+        };
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sink = std::rc::Rc::clone(&events);
+        let response = crate::run_task_with_browser(
+            &serde_json::to_vec(&request).unwrap(),
+            Arc::new(AtomicBool::new(false)),
+            None,
+            move |event| sink.borrow_mut().push(event),
+        );
+        assert!(events.borrow().is_empty());
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["result"]["interval_hours"], 24);
+        assert!(response["result"]["settings_revision"].is_number());
     }
 }
 
@@ -2273,7 +2033,7 @@ mod dynamic_projection_tests {
     /// Synthetic installed game + seeded source candidate + dynamic archive.
     fn fixture() -> (
         tempfile::TempDir,
-        Params,
+        HostInputs,
         steam::GameInstall,
         PathBuf,
         String,
@@ -2308,18 +2068,12 @@ mod dynamic_projection_tests {
         let state = temp.path().join("state");
         seed_dynamic(&state);
         let selection_id = installer::zip_selection_id(&dynamic_candidate()).unwrap();
-        let params = Params {
+        let params = HostInputs {
             roots: vec![library],
             state_dir: Some(state),
-            instance_id: Some(game.instance_id.clone()),
-            platform: Some(Platform::Windows),
-            ..Default::default()
+            platform: Platform::Windows,
         };
         (temp, params, game, archive, selection_id)
-    }
-
-    fn clone_params(params: &Params) -> Params {
-        params.clone()
     }
 
     fn install_dynamic_committed(
@@ -2418,30 +2172,53 @@ mod dynamic_projection_tests {
     fn stale_actions_cannot_bypass_source_or_subscription_changes() {
         for source_disabled in [true, false] {
             let (_temp, mut params, game, _archive, selection_id) = fixture();
-            params.platform = Some(host_platform());
-            let mut scan = clone_params(&params);
-            scan.instance_id = None;
-            let snapshot = execute("scan", clone_params(&scan)).unwrap();
+            params.platform = host_platform();
+            let scan = HostParams {
+                host: params.clone(),
+            };
+            let snapshot = execute(&RequestParams::Scan(scan.clone()), "test").unwrap();
             assert_eq!(
                 snapshot["installs"][0]["patches"][0]["actions"]["automatic"]["available"],
                 true
             );
-            let mut setting = clone_params(&params);
-            setting.source_id = Some("kagura-cn".into());
             if source_disabled {
-                setting.enabled = Some(false);
-                execute("set_source_enabled", setting).unwrap();
+                execute(
+                    &RequestParams::SetSourceEnabled(SetSourceEnabledParams {
+                        host: params.clone(),
+                        source_id: "kagura-cn".into(),
+                        enabled: false,
+                    }),
+                    "setting",
+                )
+                .unwrap();
             } else {
-                setting.subscribed = Some(false);
-                execute("set_game_source", setting).unwrap();
+                execute(
+                    &RequestParams::SetGameSource(SetGameSourceParams {
+                        host: params.clone(),
+                        source_id: "kagura-cn".into(),
+                        subscribed: false,
+                        instance_id: Some(game.instance_id.clone()),
+                        appid: None,
+                    }),
+                    "setting",
+                )
+                .unwrap();
             }
-            params.selection_id = Some(selection_id);
-            params.request_id = Some("stale-actions-source".into());
-            params.operation = install::InstallOperation::Overwrite;
             assert_eq!(
-                execute("install_patch", clone_params(&params))
-                    .unwrap_err()
-                    .code,
+                execute(
+                    &RequestParams::InstallPatch(InstallPatchParams {
+                        host: params.clone(),
+                        instance_id: game.instance_id.clone(),
+                        selection_id: Some(selection_id),
+                        manual_download: None,
+                        local_archive: None,
+                        operation: install::InstallOperation::Overwrite,
+                        cleanup_policy: installer::service::CleanupPolicy::Disabled
+                    }),
+                    "stale-actions-source"
+                )
+                .unwrap_err()
+                .code,
                 // Disabled/unsubscribed discoveries are removed from the live
                 // candidate set, so the old selection is no longer resolvable.
                 "selection_not_found"
@@ -2451,7 +2228,7 @@ mod dynamic_projection_tests {
             assert!(install::list_transactions_at(paths.root())
                 .unwrap()
                 .is_empty());
-            let fresh = execute("scan", scan).unwrap();
+            let fresh = execute(&RequestParams::Scan(scan), "test").unwrap();
             assert!(!fresh["installs"][0]["patches"]
                 .as_array()
                 .unwrap()
@@ -2463,9 +2240,10 @@ mod dynamic_projection_tests {
     #[test]
     fn scan_projects_the_dynamic_selection_with_full_fields() {
         let (_temp, params, _game, _archive, selection_id) = fixture();
-        let mut scan = clone_params(&params);
-        scan.instance_id = None;
-        let result = execute("scan", scan).unwrap();
+        let scan = HostParams {
+            host: params.clone(),
+        };
+        let result = execute(&RequestParams::Scan(scan), "test").unwrap();
         let patches = result["installs"][0]["patches"].as_array().unwrap();
         let dynamic = patches
             .iter()
@@ -2509,13 +2287,12 @@ mod dynamic_projection_tests {
         let selection_id = installer::exe_resolve::exe_selection_id(&candidate).unwrap();
         let handle = sources::Sources::open(&state).unwrap();
         save_dynamic_match(&handle, candidate);
-        let params = Params {
+        let params = HostInputs {
             roots: vec![library],
             state_dir: Some(state),
-            platform: Some(Platform::Windows),
-            ..Default::default()
+            platform: Platform::Windows,
         };
-        let result = execute("scan", params).unwrap();
+        let result = execute(&RequestParams::Scan(HostParams { host: params }), "test").unwrap();
         let patches = result["installs"][0]["patches"].as_array().unwrap();
         let dynamic = patches
             .iter()
@@ -2560,13 +2337,12 @@ mod dynamic_projection_tests {
         let selection_id = installer::exe_resolve::exe_selection_id(&candidate).unwrap();
         let handle = sources::Sources::open(&state).unwrap();
         save_dynamic_match(&handle, candidate);
-        let params = Params {
+        let params = HostInputs {
             roots: vec![library],
             state_dir: Some(state),
-            platform: Some(Platform::Windows),
-            ..Default::default()
+            platform: Platform::Windows,
         };
-        let result = execute("scan", params).unwrap();
+        let result = execute(&RequestParams::Scan(HostParams { host: params }), "test").unwrap();
         let patches = result["installs"][0]["patches"].as_array().unwrap();
         let dynamic = patches
             .iter()
@@ -2580,10 +2356,13 @@ mod dynamic_projection_tests {
     #[test]
     fn preview_selection_is_read_only_and_reflects_a_committed_plan() {
         let (_temp, params, game, archive, selection_id) = fixture();
-        let mut preview = clone_params(&params);
-        preview.selection_id = Some(selection_id.clone());
+        let preview = PreviewParams {
+            host: params.clone(),
+            instance_id: game.instance_id.clone(),
+            selection_id: Some(selection_id.clone()),
+        };
 
-        let read_only = execute("preview", clone_params(&preview)).unwrap();
+        let read_only = execute(&RequestParams::Preview(preview.clone()), "preview").unwrap();
         assert_eq!(read_only["executable"], false);
         assert_eq!(read_only["selection_id"], selection_id.as_str());
         assert_eq!(read_only["release_id"], "source-kagura-cn-42");
@@ -2594,7 +2373,7 @@ mod dynamic_projection_tests {
         let state = params.state_dir.clone().unwrap();
         install_dynamic_committed(&state, &game, &archive, "source-kagura-cn-42");
 
-        let after = execute("preview", clone_params(&preview)).unwrap();
+        let after = execute(&RequestParams::Preview(preview.clone()), "preview").unwrap();
         let changes = after["changes"].as_array().unwrap();
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0]["path"], "data.txt");
