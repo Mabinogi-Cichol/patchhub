@@ -302,16 +302,12 @@ mod patchmoe {
     }
 
     #[test]
-    fn language_forms_are_posted_with_cookie_jar() {
+    fn language_forms_are_posted_after_redirect() {
         let fake = Arc::new(FakeFetcher::new());
-        // The index 302s to the age gate, which sets the session cookie; the
-        // localized fetches must reuse it and use POST.
+        // Cookie handling is covered by the loopback ReqwestFetcher tests.
+        // This fixture checks that the script follows the age gate and posts the language form.
         let mut redirect = response(302, "", "https://www.patch.moe/gate");
         redirect.location = Some("https://www.patch.moe/gate".to_string());
-        redirect.headers.push((
-            "Set-Cookie".to_string(),
-            "PHPSESSID=abc; Path=/".to_string(),
-        ));
         fake.push(redirect);
         fake.push(response(200, INITIAL, "https://www.patch.moe/gate"));
         fake.push(response(200, &table("Game"), "https://www.patch.moe/zh"));
@@ -328,10 +324,7 @@ mod patchmoe {
         assert_eq!(outcome.entries.len(), 1);
 
         let calls = fake.calls();
-        assert!(calls[1]
-            .headers
-            .iter()
-            .any(|(name, value)| name == "Cookie" && value == "PHPSESSID=abc"));
+        assert_eq!(calls[1].url, "https://www.patch.moe/gate");
         let zh = calls
             .iter()
             .find(|call| call.body.as_deref() == Some(&b"lang=zh-CN"[..]))
@@ -341,10 +334,6 @@ mod patchmoe {
             zh.content_type.as_deref(),
             Some("application/x-www-form-urlencoded")
         );
-        assert!(zh
-            .headers
-            .iter()
-            .any(|(name, value)| name == "Cookie" && value == "PHPSESSID=abc"));
     }
 }
 
