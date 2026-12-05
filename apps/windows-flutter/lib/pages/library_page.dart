@@ -226,7 +226,7 @@ class _LibraryPageState extends State<LibraryPage>
     _motion = motion;
     _motionController.value = 0;
     if (source != null) {
-      _flight = _CoverFlight(source.rect, source.image.clone());
+      _flight = _CoverFlight(source.bounds, source.image.clone());
     }
   }
 
@@ -237,7 +237,7 @@ class _LibraryPageState extends State<LibraryPage>
           flight.image.dispose();
           _flight = null;
         } else {
-          flight.end = target.rect;
+          flight.end = target.bounds;
         }
       });
     }

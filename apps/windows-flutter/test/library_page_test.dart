@@ -348,6 +348,85 @@ void main() {
     model.dispose();
   });
 
+  testWidgets('animates the visible part of a clipped last-row cover', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1180, 760);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final model = _WallFixtureModel(filler: 6);
+    final artwork = _WallArtwork();
+    final rows = model.snapshot!.rows;
+    model.finishScan([...rows.where((row) => row.id != 'b'), rows[1]]);
+    final posterImage = find.descendant(
+      of: _poster('b'),
+      matching: find.byType(Image),
+    );
+    await tester.runAsync(() async {
+      await tester.pumpWidget(
+        PatchHubApp(
+          home: LibraryPage(model: model, artwork: artwork),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await precacheImage(
+        tester.widget<Image>(posterImage).image,
+        tester.element(posterImage),
+      );
+    });
+    await tester.pumpAndSettle();
+    final grid = find.byType(GridView);
+    final scroll = tester.widget<GridView>(grid).controller!;
+    final cover = tester.getRect(posterImage);
+    final visible = cover.intersect(tester.getRect(grid));
+    expect(visible.height, inExclusiveRange(0, cover.height));
+
+    final flight = find.byKey(const ValueKey('library-cover-flight'));
+    Rect flightClip() {
+      final clip = find
+          .ancestor(
+            of: flight,
+            matching: find.byWidgetPredicate(
+              (w) => w is ClipRect && w.clipper != null,
+            ),
+          )
+          .first;
+      return tester
+          .widget<ClipRect>(clip)
+          .clipper!
+          .getClip(tester.getSize(clip));
+    }
+
+    await tester.tapAt(visible.center);
+    await tester.pump();
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('返回游戏库'), findsOneWidget);
+    expect(flight, findsOneWidget);
+    expect(tester.getRect(flight), cover);
+    expect(flightClip(), visible.shift(-cover.topLeft));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(
+      flightClip().height / tester.getSize(flight).height,
+      greaterThan(visible.height / cover.height),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('返回游戏库'));
+    await tester.pump();
+    await tester.pump();
+    expect(flight, findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(tester.getRect(flight).bottom, closeTo(cover.bottom, 1));
+    expect(flightClip().bottom, closeTo(visible.height, 1));
+    await tester.pumpAndSettle();
+    expect(flight, findsNothing);
+    expect(scroll.offset, 0);
+    expect(_posterFocus(tester, 'b').hasPrimaryFocus, isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+    model.dispose();
+  });
+
   for (final systemBrightness in Brightness.values) {
     testWidgets('theme mode icon updates with unchanged $systemBrightness', (
       tester,

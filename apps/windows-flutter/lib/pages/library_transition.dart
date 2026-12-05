@@ -2,14 +2,27 @@ part of 'library_page.dart';
 
 enum _LibraryMotion { opening, returning }
 
-typedef _CoverAnchor = ({Rect rect, ui.Image image});
+typedef _CoverBounds = ({Rect rect, Rect visible});
+typedef _CoverAnchor = ({_CoverBounds bounds, ui.Image image});
 
 class _CoverFlight {
   _CoverFlight(this.start, this.image);
 
-  final Rect start;
+  final _CoverBounds start;
   final ui.Image image;
-  Rect? end;
+  _CoverBounds? end;
+}
+
+class _CoverFlightClip extends CustomClipper<Rect> {
+  const _CoverFlightClip(this.rect);
+
+  final Rect rect;
+
+  @override
+  Rect getClip(Size size) => rect;
+
+  @override
+  bool shouldReclip(_CoverFlightClip oldClipper) => rect != oldClipper.rect;
 }
 
 extension _LibraryScene on _LibraryPageState {
@@ -36,12 +49,8 @@ extension _LibraryScene on _LibraryPageState {
             Offset.zero & viewportBox.size,
           ).intersect(Offset.zero & stage.size)
         : Offset.zero & stage.size;
-    if (!rect.isFinite ||
-        rect.isEmpty ||
-        !clip.inflate(1).contains(rect.topLeft) ||
-        !clip.inflate(1).contains(rect.bottomRight)) {
-      return null;
-    }
+    final visible = rect.intersect(clip);
+    if (!rect.isFinite || visible.isEmpty) return null;
 
     // A laid-out cover may still be showing the missing/loading placeholder.
     ui.Image? imageIn(RenderObject render) {
@@ -52,7 +61,9 @@ extension _LibraryScene on _LibraryPageState {
     }
 
     final image = imageIn(anchor);
-    return image == null ? null : (rect: rect, image: image);
+    return image == null
+        ? null
+        : (bounds: (rect: rect, visible: visible), image: image);
   }
 
   double get _motionProgress => _easing.transform(_motionController.value);
@@ -188,16 +199,25 @@ extension _LibraryScene on _LibraryPageState {
               const detailRadius = BorderRadius.all(Radius.circular(12));
               final entering = _motion == _LibraryMotion.opening;
               final progress = _motionProgress;
+              final rect = Rect.lerp(flight.start.rect, end.rect, progress)!;
+              final visible = Rect.lerp(
+                flight.start.visible,
+                end.visible,
+                progress,
+              )!;
               return Positioned.fromRect(
-                rect: Rect.lerp(flight.start, end, progress)!,
+                rect: rect,
                 child: IgnorePointer(
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.lerp(
-                      entering ? wallRadius : detailRadius,
-                      entering ? detailRadius : wallRadius,
-                      progress,
-                    )!,
-                    child: child,
+                  child: ClipRect(
+                    clipper: _CoverFlightClip(visible.shift(-rect.topLeft)),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.lerp(
+                        entering ? wallRadius : detailRadius,
+                        entering ? detailRadius : wallRadius,
+                        progress,
+                      )!,
+                      child: child,
+                    ),
                   ),
                 ),
               );
