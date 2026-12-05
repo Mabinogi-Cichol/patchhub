@@ -3,7 +3,7 @@ part of 'patch_management_page.dart';
 class _PatchActionPanel extends StatelessWidget {
   const _PatchActionPanel({
     required this.inset,
-    required this.patch,
+    required this.installLabel,
     required this.busy,
     required this.ready,
     required this.installFocus,
@@ -11,7 +11,7 @@ class _PatchActionPanel extends StatelessWidget {
     required this.install,
   });
   final double inset;
-  final Map<String, dynamic>? patch;
+  final String installLabel;
   final bool busy;
   final bool ready;
   final FocusNode installFocus;
@@ -21,7 +21,6 @@ class _PatchActionPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final patch = this.patch;
     return Padding(
       padding: EdgeInsets.fromLTRB(inset, 8, inset, 20),
       child: Container(
@@ -75,13 +74,7 @@ class _PatchActionPanel extends StatelessWidget {
                   focusNode: installFocus,
                   onPressed: !busy && ready ? install : null,
                   icon: const Icon(Icons.download_outlined, size: 20),
-                  label: Text(
-                    patch == null
-                        ? '下载并安装'
-                        : patch['actions']['primary']['label'] == 'overwrite'
-                        ? '覆盖安装补丁'
-                        : '安装补丁',
-                  ),
+                  label: Text(installLabel),
                 ),
               ],
             );

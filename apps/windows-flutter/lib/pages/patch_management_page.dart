@@ -11,14 +11,20 @@ import '../presentation/game_artwork.dart';
 import '../models/app_model.dart';
 import '../models/library.dart';
 import '../presentation/library_presentation.dart';
+import '../presentation/patch_status_tone.dart';
 import 'install_dialog.dart';
 
 part 'patch_action_panel.dart';
 
 class GameInformation extends StatelessWidget {
-  const GameInformation({super.key, required this.row});
+  const GameInformation({
+    super.key,
+    required this.row,
+    this.showIdentifiers = true,
+  });
 
   final GameRow row;
+  final bool showIdentifiers;
 
   @override
   Widget build(BuildContext context) {
@@ -31,12 +37,14 @@ class GameInformation extends StatelessWidget {
       expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
       title: const Text('更多游戏信息'),
       children: [
-        Text('AppID：', style: labelStyle),
-        SelectionArea(child: Text('${row.game['appid']}')),
-        const SizedBox(height: 16),
-        Text('游戏 Build：', style: labelStyle),
-        SelectionArea(child: Text('${row.game['buildid'] ?? '未知'}')),
-        const SizedBox(height: 16),
+        if (showIdentifiers) ...[
+          Text('AppID：', style: labelStyle),
+          SelectionArea(child: Text('${row.game['appid']}')),
+          const SizedBox(height: 16),
+          Text('游戏 Build：', style: labelStyle),
+          SelectionArea(child: Text('${row.game['buildid'] ?? '未知'}')),
+          const SizedBox(height: 16),
+        ],
         Text('安装路径：', style: labelStyle),
         const SizedBox(height: 4),
         SelectionArea(
@@ -55,6 +63,89 @@ class GameInformation extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+class _PatchStatusPanel extends StatelessWidget {
+  const _PatchStatusPanel({
+    required this.row,
+    required this.querying,
+    required this.description,
+  });
+
+  final GameRow row;
+  final bool querying;
+  final String description;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final status = rowStatus(row, querying: querying);
+    final color = status.tone.color(scheme);
+    final caption = TextStyle(color: scheme.onSurfaceVariant, fontSize: 12);
+    return Container(
+      key: const ValueKey('patch-status-panel'),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: scheme.outlineVariant),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text('补丁状态', style: theme.textTheme.titleMedium),
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: color.withValues(alpha: .08),
+              border: Border.all(color: color.withValues(alpha: .35)),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  switch (status.tone) {
+                    PatchStatusTone.success => Icons.check_circle_outline,
+                    PatchStatusTone.querying => Icons.hourglass_top,
+                    _ => Icons.download_outlined,
+                  },
+                  color: color,
+                  size: 26,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        status.label,
+                        style: TextStyle(
+                          color: color,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(description, style: caption),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 24),
+          Text('游戏信息', style: theme.textTheme.titleMedium),
+          const SizedBox(height: 12),
+          Text('AppID', style: caption),
+          SelectableText('${row.game['appid']}'),
+          const Divider(height: 24),
+          Text('游戏 Build', style: caption),
+          SelectableText('${row.game['buildid'] ?? '未知'}'),
+        ],
+      ),
     );
   }
 }
@@ -438,6 +529,26 @@ class _PatchManagementPageState extends State<PatchManagementPage> {
     ];
     final scheme = Theme.of(context).colorScheme;
     final ready = patch == null ? (!querying && manualReady) : available(patch);
+    final overwrite = patch?['actions']['primary']['label'] == 'overwrite';
+    final String statusDescription;
+    if (busy) {
+      statusDescription = '请等待当前任务完成';
+    } else if (patch == null) {
+      statusDescription = querying
+          ? '正在等待订阅源更新与补丁匹配完成'
+          : ready
+          ? '安装时读取下载文件'
+          : '可从来源网页补充下载直链';
+    } else if (!ready) {
+      statusDescription = '当前没有可用的自动下载项，可查看其他输入方式';
+    } else {
+      statusDescription = overwrite ? '可按当前安装路线覆盖安装' : '可按当前安装路线安装此补丁';
+    }
+    final statusPanel = _PatchStatusPanel(
+      row: widget.row,
+      querying: querying,
+      description: statusDescription,
+    );
     return LayoutBuilder(
       builder: (context, constraints) {
         final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
@@ -515,10 +626,24 @@ class _PatchManagementPageState extends State<PatchManagementPage> {
                                         ],
                                       ),
                                     ),
+                                    if (wide) ...[
+                                      const SizedBox(width: 24),
+                                      SizedBox(
+                                        width: summaryWidth,
+                                        child: statusPanel,
+                                      ),
+                                    ],
                                   ],
                                 ),
+                                if (!wide) ...[
+                                  const SizedBox(height: 20),
+                                  statusPanel,
+                                ],
                                 const SizedBox(height: 16),
-                                GameInformation(row: widget.row),
+                                GameInformation(
+                                  row: widget.row,
+                                  showIdentifiers: false,
+                                ),
                                 if (technicalDetails != null) ...[
                                   const SizedBox(height: 16),
                                   Material(
@@ -545,7 +670,11 @@ class _PatchManagementPageState extends State<PatchManagementPage> {
             ),
             _PatchActionPanel(
               inset: inset,
-              patch: patch,
+              installLabel: patch == null
+                  ? '下载并安装'
+                  : overwrite
+                  ? '覆盖安装补丁'
+                  : '安装补丁',
               busy: busy,
               ready: ready,
               installFocus: installFocus,

@@ -76,10 +76,26 @@ void main() {
             final page = tester.getRect(find.byType(LibraryPage));
             expect(page.right - footer.right, greaterThanOrEqualTo(16));
             expect(page.bottom - footer.bottom, greaterThanOrEqualTo(16));
+            final status = find.byKey(const ValueKey('patch-status-panel'));
+            final compatibility = find.textContaining('适用性：');
+            expect(status, findsOneWidget);
             expect(
-              find.byKey(const ValueKey('patch-status-panel')),
-              findsNothing,
+              find.descendant(of: status, matching: find.text('AppID')),
+              findsOneWidget,
             );
+            expect(
+              find.descendant(of: status, matching: find.text('游戏 Build')),
+              findsOneWidget,
+            );
+            final statusBounds = tester.getRect(status);
+            final compatibilityBounds = tester.getRect(compatibility);
+            if (size.width >= 1382 && scale == 1) {
+              expect(statusBounds.left, greaterThan(compatibilityBounds.right));
+              expect(statusBounds.top, lessThan(compatibilityBounds.top));
+            }
+            if (size.width == 850) {
+              expect(statusBounds.top, greaterThan(compatibilityBounds.bottom));
+            }
             expect(tester.takeException(), isNull);
             // Scroll the information without moving the persistent action bar.
             final actionPosition = tester.getTopLeft(find.text('安装补丁'));

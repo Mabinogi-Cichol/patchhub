@@ -18,6 +18,7 @@ class DirectoryDesktop extends FixtureDesktop {
 void main() {
   for (final scenario in [
     'installed',
+    'overwrite',
     'confirmation',
     'archive',
     'blocked',
@@ -31,6 +32,9 @@ void main() {
       switch (scenario) {
         case 'installed':
           model.snapshot!.rows.single.value['patch_installed'] = true;
+        case 'overwrite':
+          model.snapshot!.rows.single.value['patch_installed'] = true;
+          patch['actions']['primary']['label'] = 'overwrite';
         case 'confirmation':
           patch['compatibility'] = 'manual_selection_required';
         case 'archive':
@@ -43,11 +47,31 @@ void main() {
           patch['actions']['automatic']['available'] = false;
       }
       await mountPatch(tester, model, FixtureDesktop());
-      expect(find.byKey(const ValueKey('patch-status-panel')), findsNothing);
+      final panel = find.byKey(const ValueKey('patch-status-panel'));
+      final expectedStatus = switch (scenario) {
+        'installed' || 'overwrite' || 'installed_blocked' => '已安装补丁',
+        'confirmation' => '有可用补丁',
+        _ => '找到补丁来源',
+      };
+      expect(
+        find.descendant(of: panel, matching: find.text(expectedStatus)),
+        findsOneWidget,
+      );
+      final expectedHint = switch (scenario) {
+        'installed' || 'confirmation' => '可按当前安装路线安装此补丁',
+        'overwrite' => '可按当前安装路线覆盖安装',
+        _ => '当前没有可用的自动下载项，可查看其他输入方式',
+      };
+      expect(
+        find.descendant(of: panel, matching: find.text(expectedHint)),
+        findsOneWidget,
+      );
       final button = tester.widget<FilledButton>(find.byType(FilledButton));
       expect(
         button.onPressed != null,
-        scenario == 'installed' || scenario == 'confirmation',
+        scenario == 'installed' ||
+            scenario == 'overwrite' ||
+            scenario == 'confirmation',
       );
       expect(find.byType(CheckboxListTile), findsNothing);
       expect(tester.takeException(), isNull);
