@@ -194,3 +194,9 @@
 
 - Windows 旧窗口已退出。使用隔离 AppData 和双合成 Steam 库启动新版 Release，核对新进程路径和可见窗口属于本轮候选包。Computer Use 返回 `Computer Use was not approved to use PatchHub`，列表、详情、筛选、操作记录和窗口重开仍待在授权后操作。候选窗口保持打开。
 - 启动本机已安装的 SteamOS Devkit Client，确认本机选择接口已响应，当前设备选择为空。对先前配对的设备，TCP 已能建立，但 SSH 在收到服务端握手信息之前断开。Steam Deck 的部署和游戏模式验收等待当前设备选中且 SSH 身份通过校验。
+
+## 2026-12-06 Windows 补丁详情布局修正
+
+- 安装状态统一时移除了 Windows 详情右栏，超出用户要求。恢复「补丁状态」和「游戏信息」面板及原有宽窄布局。状态卡复用列表和详情标题的 `rowStatus`，卡片内的安装与覆盖提示和底部按钮读取同一候选的操作。AppID、Build 回到面板，安装路径和库位置仍可在下方展开及复制。
+- `flutter analyze --no-pub`、Dart 格式检查及 62 项定向 Flutter 测试通过，覆盖亮暗主题、缩放、窄窗口、安装与覆盖提示、阻断状态及路径展开。
+- 沙箱内全量测试中，子进程退出码用例收到 Windows 状态码 `0xC0000008`。使用本机权限单独复测通过，随后 `flutter test --no-pub --reporter expanded` 全量 379 项通过、4 项跳过。
