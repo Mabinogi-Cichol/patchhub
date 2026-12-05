@@ -1,0 +1,563 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PatchHub Windows · 游戏库海报墙 UX 示意</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #101010; --surface: #191919; --control: #242424; --line: #363636;
+    --text: #eee; --muted: #b8b8b8; --blue: #78a9ff; --primary: #346be0;
+    --selection: #20304b; --green: #80cba3; --warning: #e9b679;
+    font: 14px/1.5 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
+  }
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --bg: #f3f5f8; --surface: #fff; --control: #eaf0f6; --line: #d5dee9;
+    --text: #172333; --muted: #526176; --blue: #245dd8; --primary: #245dd8;
+    --selection: #e3edff; --green: #176a48; --warning: #88520e;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; color: var(--text); background: var(--bg); overflow: hidden; }
+  button, input { font: inherit; color: inherit; }
+  button { cursor: pointer; background: transparent; }
+  button:disabled { opacity: .58; cursor: default; }
+  :focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+  h1, h2, h3, p { margin: 0; }
+  .icon { width: 18px; height: 18px; flex: none; vertical-align: middle; }
+  .shell { height: 100dvh; display: flex; flex-direction: column; }
+  .chrome { flex: none; height: 53px; display: flex; align-items: center; justify-content: space-between;
+    padding-left: 20px; border-bottom: 1px solid var(--line); background: var(--surface); }
+  .brand, .chrome-right { display: flex; align-items: center; gap: 10px; }
+  .brand { font-size: 16px; font-weight: 600; }
+  .brand img { width: 23px; height: 23px; object-fit: contain; }
+  .chrome-right { gap: 2px; }
+  .chrome button, .window-control { display: grid; place-items: center; width: 44px; height: 44px; border: 0; }
+  .chrome #settings-toggle { display: flex; width: auto; gap: 7px; padding: 0 9px; color: var(--blue); }
+  .chrome button:hover, .button:hover, .filter:hover, .game-tab:hover { background: var(--control); }
+  .window-control { color: var(--muted); }
+  .window-control .icon { width: 13px; height: 13px; }
+  .window-controls { display: flex; margin-left: 8px; border-left: 1px solid var(--line); }
+  .button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px;
+    border: 1px solid var(--line); border-radius: 8px; padding: 0 13px; white-space: nowrap; }
+  .button.primary { background: var(--primary); border-color: var(--primary); color: white; }
+  .stage { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+  .view { position: absolute; inset: 0; display: flex; flex-direction: column; min-height: 0; }
+  #detail-view { z-index: 1; }
+  [inert] { pointer-events: none; }
+  .cover-in-flight { visibility: hidden; }
+  .cover-flight { position: fixed; z-index: 3; pointer-events: none; transform-origin: top left;
+    overflow: hidden; box-shadow: 0 8px 20px #0004; }
+  .cover-flight img { display: block; width: 100%; height: 100%; object-fit: cover; }
+  .wall-tools { padding: 24px 32px 13px; background: var(--bg); }
+  .wall-heading, .toolbar-tools { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  .wall-heading { justify-content: space-between; }
+  .wall-heading h1 { font-size: 28px; line-height: 1.2; font-weight: 650; }
+  .search { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 12px;
+    background: var(--control); border: 1px solid var(--line); border-radius: 8px; color: var(--muted); }
+  .search:focus-within { border-color: var(--blue); }
+  .search input { width: 100%; min-width: 0; padding: 9px 0; border: 0; outline: 0; background: transparent; color: var(--text); }
+  .search input::placeholder { color: var(--muted); }
+  .toolbar-tools .search { width: 250px; }
+  .wall-filters { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 17px; }
+  .filter { min-height: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px;
+    display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+  .filter[aria-pressed="true"] { background: var(--selection); color: var(--blue); border-color: var(--blue); }
+  .filter .count { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 12px; }
+  .wall-scroll { flex: 1; overflow: auto; scrollbar-color: var(--line) transparent; scrollbar-gutter: stable; padding: 7px 26px 26px 32px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(158px, 1fr)); gap: 21px 16px; }
+  .tile { display: block; padding: 0; border: 1px solid var(--line); border-radius: 9px; overflow: hidden;
+    text-align: left; background: var(--surface); min-width: 0; }
+  .tile:hover { border-color: var(--blue); }
+  .cover { display: grid; place-items: center; width: 100%; aspect-ratio: 2 / 3; background: var(--control); overflow: hidden; }
+  .tile .cover { border-radius: 8px 8px 0 0; }
+  .cover img { width: 100%; height: 100%; display: block; object-fit: cover; }
+  .cover .icon { width: 36px; height: 36px; color: var(--muted); }
+  .tile-text { display: grid; align-content: start; min-height: 102px; padding: 10px 11px 9px; gap: 4px; }
+  .tile-name { height: 40px; line-height: 20px; font-size: 14px; font-weight: 650; overflow: hidden;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .status { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+  .status .icon { width: 14px; height: 14px; }
+  .status.available, .status.source, .status.querying { color: var(--blue); }
+  .status.installed { color: var(--green); }
+  .path { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+  .empty { min-height: 230px; display: grid; justify-items: center; align-content: center; gap: 13px; color: var(--muted); }
+  .empty .icon { width: 36px; height: 36px; }
+  .empty h2 { font-size: 17px; color: var(--text); }
+  .empty-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+  .detail-layout { flex: 1; min-height: 0; display: grid; grid-template-columns: 272px minmax(0, 1fr); }
+  @media (min-width: 1440px) { .detail-layout { grid-template-columns: 296px minmax(0, 1fr); } }
+  @media (max-width: 1049px) { .detail-layout { grid-template-columns: 228px minmax(0, 1fr); } }
+  .sidebar { display: flex; flex-direction: column; min-height: 0; padding: 14px 12px 12px;
+    border-right: 1px solid var(--line); background: var(--surface); }
+  .sidebar #back { flex: none; margin: -3px 3px 3px; min-height: 38px; justify-content: flex-start;
+    border-color: transparent; padding: 0 9px; color: var(--blue); }
+  .sidebar-tools { overflow: auto; flex: none; max-height: 60%; padding: 3px; }
+  .side-filters { display: grid; gap: 1px; margin: 10px 0; }
+  .side-filters .filter { width: 100%; border-color: transparent; min-height: 38px; }
+  .side-filters .count { margin-left: auto; }
+  .side-list { flex: 1; overflow: auto; padding: 4px 3px; scrollbar-color: var(--line) transparent; }
+  .side-item { width: 100%; display: flex; align-items: center; gap: 10px; min-height: 68px;
+    padding: 6px; border: 1px solid transparent; border-radius: 8px; text-align: left; }
+  .side-item:hover { background: var(--control); }
+  .side-item[aria-current="true"] { border-color: var(--blue); background: var(--selection); }
+  .side-item .cover { width: 48px; height: 54px; flex: none; border-radius: 8px; }
+  .side-item .cover .icon { width: 20px; height: 20px; }
+  .side-title { display: block; font-weight: 600; margin-bottom: 3px; }
+  .sidebar > .button { margin-top: 10px; width: 100%; }
+  .detail { container: detail / inline-size; min-width: 0; min-height: 0; display: flex;
+    flex-direction: column; overflow: hidden; background: var(--bg); }
+  .hero { flex: none; height: 158px; padding: 20px 28px 12px; display: flex; flex-direction: column; gap: 5px; }
+  .hero-title { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+  .hero h1 { font-size: 32px; line-height: 1.25; letter-spacing: -.5px; }
+  .hero .status { font-size: 13px; padding: 4px 10px; border-radius: 20px; background: var(--control); }
+  .hero .status.installed { background: color-mix(in srgb, var(--green) 12%, var(--surface)); }
+  #game-meta { font-size: 13px; }
+  .game-tabs { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 0 24px 8px; }
+  .tab-group { display: flex; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+  .game-tab { display: flex; align-items: center; gap: 6px; padding: 0 11px; min-height: 31px; border: 0; }
+  .game-tab + .game-tab { border-left: 1px solid var(--line); }
+  .game-tab[aria-pressed="true"] { background: var(--control); }
+  .game-tab:focus-visible { outline-offset: -3px; }
+  .game-tabs .button { min-height: 33px; min-width: 144px; }
+  #rematch { margin-left: auto; }
+  .detail-content { flex: 1; min-height: 0; overflow: auto; padding: 12px 24px 0; scrollbar-width: thin; }
+  .detail-card { border: 1px solid var(--line); border-radius: 16px; padding: 24px; background: var(--surface); }
+  .detail-card p { margin-top: 7px; color: var(--muted); }
+  .detail-card h2, .summary h3 { font-size: 16px; font-weight: 600; }
+  .management-layout { display: grid; gap: 20px 24px; margin-top: 20px; }
+  .patch-fields { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 24px; align-items: start; }
+  .patch-cover { border-radius: 12px; }
+  .patch-copy { min-width: 0; }
+  .patch-copy h3 { font-size: 23px; line-height: 1.25; }
+  .patch-copy p { color: var(--text); font-size: 13px; }
+  .patch-copy .source-line { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin: 12px 0 13px; }
+  .source-link { display: inline-flex; align-items: center; gap: 5px; border: 0; padding: 0; color: var(--blue); }
+  .field { margin-top: 12px; }
+  .field label { font-size: 13px; display: block; margin-bottom: 7px; color: var(--muted); }
+  .option { border: 1px solid var(--line); background: var(--control); border-radius: 10px; padding: 9px 12px; overflow-wrap: anywhere; }
+  .summary { display: grid; gap: 12px; padding: 16px; border-radius: 12px; border: 1px solid var(--line); }
+  .summary dl, .summary dd { margin: 0; }
+  .summary dt { margin-top: 7px; font-size: 12px; color: var(--muted); }
+  .summary hr { border: 0; border-top: 1px solid var(--line); margin: 10px 0 0; }
+  .summary .status-box { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; background: var(--control); }
+  .summary .status-box.installed { border-color: color-mix(in srgb, var(--green) 40%, var(--line));
+    background: color-mix(in srgb, var(--green) 9%, var(--surface)); }
+  .summary .status-box .status { font-size: 14px; font-weight: 600; }
+  .summary .status-box p { margin-top: 2px; font-size: 12px; padding-left: 20px; }
+  .patch-disclosure { margin-top: 16px; padding: 12px 0; }
+  .patch-disclosure summary { cursor: pointer; }
+  .patch-disclosure.technical { border: 1px solid var(--line); border-radius: 12px; padding: 12px; }
+  .patch-actions { flex: none; display: flex; justify-content: space-between; align-items: center; gap: 12px;
+    margin: 8px 24px 20px; padding: 20px 24px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
+  .patch-actions .notice, .patch-actions .buttons { display: flex; align-items: center; gap: 10px; }
+  .patch-actions .notice { font-size: 13px; }
+  .patch-actions .notice .icon { color: var(--warning); }
+  .patch-actions .buttons { flex-wrap: wrap; justify-content: flex-end; }
+  .patch-actions .button { min-height: 36px; }
+  @container detail (min-width: 968px) {
+    .management-layout { grid-template-columns: minmax(0, 1fr) clamp(320px, 32%, 360px); }
+    .patch-fields { grid-template-columns: 144px minmax(0, 1fr); }
+  }
+  @container detail (width < 800px) {
+    .hero { height: 112px; padding-left: 20px; }
+    .hero h1 { font-size: 24px; }
+    .patch-actions { flex-direction: column; align-items: stretch; }
+  }
+  @container detail (width < 660px) {
+    .patch-cover { display: none; }
+    .patch-fields { grid-template-columns: 1fr; }
+    .game-tabs, .detail-content { padding-inline: 16px; }
+    .detail-card, .patch-actions { padding-inline: 16px; }
+    .patch-actions { margin-inline: 16px; }
+  }
+  #settings { padding: 24px; }
+  #settings .button { width: fit-content; margin-top: 14px; }
+  dialog { width: min(400px, 92vw); padding: 22px; border: 1px solid var(--line); border-radius: 12px;
+    background: var(--surface); color: var(--text); }
+  dialog::backdrop { background: #0009; }
+  dialog p { margin: 8px 0 18px; color: var(--muted); }
+  @media (max-width: 960px) {
+    .wall-tools { padding-inline: 24px; }
+    .wall-scroll { padding-inline: 24px 18px; }
+  }
+  @media (max-width: 600px) {
+    .window-controls { display: none; }
+    .wall-tools, .wall-scroll { padding-inline: 14px; }
+    .toolbar-tools .search { width: min(245px, 90vw); }
+    .detail-layout { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
+    .sidebar { padding: 4px 12px; }
+    .sidebar-tools, .side-list, .sidebar > .scan { display: none; }
+    .game-tabs, .hero, .detail-content { padding-inline: 14px; }
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <header class="chrome">
+    <div class="brand"><img src="../../images/branding/logo.png" alt="">PatchHub</div>
+    <div class="chrome-right">
+      <button id="settings-toggle" type="button" aria-label="设置" title="设置"></button>
+      <button id="theme" type="button" aria-label="切换外观" title="切换外观"></button>
+      <div class="window-controls" aria-hidden="true">
+        <span class="window-control" data-icon="minimize"></span>
+        <span class="window-control" data-icon="maximize"></span>
+        <span class="window-control" data-icon="close"></span>
+      </div>
+    </div>
+  </header>
+  <div class="stage">
+  <main id="overview" class="view">
+    <div class="wall-tools">
+      <div class="wall-heading">
+        <h1>游戏库</h1>
+        <div class="toolbar-tools">
+          <label class="search"><span data-icon="search"></span><input id="wall-search" type="search" aria-label="搜索名称或 AppID" placeholder="搜索名称或 AppID"></label>
+          <button class="button scan" type="button"></button>
+        </div>
+      </div>
+      <div id="wall-filters" class="wall-filters" role="group" aria-label="游戏筛选"></div>
+    </div>
+    <div id="wall-scroll" class="wall-scroll"><div id="poster-grid" class="grid"></div></div>
+  </main>
+  <main id="detail-view" class="view" hidden>
+    <div class="detail-layout">
+      <aside class="sidebar" aria-label="游戏列表">
+        <button id="back" class="button" type="button"><span data-icon="back"></span>返回游戏库</button>
+        <div class="sidebar-tools">
+          <label class="search"><span data-icon="search"></span><input id="side-search" type="search" aria-label="搜索名称或 AppID" placeholder="搜索名称或 AppID"></label>
+          <div id="side-filters" class="side-filters" role="group" aria-label="游戏筛选"></div>
+        </div>
+        <div id="side-list" class="side-list"></div>
+        <button class="button scan" type="button"></button>
+      </aside>
+      <section class="detail" aria-labelledby="game-name">
+        <div id="hero" class="hero"><div class="hero-title"><h1 id="game-name"></h1><div id="game-status"></div></div><div id="game-meta" class="path"></div></div>
+        <div class="game-tabs">
+          <div class="tab-group" role="group" aria-label="游戏详情"></div>
+          <button id="rematch" class="button" type="button"><span data-icon="refresh"></span>重新匹配</button>
+        </div>
+        <div id="detail-content" class="detail-content"></div>
+        <div id="patch-actions" class="patch-actions" hidden></div>
+      </section>
+    </div>
+  </main>
+  <main id="settings" class="view" hidden>
+    <h1>设置</h1>
+    <button id="settings-close" class="button" type="button">关闭设置</button>
+  </main>
+  </div>
+</div>
+<dialog id="sample-dialog" aria-labelledby="sample-title">
+  <h2 id="sample-title"></h2>
+  <p>此处演示进入原有功能，原型使用示例数据。</p>
+  <form method="dialog"><button class="button" type="submit">关闭</button></form>
+</dialog>
+<script>
+  const icons = {
+    search: '<circle cx="10.8" cy="10.8" r="6.3"/><path d="m16 16 4 4"/>',
+    refresh: '<path d="M20 7v5h-5M4 17v-5h5"/><path d="M6 8a7 7 0 0 1 11-2l3 3m-16 6 3 3a7 7 0 0 0 11-2"/>',
+    back: '<path d="m12 5-7 7 7 7M5 12h14"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>',
+    settings: '<circle cx="12" cy="12" r="3"/><path d="M9 3h6l.6 3.1 2.4 1.4 3-.9 3 5.2-2.3 2.2v2.8l2.3 2.1-3 5.1-3-.9-2.4 1.4-.6 3.2H9l-.6-3.2-2.4-1.4-3 .9-3-5.1 2.3-2.2v-2.7L0 11.8l3-5.2 3 .9 2.4-1.4Z" transform="translate(3 1) scale(.75)"/>',
+    minimize: '<path d="M4 12h16"/>', maximize: '<rect x="5" y="5" width="14" height="14"/>', close: '<path d="m5 5 14 14m0-14L5 19"/>',
+    tool: '<path d="M14.5 6.5a4.4 4.4 0 0 0-5.7 5.7l-5.2 5.2 3 3 5.2-5.2a4.4 4.4 0 0 0 5.7-5.7l-3 3-3-3Z"/>',
+    records: '<path d="M6 4h13v16H6zm3 4h7m-7 4h7m-7 4h5M3 8h3m-3 4h3m-3 4h3"/>',
+    bookmark: '<path d="M6 4h12v16l-6-4-6 4Z"/>',
+    external: '<path d="M13 4h7v7m0-7-8 8m-2-7H4v15h15v-6"/>',
+    folder: '<path d="M3 7h7l2 2h9v10H3z"/>',
+    download: '<path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>',
+    info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/>',
+    pad: '<path d="M8 8h8a4 4 0 0 1 4 3l1 4a2.5 2.5 0 0 1-4 2.5l-2-2h-6l-2 2A2.5 2.5 0 0 1 3 15l1-4a4 4 0 0 1 4-3Z"/><path d="M7 12h4m-2-2v4m6-2h.01m2 2h.01"/>',
+    dot: '<circle cx="12" cy="12" r="4.5" fill="currentColor" stroke="none"/>',
+    check: '<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>'
+  };
+  const icon = name => `<svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]}</svg>`;
+  const asset = '../remote-web-vue/ux-assets/';
+  const games = [
+    {id:'hades', appid:1145360, name:'Hades', local:'哈迪斯', status:'available'},
+    {id:'hollow-c', appid:367520, name:'Hollow Knight', local:'空洞骑士', status:'installed', library:'C:\\Steam'},
+    {id:'ori', appid:1057090, name:'Ori and the Will of the Wisps', local:'奥日与萤火意志', status:'source'},
+    {id:'stardew', appid:413150, name:'Stardew Valley', local:'星露谷物语', status:'installed'},
+    {id:'portal', appid:620, name:'Portal 2', local:'传送门 2', status:'none'},
+    {id:'subnautica', appid:264710, name:'Subnautica', local:'深海迷航', status:'querying'},
+    {id:'hollow-d', appid:367520, name:'Hollow Knight', local:'空洞骑士', status:'available', library:'D:\\SteamLibrary'},
+    {id:'dark-souls', appid:211420, name:'Dark Souls: Prepare to Die Edition', local:'黑暗之魂', status:'source', attention:true, missing:true}
+  ];
+  const filters = [['all','全部游戏'], ['matched','有补丁'], ['installed','已安装补丁'], ['attention','需处理']];
+  const statusLabels = {available:'有可用补丁', installed:'已安装补丁', source:'找到补丁来源', querying:'正在查询', none:'暂无补丁结果'};
+  const tabs = [['补丁管理','tool'], ['操作记录','records'], ['游戏订阅','bookmark']];
+  const el = selector => document.querySelector(selector);
+  const all = selector => [...document.querySelectorAll(selector)];
+  const params = new URLSearchParams(location.search);
+  let selected = params.get('view') === 'detail' ? (games.find(game => game.id === params.get('game')) || games[0]) : null;
+  let entry = selected?.id;
+  let query = '';
+  let filter = 'all';
+  let tab = 0;
+  let settings = false;
+  let scanning = false;
+  let returnScroll = 0;
+  let returnConditions = '';
+  let composing = false;
+  let transition;
+
+  const conditions = () => `${filter}/${query}`;
+  function filtered(value = filter) {
+    const term = query.trim().toLowerCase();
+    return games.filter(game => `${game.name} ${game.local} ${game.appid}`.toLowerCase().includes(term) && (
+      value === 'all' || value === 'matched' && ['available','installed','source'].includes(game.status)
+      || value === 'installed' && game.status === 'installed' || value === 'attention' && game.attention));
+  }
+  const cover = (game, lazy = true, extraClass = '') => `<span class="cover ${extraClass}">${game.missing ? icon('pad') : `<img src="${asset}${game.appid}.webp" alt="" ${lazy ? 'loading="lazy"' : ''} width="300" height="450">`}</span>`;
+  const status = game => `<span class="status ${game.status}">${icon(game.status === 'installed' ? 'check' : 'dot')}${statusLabels[game.status]}</span>`;
+  const path = game => game.library ? `<span class="path">${game.library}</span>` : '';
+  function renderFilters() {
+    for (const group of [el('#wall-filters'), el('#side-filters')]) {
+      for (const button of group.children) {
+        button.setAttribute('aria-pressed', button.dataset.filter === filter);
+        button.querySelector('.count').textContent = filtered(button.dataset.filter).length;
+      }
+    }
+  }
+  function renderLists() {
+    const gamesInView = filtered();
+    el('#poster-grid').innerHTML = gamesInView.length ? gamesInView.map(game => `
+      <button class="tile" type="button" data-game="${game.id}" title="${game.name}">
+        ${cover(game)}<span class="tile-text"><span class="tile-name">${game.name}</span>${status(game)}${path(game)}</span>
+      </button>`).join('') : `<div class="empty" style="grid-column:1/-1">${icon('search')}
+      <h2>没有符合条件的游戏</h2><div class="empty-actions">
+      ${query ? '<button class="button" type="button" data-clear>清除搜索</button>' : ''}
+      ${filter !== 'all' ? '<button class="button" type="button" data-all>查看全部游戏</button>' : ''}</div></div>`;
+    el('#side-list').innerHTML = gamesInView.length ? gamesInView.map(game => `
+      <button class="side-item" type="button" data-game="${game.id}" aria-current="${game.id === selected?.id}">
+        ${cover(game)}<span><span class="side-title">${game.name}</span>${status(game)}${path(game)}</span>
+      </button>`).join('') : '<p class="path">没有符合条件的游戏</p>';
+    renderFilters();
+  }
+  function renderDetail() {
+    if (!selected) return;
+    const installed = selected.status === 'installed';
+    const candidate = ['available','installed','source'].includes(selected.status);
+    const canInstall = ['available','installed'].includes(selected.status);
+    el('#game-name').textContent = selected.name;
+    el('#game-meta').textContent = candidate ? '示例来源 · 简体中文 · ZIP' : '';
+    el('#game-status').innerHTML = status(selected);
+    const fade = 'linear-gradient(180deg, transparent, var(--bg))';
+    el('#hero').style.background = selected.missing ? `${fade}, var(--surface)` :
+      `${fade}, linear-gradient(90deg, var(--surface) 28%, color-mix(in srgb, var(--surface) 87%, transparent) 56%, color-mix(in srgb, var(--surface) 15%, transparent)), url('${asset}${selected.appid}.webp') right top 24% / 68% auto no-repeat, var(--surface)`;
+    for (const button of all('.game-tab')) button.setAttribute('aria-pressed', Number(button.dataset.tab) === tab);
+    el('#rematch').hidden = tab !== 0;
+    el('#patch-actions').hidden = tab !== 0 || !candidate;
+    el('#patch-actions').innerHTML = `<div class="notice">${icon('info')}<span>安装时请关闭游戏并暂停 Steam 更新</span></div>
+      <div class="buttons"><button class="button" type="button" data-sample="打开游戏目录">${icon('folder')}打开游戏目录</button>
+      <button class="button primary" type="button" data-sample="安装补丁" ${canInstall ? '' : 'disabled'}>${icon('download')}${installed ? '覆盖安装补丁' : canInstall ? '安装补丁' : '下载并安装'}</button></div>`;
+    el('#detail-content').innerHTML = tab === 1 ? `<div class="detail-card"><h2>操作记录</h2><p>${installed ? '已完成示例补丁安装' : '暂无操作记录'}</p></div>` :
+      tab === 2 ? '<div class="detail-card"><h2>游戏订阅</h2><p>此游戏使用全局来源设置。</p></div>' :
+      !candidate ? `<div class="detail-card"><h2>${statusLabels[selected.status]}</h2><p>在这里查看此游戏的补丁和订阅。</p></div>` :
+      `<div class="detail-card"><h2>补丁信息</h2>
+        <div class="management-layout">
+          <div class="patch-fields">
+            ${cover(selected, false, 'patch-cover')}
+            <div class="patch-copy"><h3>${selected.name}</h3>
+              <p class="source-line">示例来源 · 简体中文 · ZIP <button class="source-link" type="button" data-sample="来源网页">${icon('external')}来源网页</button></p>
+              <p>适用条件：游戏本体</p>
+              <p>当前状态：${installed ? '已安装（托管）' : '尚未安装'}</p>
+              <p>适用性：解压覆盖到目标目录</p>
+              <div class="field"><label>下载项 / 镜像</label><div class="option">来源下载 · ${selected.id}.zip</div></div>
+            </div>
+          </div>
+          <section class="summary" aria-label="补丁状态与游戏信息">
+            <h3>补丁状态</h3>
+            <div class="status-box ${selected.status}">${status(selected)}<p>${installed ? '可按当前安装路线覆盖安装' : canInstall ? '可按当前安装路线安装此补丁' : '可从来源网页补充下载直链'}</p></div>
+            <h3>游戏信息</h3>
+            <dl><dt>AppID</dt><dd id="game-appid">${selected.appid}</dd><hr><dt>游戏 Build</dt><dd>8509195</dd></dl>
+          </section>
+        </div>
+        <details class="patch-disclosure"><summary>更多游戏信息</summary><p>AppID ${selected.appid}${selected.library ? ` · ${selected.library}` : ''}</p></details>
+        <details class="patch-disclosure technical"><summary>文件与技术详情</summary><p>补丁文件、版本依据与变更预览</p></details>
+      </div>`;
+  }
+  function showView() {
+    el('#overview').hidden = settings || Boolean(selected);
+    el('#detail-view').hidden = settings || !selected;
+    el('#settings').hidden = !settings;
+    el('#settings-toggle').setAttribute('aria-pressed', settings);
+  }
+  function coverAnchor(element, viewport) {
+    const image = element?.querySelector('img');
+    if (!image?.naturalWidth) return null;
+    const bounds = element.getBoundingClientRect();
+    const clip = viewport.getBoundingClientRect();
+    if (!bounds.width || bounds.top < clip.top - 1 || bounds.bottom > clip.bottom + 1) return null;
+    return {element, bounds, source: image.currentSrc, radius: getComputedStyle(element).borderRadius};
+  }
+  const wallCover = id => coverAnchor(el(`.tile[data-game="${id}"] .cover`), el('#wall-scroll'));
+  const detailCover = () => coverAnchor(el('.patch-cover'), el('#detail-content'));
+  function finishTransition() {
+    if (!transition) return;
+    const running = transition;
+    transition = null;
+    running.animations.forEach(animation => animation.cancel());
+    running.outgoing.inert = false;
+    for (const anchor of running.anchors) anchor.element.classList.remove('cover-in-flight');
+    running.poster?.remove();
+    showView();
+  }
+  function animateView(entering, from, to) {
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const overview = el('#overview');
+    const detail = el('#detail-view');
+    const outgoing = entering ? overview : detail;
+    outgoing.hidden = false;
+    outgoing.inert = true;
+    const timing = {duration: entering ? 320 : 260, easing:'cubic-bezier(.2,.72,.24,1)', fill:'both'};
+    const slide = [{transform:'translateX(-100%)'}, {transform:'translateX(0)'}];
+    const fadeIn = [{opacity:0}, {opacity:0, offset:.22}, {opacity:1}];
+    const fadeOut = [{opacity:1}, {opacity:0, offset:.62}, {opacity:0}];
+    const animations = [
+      el('.sidebar').animate(entering ? slide : slide.toReversed(), timing),
+      el('.detail').animate(entering ? fadeIn : fadeOut, timing),
+      overview.animate(entering ? fadeOut : fadeIn, timing),
+    ];
+    const running = {outgoing, animations, anchors:[], poster:null};
+    if (from && to && from.source === to.source) {
+      const {left, top, width, height} = from.bounds;
+      const poster = document.createElement('div');
+      poster.className = 'cover-flight';
+      poster.setAttribute('aria-hidden', 'true');
+      Object.assign(poster.style, {left:`${left}px`, top:`${top}px`, width:`${width}px`, height:`${height}px`});
+      const image = new Image();
+      image.src = from.source;
+      image.alt = '';
+      poster.append(image);
+      document.body.append(poster);
+      for (const anchor of [from, to]) anchor.element.classList.add('cover-in-flight');
+      const x = to.bounds.left - left;
+      const y = to.bounds.top - top;
+      const scale = `scale(${to.bounds.width / width}, ${to.bounds.height / height})`;
+      animations.push(poster.animate([
+        {transform:'translate(0, 0) scale(1)', borderRadius:from.radius},
+        {transform:`translate(${x}px, ${y}px) ${scale}`, borderRadius:to.radius},
+      ], timing));
+      running.anchors = [from, to];
+      running.poster = poster;
+    }
+    transition = running;
+    Promise.allSettled(animations.map(animation => animation.finished)).then(() => {
+      if (transition === running) finishTransition();
+    });
+  }
+  function openGame(game, fromWall) {
+    finishTransition();
+    const from = fromWall ? wallCover(game.id) : null;
+    if (fromWall) {
+      entry = game.id;
+      returnScroll = el('#wall-scroll').scrollTop;
+      returnConditions = conditions();
+    }
+    selected = game;
+    tab = 0;
+    for (const button of all('.side-item')) button.setAttribute('aria-current', button.dataset.game === selected.id);
+    showView();
+    renderDetail();
+    el('#detail-content').scrollTop = 0;
+    if (fromWall) {
+      el('#back').focus({preventScroll:true});
+      el(`.side-item[data-game="${selected.id}"]`)?.scrollIntoView({block:'nearest'});
+      animateView(true, from, detailCover());
+    }
+  }
+  function back() {
+    finishTransition();
+    const activeId = selected.id;
+    const from = detailCover();
+    selected = null;
+    showView();
+    const tile = el(`.tile[data-game="${entry}"]`);
+    const unchanged = returnConditions === conditions();
+    if (unchanged) el('#wall-scroll').scrollTop = returnScroll;
+    if (tile) {
+      if (!unchanged) tile.scrollIntoView({block:'nearest'});
+      tile.focus({preventScroll:true});
+    } else {
+      el('#wall-scroll').scrollTop = 0;
+      el('#wall-search').focus();
+    }
+    animateView(false, from, wallCover(activeId));
+  }
+  function setQuery(value) {
+    finishTransition();
+    query = value;
+    for (const field of all('.search input')) if (field.value !== query) field.value = query;
+    renderLists();
+    (selected ? el('#side-list') : el('#wall-scroll')).scrollTop = 0;
+  }
+  function changeFilter(value) {
+    finishTransition();
+    filter = value;
+    renderLists();
+    (selected ? el('#side-list') : el('#wall-scroll')).scrollTop = 0;
+  }
+  function updateScan() {
+    for (const button of all('.scan')) {
+      button.disabled = scanning;
+      button.innerHTML = `${icon('refresh')}${scanning ? '正在扫描' : '重新扫描游戏库'}`;
+    }
+  }
+
+  for (const slot of all('[data-icon]')) slot.innerHTML = icon(slot.dataset.icon);
+  el('#settings-toggle').innerHTML = `${icon('settings')}设置`;
+  el('#theme').innerHTML = icon('sun');
+  document.documentElement.dataset.theme = params.get('theme') === 'light' ? 'light' : 'dark';
+  for (const group of [el('#wall-filters'), el('#side-filters')]) {
+    const order = group.id === 'side-filters' ? [filters[1], filters[2], filters[0], filters[3]] : filters;
+    group.innerHTML = order.map(([id,label]) => `<button class="filter" type="button" data-filter="${id}">${label}<span class="count"></span></button>`).join('');
+  }
+  el('.tab-group').innerHTML = tabs.map(([title,name],index) => `<button class="game-tab" type="button" data-tab="${index}">${icon(name)}${title}</button>`).join('');
+  for (const input of all('.search input')) {
+    input.addEventListener('input', () => setQuery(input.value));
+    input.addEventListener('compositionstart', () => { composing = true; });
+    input.addEventListener('compositionend', () => { composing = false; });
+  }
+  el('#back').addEventListener('click', back);
+  el('#settings-toggle').addEventListener('click', () => { finishTransition(); settings = !settings; showView(); });
+  el('#settings-close').addEventListener('click', () => { settings = false; showView(); el('#settings-toggle').focus(); });
+  el('#theme').addEventListener('click', () => {
+    finishTransition();
+    document.documentElement.dataset.theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  });
+  document.addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (!button) return;
+    if (button.dataset.filter) changeFilter(button.dataset.filter);
+    if (button.dataset.game) openGame(games.find(game => game.id === button.dataset.game), button.classList.contains('tile'));
+    if (button.dataset.tab) { finishTransition(); tab = Number(button.dataset.tab); renderDetail(); }
+    if (button.hasAttribute('data-clear')) { setQuery(''); el('#wall-search').focus(); }
+    if (button.hasAttribute('data-all')) { changeFilter('all'); el('#wall-filters [data-filter="all"]').focus(); }
+    if (button.dataset.sample || button.id === 'rematch') {
+      el('#sample-title').textContent = button.dataset.sample || '重新匹配';
+      el('#sample-dialog').showModal();
+    }
+    if (button.classList.contains('scan')) {
+      scanning = true;
+      updateScan();
+      setTimeout(() => { scanning = false; updateScan(); }, 700);
+    }
+  });
+  window.addEventListener('resize', finishTransition);
+  matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change', finishTransition);
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || event.isComposing || composing || el('#sample-dialog').open) return;
+    if (settings) el('#settings-close').click();
+    else if (selected) { event.preventDefault(); back(); }
+  });
+  renderLists();
+  updateScan();
+  showView();
+  renderDetail();
+</script>
+</body>
+</html>

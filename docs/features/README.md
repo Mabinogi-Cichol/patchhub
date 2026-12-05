@@ -9,6 +9,7 @@
 
 | 功能 | 状态 | 设计 | 施工记录 |
 | --- | --- | --- | --- |
+| Windows 游戏库海报墙 | 已实现，定向验证与原生验收见施工记录 | [设计与 UX 流程图](windows-library-poster-wall/design.md) · [交互示意](windows-library-poster-wall/ux-preview.html) | [施工记录](windows-library-poster-wall/progress.md) |
 | 模块复杂度精简 | 分阶段实施，见施工记录 | [设计](module-simplification/design.md) | [施工记录](module-simplification/progress.md) |
 | Core 能力与安装状态同步 | 全仓库调研与复盘完成，设计已确认，P1–P4 待实施与验收 | [设计](core-capability-state-sync/design.md) · [架构调研与复盘](core-capability-state-sync/architecture-review.md) · [Remote 安装专项](core-capability-state-sync/research.md) | [施工记录](core-capability-state-sync/progress.md) |
 | Remote 网页 Vue 3 + Naive UI 重构 | Vue 重构及安装右侧抽屉已实现，共享生产包的浏览器与契约回归通过，双端局域网实机待验收 | [设计](remote-web-vue/design.md) · [UX 预览](remote-web-vue/ux-preview.html) · [流程图](remote-web-vue/ux.md#整体-ux-交互流程图) | [施工记录](remote-web-vue/progress.md) |
