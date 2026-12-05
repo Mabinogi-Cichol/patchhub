@@ -3,6 +3,7 @@
 //! the real result; they never authorize or stop directory writes.
 
 use super::acquire::{self, DownloadRequest, Transport};
+use super::exe_orchestrator;
 use super::outcome::CancellationCause;
 use super::resolve::ResolvedZipCandidate;
 use super::store::InstallerPaths;
@@ -11,6 +12,7 @@ use crate::catalog::FileMapping;
 use crate::install::{self, InstallOperation, Transaction};
 use crate::operation;
 use crate::steam::GameInstall;
+use patchhub_installer_worker::production::WorkerRuntime;
 use std::fmt;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -281,7 +283,9 @@ pub(crate) fn map_plan_error(error: io::Error) -> ZipTaskError {
 /// installed digests are produced by the single extraction pass, so they are
 /// not part of this pre-write identity.
 fn content_identity(
-    selection: &ResolvedZipCandidate,
+    appid: u32,
+    release_id: &str,
+    language: &str,
     artifact_sha256: &str,
     members: &[zip_recipe::Member],
 ) -> io::Result<String> {
@@ -294,13 +298,7 @@ fn content_identity(
             installed_sha256: String::new(),
         })
         .collect();
-    install::mapping_identity(
-        selection.appid,
-        &selection.release_id,
-        &selection.language,
-        artifact_sha256,
-        &mappings,
-    )
+    install::mapping_identity(appid, release_id, language, artifact_sha256, &mappings)
 }
 
 fn map_direct_error(error: io::Error) -> ZipTaskError {
@@ -370,14 +368,33 @@ pub(crate) fn record_extraction_terminal(
     }
 }
 
-/// Stage-boundary gate: local cancel flag, then the live cancellation cause,
-/// then the in-process operation cancel flag.
-fn boundary(deps: &ZipInstallDeps<'_>) -> ZipTaskResult<()> {
-    if let Some(cause) = (deps.cancel_reason)() {
-        return Err(ZipTaskError::code(cause.code()));
+#[derive(Clone, Copy)]
+pub(crate) enum ArchiveKind<'a> {
+    Zip,
+    Exe(&'a WorkerRuntime),
+}
+
+pub(crate) struct ArchiveInstallInputs<'a> {
+    pub game: &'a GameInstall,
+    pub selection: Option<&'a ResolvedZipCandidate>,
+    pub operation: InstallOperation,
+    pub request_id: &'a str,
+}
+
+fn cancellation_code(deps: &ZipInstallDeps<'_>, kind: ArchiveKind<'_>) -> Option<&'static str> {
+    match kind {
+        ArchiveKind::Zip => (deps.cancel_reason)()
+            .map(CancellationCause::code)
+            .or_else(|| deps.cancel.load(Ordering::Relaxed).then_some("cancelled")),
+        ArchiveKind::Exe(_) => (deps.cancel.load(Ordering::Acquire)
+            || (deps.cancel_reason)().is_some())
+        .then_some("cancelled"),
     }
-    if deps.cancel.load(Ordering::Relaxed) {
-        return Err(ZipTaskError::code("cancelled"));
+}
+
+pub(crate) fn boundary(deps: &ZipInstallDeps<'_>, kind: ArchiveKind<'_>) -> ZipTaskResult<()> {
+    if let Some(code) = cancellation_code(deps, kind) {
+        return Err(ZipTaskError::code(code));
     }
     operation::check().map_err(|error| {
         if error.to_string() == "task_cancelled" {
@@ -426,6 +443,31 @@ pub(crate) fn execute_zip_archive(
     deps: ZipInstallDeps<'_>,
     acquired: Option<acquire::AcquiredArchive>,
 ) -> ZipTaskResult<super::InstallExecution> {
+    execute_archive(
+        ArchiveInstallInputs {
+            game,
+            selection,
+            operation,
+            request_id,
+        },
+        deps,
+        acquired,
+        ArchiveKind::Zip,
+    )
+}
+
+pub(crate) fn execute_archive(
+    inputs: ArchiveInstallInputs<'_>,
+    deps: ZipInstallDeps<'_>,
+    acquired: Option<acquire::AcquiredArchive>,
+    kind: ArchiveKind<'_>,
+) -> ZipTaskResult<super::InstallExecution> {
+    let ArchiveInstallInputs {
+        game,
+        selection,
+        operation,
+        request_id,
+    } = inputs;
     let mut warnings = Vec::new();
     let _claim = claim_request(deps.paths, request_id, &mut warnings)?;
     let binding = request_binding(
@@ -443,8 +485,8 @@ pub(crate) fn execute_zip_archive(
     {
         return Ok(super::InstallExecution::replay(transaction));
     }
-    boundary(&deps)?;
-    let acquired = match acquired {
+    boundary(&deps, kind)?;
+    let mut acquired = match acquired {
         Some(archive) => archive,
         None => {
             let selection = selection.expect("source archive acquisition requires selection");
@@ -455,32 +497,54 @@ pub(crate) fn execute_zip_archive(
                 expected_sha256: None,
                 expected_size: None,
             };
-            acquire::acquire_with(deps.transport, &request, deps.paths, deps.cancel, |_, _| {})
+            let acquire = match kind {
+                ArchiveKind::Zip => acquire::acquire_with,
+                ArchiveKind::Exe(_) => acquire::acquire_exe_with,
+            };
+            acquire(deps.transport, &request, deps.paths, deps.cancel, |_, _| {})
                 .map_err(map_download_error)?
         }
     };
-    warnings.extend(acquired.warnings);
-    boundary(&deps)?;
+    warnings.append(&mut acquired.warnings);
+    boundary(&deps, kind)?;
     operation::stage("reading_archive", None, None);
+    // Keep the game's write lock until the terminal request record is saved.
+    let (_plan, mut transaction, content) = match kind {
+        ArchiveKind::Zip => extract_zip(&inputs, &deps, &binding, acquired, warnings),
+        ArchiveKind::Exe(runtime) => {
+            exe_orchestrator::extract_exe(&inputs, &deps, &binding, acquired, warnings, runtime)
+        }
+    }?;
+    operation::stage("cleanup", None, None);
+    record_extraction_terminal(deps.paths, request_id, &binding, &content, &mut transaction);
+    Ok(super::InstallExecution::fresh(transaction))
+}
+
+fn extract_zip(
+    inputs: &ArchiveInstallInputs<'_>,
+    deps: &ZipInstallDeps<'_>,
+    binding: &super::requests::RequestBinding,
+    acquired: acquire::AcquiredArchive,
+    warnings: Vec<String>,
+) -> ZipTaskResult<(install::DirectPlan, Transaction, String)> {
+    let ArchiveInstallInputs {
+        game,
+        selection,
+        operation,
+        request_id,
+    } = *inputs;
     let mut zip = zip_recipe::open(&acquired.path).map_err(map_recipe_error)?;
     let members =
         zip_recipe::plan(&mut zip, &game.install_path, deps.cancel).map_err(map_recipe_error)?;
     let local_release = format!("zip-content-{}", acquired.sha256);
-    let identity = match selection {
-        Some(selection) => content_identity(selection, &acquired.sha256, &members),
-        None => {
-            let mappings: Vec<FileMapping> = members
-                .iter()
-                .map(|member| FileMapping {
-                    source: member.source.clone(),
-                    destination: member.destination.clone(),
-                    original_sha256: None,
-                    installed_sha256: String::new(),
-                })
-                .collect();
-            install::mapping_identity(game.appid, &local_release, "", &acquired.sha256, &mappings)
-        }
-    }
+    let release = selection.map_or(local_release.as_str(), |s| s.release_id.as_str());
+    let identity = content_identity(
+        selection.map_or(game.appid, |s| s.appid),
+        release,
+        selection.map_or("", |s| s.language.as_str()),
+        &acquired.sha256,
+        &members,
+    )
     .map_err(internal)?;
     let files: Vec<(String, u64)> = members
         .iter()
@@ -490,11 +554,11 @@ pub(crate) fn execute_zip_archive(
         sum.checked_add(m.size)
             .ok_or_else(|| ZipTaskError::code("zip_size_overflow"))
     })?;
-    boundary(&deps)?;
+    boundary(deps, ArchiveKind::Zip)?;
     let mut plan = install::begin_direct_at(
         deps.paths.root(),
         game,
-        selection.map_or(local_release.as_str(), |s| s.release_id.as_str()),
+        release,
         selection.map(|s| s.selection_id.as_str()),
         Some(&identity),
         operation,
@@ -505,22 +569,28 @@ pub(crate) fn execute_zip_archive(
     for warning in warnings {
         plan.warning(warning);
     }
-    if let Err(error) = record_plan(deps.paths, request_id, &binding, &plan.plan_id, &identity) {
+    if let Err(error) = record_plan(deps.paths, request_id, binding, &plan.plan_id, &identity) {
         plan.warning(format!("request_history_failed: {error}"));
     }
     let mut wrote = false;
     operation::stage("extracting", Some(total), Some(files.len()));
     let outcome = zip_direct::extract(&mut zip, &members, &plan.targets, deps.cancel, &mut wrote)
         .map_err(map_direct_error);
-    let mut transaction = match outcome {
-        Ok(installed) => {
-            install::commit_direct_at(&mut plan, &installed).map_err(map_plan_error)?
-        }
+    let transaction = finish_extraction(&mut plan, outcome, wrote, deps, ArchiveKind::Zip)?;
+    Ok((plan, transaction, identity))
+}
+
+pub(crate) fn finish_extraction(
+    plan: &mut install::DirectPlan,
+    outcome: ZipTaskResult<Vec<(String, String)>>,
+    wrote: bool,
+    deps: &ZipInstallDeps<'_>,
+    kind: ArchiveKind<'_>,
+) -> ZipTaskResult<Transaction> {
+    match outcome {
+        Ok(installed) => install::commit_direct_at(plan, &installed).map_err(map_plan_error),
         Err(error) => {
-            let cancelled = (deps.cancel_reason)().is_some()
-                || deps.cancel.load(Ordering::Relaxed)
-                || error.code == "cancelled";
-            let code = if cancelled {
+            let code = if cancellation_code(deps, kind).is_some() || error.code == "cancelled" {
                 if wrote {
                     "cancelled_incomplete"
                 } else {
@@ -532,18 +602,9 @@ pub(crate) fn execute_zip_archive(
             } else {
                 error.to_string()
             };
-            install::fail_direct_at(&mut plan, &code).map_err(map_plan_error)?
+            install::fail_direct_at(plan, &code).map_err(map_plan_error)
         }
-    };
-    operation::stage("cleanup", None, None);
-    record_extraction_terminal(
-        deps.paths,
-        request_id,
-        &binding,
-        &identity,
-        &mut transaction,
-    );
-    Ok(super::InstallExecution::fresh(transaction))
+    }
 }
 /// Convenience used by the CLI to classify an unexpected internal error.
 pub fn installer_error(error: impl fmt::Display) -> ZipTaskError {

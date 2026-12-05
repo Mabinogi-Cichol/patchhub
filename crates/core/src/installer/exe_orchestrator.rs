@@ -9,7 +9,7 @@ use crate::{
 };
 use patchhub_installer_worker::{production::WorkerRuntime, sf::Member, WorkerError};
 use serde_json::json;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 pub type Error = common::ZipTaskError;
 type Result<T> = std::result::Result<T, Error>;
 fn error(error: impl std::fmt::Display) -> Error {
@@ -34,18 +34,6 @@ pub(crate) fn execute_exe(
     deps: ExeInstallDeps<'_>,
 ) -> Result<super::InstallExecution> {
     execute_exe_acquired(inputs, deps, None)
-}
-fn boundary(deps: &ExeInstallDeps<'_>) -> Result<()> {
-    if deps.cancel.load(Ordering::Acquire) || (deps.cancel_reason)().is_some() {
-        return Err(Error::code("cancelled"));
-    }
-    operation::check().map_err(|error| {
-        if error.to_string() == "task_cancelled" {
-            Error::code("cancelled")
-        } else {
-            common::map_plan_error(error)
-        }
-    })
 }
 fn worker_error(error: WorkerError) -> Error {
     if error.stage == "cancelled"
@@ -86,44 +74,39 @@ pub(crate) fn execute_exe_archive(
     deps: ExeInstallDeps<'_>,
     acquired: Option<acquire::AcquiredArchive>,
 ) -> Result<super::InstallExecution> {
-    let mut warnings = Vec::new();
-    let _claim = common::claim_request(deps.paths, request_id, &mut warnings)?;
-    let binding = common::request_binding(
-        &game.instance_id,
-        selection.map(|s| s.selection_id.as_str()),
-        acquired
-            .as_ref()
-            .filter(|_| selection.is_none())
-            .map(|a| a.sha256.as_str()),
+    common::execute_archive(
+        common::ArchiveInstallInputs {
+            game,
+            selection,
+            operation,
+            request_id,
+        },
+        common::ZipInstallDeps {
+            paths: deps.paths,
+            transport: deps.transport,
+            cancel: deps.cancel,
+            cancel_reason: deps.cancel_reason,
+        },
+        acquired,
+        common::ArchiveKind::Exe(deps.runtime),
+    )
+}
+
+pub(crate) fn extract_exe(
+    inputs: &common::ArchiveInstallInputs<'_>,
+    deps: &common::ZipInstallDeps<'_>,
+    binding: &super::requests::RequestBinding,
+    acquired: acquire::AcquiredArchive,
+    warnings: Vec<String>,
+    runtime: &WorkerRuntime,
+) -> Result<(install::DirectPlan, install::Transaction, String)> {
+    let common::ArchiveInstallInputs {
+        game,
+        selection,
         operation,
-        None,
-    );
-    if let Some(transaction) =
-        common::begin_extraction_request(deps.paths, request_id, &binding, &mut warnings)?
-    {
-        return Ok(super::InstallExecution::replay(transaction));
-    }
-    boundary(&deps)?;
-    let acquired = match acquired {
-        Some(archive) => archive,
-        None => {
-            let selection = selection.expect("source archive acquisition requires selection");
-            operation::stage("connecting", None, None);
-            let request = acquire::DownloadRequest {
-                url: &selection.download_url,
-                download_hosts: &selection.rule.download_hosts,
-                expected_sha256: None,
-                expected_size: None,
-            };
-            acquire::acquire_exe_with(deps.transport, &request, deps.paths, deps.cancel, |_, _| {})
-                .map_err(common::map_download_error)?
-        }
-    };
-    warnings.extend(acquired.warnings);
-    boundary(&deps)?;
-    operation::stage("reading_archive", None, None);
-    let session = deps
-        .runtime
+        request_id,
+    } = *inputs;
+    let session = runtime
         .open_session(&acquired.path, &acquired.sha256, acquired.size, deps.cancel)
         .map_err(worker_error)?;
     let descriptor =
@@ -155,7 +138,7 @@ pub(crate) fn execute_exe_archive(
     })?;
     // Input identity describes history only; it never binds game facts or scripts.
     let content = format!("exe-content-{}", acquired.sha256);
-    boundary(&deps)?;
+    common::boundary(deps, common::ArchiveKind::Exe(runtime))?;
     let mut plan = install::begin_direct_at(
         deps.paths.root(),
         game,
@@ -171,14 +154,14 @@ pub(crate) fn execute_exe_archive(
         plan.warning(warning);
     }
     if let Err(error) =
-        common::record_plan(deps.paths, request_id, &binding, &plan.plan_id, &content)
+        common::record_plan(deps.paths, request_id, binding, &plan.plan_id, &content)
     {
         plan.warning(format!("request_history_failed: {error}"));
     }
     let mut writer = super::direct::DirectWriter::new(&members, &plan.targets);
     let mut wrote = false;
     let outcome: Result<Vec<(String, String)>> = (|| {
-        boundary(&deps)?;
+        common::boundary(deps, common::ArchiveKind::Exe(runtime))?;
         operation::stage("extracting", Some(total), Some(files.len()));
         let descriptor = json!({"action":"extract_members", "exe_sha256":acquired.sha256,"exe_size":acquired.size});
         let result = session.extract(
@@ -190,36 +173,12 @@ pub(crate) fn execute_exe_archive(
         result.map_err(worker_error)?;
         writer.finish().map_err(worker_error)
     })();
-    let mut transaction = match outcome {
-        Ok(installed) => {
-            install::commit_direct_at(&mut plan, &installed).map_err(common::map_plan_error)?
-        }
-        Err(error) => {
-            let cancelled = deps.cancel.load(Ordering::Acquire)
-                || (deps.cancel_reason)().is_some()
-                || error.code == "cancelled";
-            let code = if cancelled {
-                if wrote {
-                    "cancelled_incomplete"
-                } else {
-                    "task_cancelled"
-                }
-                .to_owned()
-            } else if wrote {
-                format!("install_incomplete: {error}")
-            } else {
-                error.to_string()
-            };
-            install::fail_direct_at(&mut plan, &code).map_err(common::map_plan_error)?
-        }
-    };
-    operation::stage("cleanup", None, None);
-    common::record_extraction_terminal(
-        deps.paths,
-        request_id,
-        &binding,
-        &content,
-        &mut transaction,
-    );
-    Ok(super::InstallExecution::fresh(transaction))
+    let transaction = common::finish_extraction(
+        &mut plan,
+        outcome,
+        wrote,
+        deps,
+        common::ArchiveKind::Exe(runtime),
+    )?;
+    Ok((plan, transaction, content))
 }

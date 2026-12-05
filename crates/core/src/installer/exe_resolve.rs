@@ -21,8 +21,7 @@ pub fn exe_selection_id(candidate: &SourceCandidate) -> Option<String> {
     ))
 }
 pub fn parse_exe_selection_id(id: &str) -> Option<u32> {
-    let rest = id.strip_prefix("exe-selection-")?;
-    super::resolve::parse_zip_selection_id(&format!("zip-selection-{rest}"))
+    super::resolve::parse_selection_id(id, "exe-selection-")
 }
 pub fn resolve_exe(
     registry: &SourceRegistry,
@@ -52,13 +51,7 @@ pub fn resolve_exe(
         return Err(ResolveError::code(code));
     }
     let download_url = select_download_url(&candidate, &rule, MirrorKind::Exe)?;
-    let language = candidate
-        .languages
-        .iter()
-        .find(|s| s.eq_ignore_ascii_case("zh-CN"))
-        .or(candidate.languages.first())
-        .cloned()
-        .unwrap_or_default();
+    let language = super::resolve::choose_language(&candidate);
     Ok(ResolvedExeCandidate {
         selection_id: id.into(),
         release_id: String::new(),

@@ -106,7 +106,11 @@ fn is_lower_hex(byte: u8) -> bool {
 
 /// Parses `^zip-selection-[0-9a-f]{24}-[1-9][0-9]*$` to the AppID.
 pub fn parse_zip_selection_id(selection_id: &str) -> Option<u32> {
-    let rest = selection_id.strip_prefix("zip-selection-")?;
+    parse_selection_id(selection_id, "zip-selection-")
+}
+
+pub(crate) fn parse_selection_id(selection_id: &str, prefix: &str) -> Option<u32> {
+    let rest = selection_id.strip_prefix(prefix)?;
     let (digest, appid) = rest.rsplit_once('-')?;
     if digest.len() != 24 || !digest.bytes().all(is_lower_hex) {
         return None;
@@ -183,7 +187,7 @@ pub fn source_admission_blocker(
         .next()
 }
 
-fn choose_language(candidate: &SourceCandidate) -> String {
+pub(crate) fn choose_language(candidate: &SourceCandidate) -> String {
     if let Some(chinese) = candidate
         .languages
         .iter()
