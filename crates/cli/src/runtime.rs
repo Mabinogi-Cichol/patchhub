@@ -1144,6 +1144,7 @@ mod sources_tests {
         assert!(methods.contains(&"match_games"));
         assert!(methods.contains(&"project_instances"));
         assert!(methods.contains(&"get_script_source_prompt"));
+        assert!(methods.contains(&"source_update_targets"));
         assert_eq!(capabilities["sources"]["index_schema_version"], 1);
         assert_eq!(capabilities["sources"]["detail_schema_version"], 1);
         assert_eq!(capabilities["sources"]["match_schema_version"], 1);
@@ -1152,7 +1153,7 @@ mod sources_tests {
         assert_eq!(capabilities["sources"]["encoding_version"], 1);
         assert_eq!(
             capabilities["sources"]["methods"].as_array().unwrap().len(),
-            13
+            14
         );
         assert_eq!(capabilities["installer"]["schema_version"], 1);
         assert_eq!(

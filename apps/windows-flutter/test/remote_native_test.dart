@@ -142,6 +142,19 @@ void main() {
         ),
         isEmpty,
       );
+
+      final snapshot = await reopened.call('list_sources') as Map;
+      for (final source in snapshot['sources'] as List) {
+        if (source['role'] == 'publisher' && source['enabled'] == true) {
+          await reopened.call('set_source_enabled', {
+            'source_id': source['id'],
+            'enabled': false,
+          });
+        }
+      }
+      final batch = await request('POST', '/api/updates');
+      expect(batch.status, 200);
+      expect(batch.body, {'task_ids': [], 'tasks': []});
     },
     skip: binary.existsSync()
         ? false

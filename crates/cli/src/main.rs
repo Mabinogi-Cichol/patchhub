@@ -260,7 +260,7 @@ Usage: patchhub-core scan [--steam-root PATH]... [--platform windows|steamos]\n\
        patchhub-core serve  (versioned JSON-lines on stdin/stdout)\n\
 Installation resolves a locally matched source selection. Close the game and pause Steam updates before installing.
 Methods: get_capabilities scan project_instances preview install_patch list_transactions recover discard_plan cleanup_cache cache_status game_cache_status cleanup_game_cache backup_status cleanup_backups.
-Sources: list_sources list_game_sources set_source_enabled set_source_name set_game_source remove_source set_source_update_interval update_source match_games rematch_game.
+Sources: list_sources source_update_targets list_game_sources set_source_enabled set_source_name set_game_source remove_source set_source_update_interval update_source match_games rematch_game.
 Options: --state-dir --selection --operation install|reinstall --request-id ID.
 Source options: --source-id ID --name TEXT --appid N --enabled true|false --subscribed true|false --interval-hours N --name-hint TEXT --force --force-details --instance-id ID --match-instance ID.
 ";
@@ -637,6 +637,7 @@ mod tests {
         "backup_status",
         "cleanup_backups",
         "list_sources",
+        "source_update_targets",
         "list_game_sources",
         "set_source_enabled",
         "set_source_name",
@@ -696,7 +697,7 @@ mod tests {
         assert_eq!(result["sources"]["schedule_schema_version"], 1);
         assert_eq!(result["sources"]["parser_version"], 2);
         assert_eq!(result["sources"]["encoding_version"], 1);
-        assert_eq!(result["sources"]["methods"].as_array().unwrap().len(), 13);
+        assert_eq!(result["sources"]["methods"].as_array().unwrap().len(), 14);
     }
 
     #[test]
