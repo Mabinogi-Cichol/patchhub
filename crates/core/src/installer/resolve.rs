@@ -199,18 +199,32 @@ pub(crate) fn choose_language(candidate: &SourceCandidate) -> String {
 }
 
 fn normalized_url(url: &str) -> Option<String> {
-    let split = validate::split_url(url);
-    let host = split.hostname()?;
-    let port = split.port().ok().flatten();
-    let mut out = format!("{}://{host}", split.scheme.to_lowercase());
+    let parsed = url::Url::parse(url).ok()?;
+    let authority_and_path = url.split_once("://")?.1;
+    let end = authority_and_path
+        .find(['/', '?', '#'])
+        .unwrap_or(authority_and_path.len());
+    let authority = authority_and_path[..end].rsplit('@').next()?;
+    let port = authority
+        .rsplit_once(':')
+        .and_then(|(_, port)| port.parse::<u16>().ok());
+    let tail = authority_and_path[end..]
+        .split('#')
+        .next()
+        .unwrap_or_default();
+    let tail = if tail
+        .split_once('?')
+        .is_some_and(|(_, query)| query.is_empty())
+    {
+        tail.strip_suffix('?').unwrap_or(tail)
+    } else {
+        tail
+    };
+    let mut out = format!("{}://{}", parsed.scheme(), parsed.host_str()?);
     if let Some(port) = port {
         out.push_str(&format!(":{port}"));
     }
-    out.push_str(&split.path);
-    if !split.query.is_empty() {
-        out.push('?');
-        out.push_str(&split.query);
-    }
+    out.push_str(tail);
     Some(out)
 }
 
@@ -264,8 +278,9 @@ impl MirrorKind {
 /// Final URL path segment, lowercased; the content-identity guard for the
 /// multi-mirror selector's `*_download_ambiguous` code.
 fn url_basename(url: &str) -> String {
-    validate::split_url(url)
-        .path
+    url.split(['?', '#'])
+        .next()
+        .unwrap_or_default()
         .rsplit('/')
         .next()
         .unwrap_or_default()

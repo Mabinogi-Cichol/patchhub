@@ -1,27 +1,18 @@
 //! Persistent `rust-v1` store: atomic writes, short lock + monotonic revision,
-//! schema-2 index/detail/match persistence and the one-time schema 1 → 2
-//! migration (design §4.1–§4.6, §5, R6/R9/R12; p1-contract §2, §8).
+//! current-schema index/detail/match persistence.
 //!
 //! First open initializes the Rust default state directly; the legacy Python
 //! `<state_dir>/sources/` namespace is never read (p0-contracts §1.3, §7.3).
 
-use super::index::{from_cache, from_discovery_index, normalize_entries};
-use super::model::{
-    DetailRecord, Diagnostic, DiscoveryIndexRecord, DiscoveryRecord, FallbackMatchRecord,
-    FallbackMatchStatus, GameMatchRecord, GameMatchStatus, ScriptDescriptor, SettingsFile,
-    SourceCache, SourceIndex, SourceMatchRecord, SourceMatchStatus, SourceRole, SourceRule,
-    SourceStatus,
-};
-use super::r#match::{candidate_is_credible, derive_game_status};
+use super::model::{DetailRecord, GameMatchRecord, SettingsFile, SourceIndex, SourceStatus};
 use super::{
-    canonical, invalid, Result, DEFAULT_RULES_JSON, GAME_MATCH_SCHEMA_VERSION,
-    SOURCE_DETAIL_SCHEMA_VERSION, SOURCE_INDEX_SCHEMA_VERSION, SOURCE_SETTINGS_SCHEMA_VERSION,
-    STORE_SCHEMA_VERSION,
+    canonical, invalid, Result, SOURCE_DETAIL_SCHEMA_VERSION, SOURCE_INDEX_SCHEMA_VERSION,
+    SOURCE_SETTINGS_SCHEMA_VERSION, STORE_SCHEMA_VERSION,
 };
 use fs2::FileExt;
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -152,22 +143,18 @@ pub struct SourceStore {
     settings: Mutex<SettingsFile>,
     /// In-process serialization; the file lock covers cross-process.
     lock: Mutex<()>,
-    /// Diagnostics raised while migrating a v1 namespace (kept with the store so
-    /// later stages can surface them; the conflict case must not be silent).
-    migration_diagnostics: Vec<Diagnostic>,
 }
 
 impl SourceStore {
-    /// Opens the store, migrating a schema-1 namespace to schema 2 on first use.
+    /// Opens the current store or initializes a new Rust namespace.
     /// The legacy Python `sources/` namespace is never read.
     pub fn open(state_dir: &Path) -> Result<Self> {
         let paths = StorePaths::new(state_dir);
         ensure_directory(paths.root())?;
-        let mut store = Self {
+        let store = Self {
             paths,
             settings: Mutex::new(default_settings()),
             lock: Mutex::new(()),
-            migration_diagnostics: Vec::new(),
         };
         // Serialize initialization/format upgrades with normal settings edits.
         let _file = store.acquire_file_lock()?;
@@ -175,30 +162,11 @@ impl SourceStore {
         // The completion marker is not the source of truth for user state: a
         // missing/corrupt `schema.json` must never discard an intact
         // `settings.json` (F7). Reuse persisted settings whenever they exist.
-        let mut upgrade_settings = false;
         if settings_present {
-            let mut settings = store.load_settings()?;
-            if !(1..=SOURCE_SETTINGS_SCHEMA_VERSION).contains(&settings.schema_version) {
-                return Err(invalid("invalid_source_schema"));
-            }
-            if settings.schema_version != SOURCE_SETTINGS_SCHEMA_VERSION {
-                // Additive settings upgrade; the schema-2 index/detail/match
-                // marker is independent, so v2 files are not migrated again.
-                settings.schema_version = SOURCE_SETTINGS_SCHEMA_VERSION;
-                upgrade_settings = true;
-            }
-            *store.settings_guard()? = settings;
-        } else {
-            *store.settings_guard()? = default_settings();
+            *store.settings_guard()? = store.load_settings()?;
         }
         let schema_current = store.schema_is_current()?;
-        // The schema-2 marker is written last, after the migrated index/match
-        // files and the settings upgrade, so a crash anywhere is re-runnable.
-        if !schema_current {
-            store.migrate_legacy()?;
-        }
-        if upgrade_settings || (!settings_present && !schema_current) {
-            // First start also persists the defaults before the marker.
+        if !settings_present {
             store.save_settings()?;
         }
         if !schema_current {
@@ -210,8 +178,7 @@ impl SourceStore {
     /// Opens an existing source namespace without creating, repairing, or writing files.
     /// A wholly absent namespace is handled by `SourceSnapshot::load` before this call.
     ///
-    /// Schema 1 is accepted for projection before the first writing open runs the
-    /// migration; corrupt, linked and unknown-version state is still rejected.
+    /// Linked and non-current state is rejected without changing files.
     pub(crate) fn open_readonly(state_dir: &Path) -> Result<Self> {
         let paths = StorePaths::new(state_dir);
         let metadata = fs::symlink_metadata(paths.root())?;
@@ -229,7 +196,7 @@ impl SourceStore {
             let version = marker
                 .get("schema_version")
                 .and_then(serde_json::Value::as_u64);
-            if version != Some(1) && version != Some(STORE_SCHEMA_VERSION as u64) {
+            if version != Some(STORE_SCHEMA_VERSION as u64) {
                 return Err(invalid("invalid_source_schema"));
             }
         }
@@ -239,21 +206,17 @@ impl SourceStore {
             default_settings()
         };
         // Missing `intervals` use registry defaults; explicit values are retained.
-        if !(1..=SOURCE_SETTINGS_SCHEMA_VERSION).contains(&settings.schema_version)
-            || settings.revision == 0
-        {
+        if settings.revision == 0 {
             return Err(invalid("invalid_source_state"));
         }
         Ok(Self {
             paths,
             settings: Mutex::new(settings),
             lock: Mutex::new(()),
-            migration_diagnostics: Vec::new(),
         })
     }
 
-    /// `schema.json` is current when its version is 2; a missing/corrupt marker
-    /// re-runs the (idempotent) migration, a newer version is rejected.
+    /// Missing/corrupt markers are repairable; explicit non-current versions are rejected.
     fn schema_is_current(&self) -> Result<bool> {
         let version = match read_bounded(&self.paths.schema())? {
             Some(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
@@ -266,128 +229,12 @@ impl SourceStore {
             None => None,
         };
         match version {
-            Some(version) if version > STORE_SCHEMA_VERSION as u64 => {
+            Some(version) if version != STORE_SCHEMA_VERSION as u64 => {
                 Err(invalid("invalid_source_schema"))
             }
             Some(version) => Ok(version == STORE_SCHEMA_VERSION as u64),
             None => Ok(false),
         }
-    }
-
-    /// Diagnostics raised by the v1 → v2 migration (empty when nothing conflicted).
-    pub fn migration_diagnostics(&self) -> &[Diagnostic] {
-        &self.migration_diagnostics
-    }
-
-    /// One-time v1 → v2 migration of the legacy `cache/`, `discovery-index/` and
-    /// `discovery/` trees. Old files are only read and never modified/deleted;
-    /// every failure returns `source_migration_failed` and leaves them intact.
-    fn migrate_legacy(&mut self) -> Result<()> {
-        self.migrate_indexes()?;
-        self.migrate_matches()?;
-        Ok(())
-    }
-
-    /// `cache/<source>.json` and `discovery-index/<source>.json` → `index/<source>.json`.
-    fn migrate_indexes(&mut self) -> Result<()> {
-        let cache_files =
-            json_files(&self.paths.root().join("cache")).map_err(|_| migration_failed())?;
-        let mut cache_sources = BTreeSet::new();
-        for path in &cache_files {
-            let source_id = json_stem(path)?;
-            let cache: SourceCache = migration(read_json(path))?.ok_or_else(migration_failed)?;
-            let index = from_cache(&source_id, &cache);
-            migration(self.save_index(&index))?;
-            cache_sources.insert(source_id);
-        }
-        let discovery_index_files = json_files(&self.paths.root().join("discovery-index"))
-            .map_err(|_| migration_failed())?;
-        for path in &discovery_index_files {
-            let source_id = json_stem(path)?;
-            let record: DiscoveryIndexRecord =
-                migration(read_json(path))?.ok_or_else(migration_failed)?;
-            let discovered = from_discovery_index(&source_id, &record);
-            let index = match migration(self.load_index(&source_id))? {
-                Some(existing) => {
-                    if cache_sources.contains(&source_id) {
-                        // Both v1 representations exist for one source: keep the
-                        // cache snapshot (complete coverage) and keep the
-                        // discovery entries/pending instead of dropping them.
-                        self.migration_diagnostics.push(Diagnostic {
-                            source_id: Some(source_id.clone()),
-                            code: "source_index_migration_conflict".to_string(),
-                            detail: Some(
-                                "cache and discovery-index both present; cache snapshot kept"
-                                    .to_string(),
-                            ),
-                        });
-                    }
-                    combine_indexes(existing, discovered)
-                }
-                None => discovered,
-            };
-            migration(self.save_index(&index))?;
-        }
-        Ok(())
-    }
-
-    /// `discovery/<source>/<appid>.json` → `matches/<appid>.json`.
-    ///
-    /// The old per-game cache cannot claim full-source coverage: a source match
-    /// without a matching index snapshot is `no_index` with revision 0.
-    fn migrate_matches(&mut self) -> Result<()> {
-        let fallback_sources = fallback_source_ids(&self.settings()?);
-        let discovery_root = self.paths.root().join("discovery");
-        let mut games: BTreeMap<u32, GameMatchRecord> = BTreeMap::new();
-        let mut indexes: BTreeMap<String, Option<SourceIndex>> = BTreeMap::new();
-        for (source_id, directory) in
-            subdirectories(&discovery_root).map_err(|_| migration_failed())?
-        {
-            let index = match indexes.get(&source_id) {
-                Some(index) => index.clone(),
-                None => {
-                    let index = migration(self.load_index(&source_id))?;
-                    indexes.insert(source_id.clone(), index.clone());
-                    index
-                }
-            };
-            for path in json_files(&directory).map_err(|_| migration_failed())? {
-                let appid = json_stem(&path)?
-                    .parse::<u32>()
-                    .map_err(|_| migration_failed())?;
-                let legacy: DiscoveryRecord =
-                    migration(read_json(&path))?.ok_or_else(migration_failed)?;
-                if legacy.source_id != source_id || legacy.appid != appid {
-                    return Err(migration_failed());
-                }
-                let game = games.entry(appid).or_insert_with(|| GameMatchRecord {
-                    schema_version: GAME_MATCH_SCHEMA_VERSION,
-                    appid,
-                    name: String::new(),
-                    localized_name: None,
-                    // The v1 record has no name/localized-name/subscription
-                    // snapshot, so a faithful key cannot be rebuilt; the empty
-                    // key forces the next match pass to recompute it.
-                    input_key: String::new(),
-                    status: GameMatchStatus::Pending,
-                    sources: BTreeMap::new(),
-                    fallback: None,
-                    updated_at: 0,
-                });
-                let is_fallback = fallback_sources.contains(&source_id);
-                let checked_at =
-                    merge_legacy_discovery(game, &source_id, &legacy, index.as_ref(), is_fallback);
-                game.updated_at = game.updated_at.max(checked_at);
-            }
-        }
-        for (appid, mut game) in games {
-            if game.name.is_empty() {
-                game.name = legacy_game_name(&game).unwrap_or_else(|| appid.to_string());
-            }
-            game.status = derive_game_status(&game);
-            migration(self.save_match(&game))?;
-        }
-        Ok(())
     }
 
     /// Writes the `schema.json` completion marker (idempotent; never touches
@@ -450,13 +297,10 @@ impl SourceStore {
                 Some(bytes) => decode_settings(&bytes)?,
                 None => memory.clone(),
             };
-            if !(1..=SOURCE_SETTINGS_SCHEMA_VERSION).contains(&next.schema_version)
-                || next.revision == 0
-            {
+            if next.revision == 0 {
                 return Err(invalid("invalid_source_schema"));
             }
             next.retire_table_sources();
-            next.schema_version = SOURCE_SETTINGS_SCHEMA_VERSION;
             next.revision = next.revision.saturating_add(1);
             let result = edit(&mut next)?;
             persist(&self.paths.settings(), &next)?;
@@ -596,225 +440,80 @@ impl SourceStore {
     }
 }
 
-#[derive(Default)]
-struct GameCacheWalk {
-    bytes: u64,
-    entries: u64,
-    deleted: u64,
-    failures: Vec<crate::installer::outcome::CleanupFailure>,
-}
-
-impl GameCacheWalk {
-    fn fail(
-        &mut self,
-        code: crate::installer::outcome::CleanupErrorCode,
-        detail: impl Into<String>,
-    ) {
-        self.failures
-            .push(crate::installer::outcome::CleanupFailure {
-                code,
-                detail: Some(detail.into()),
-            });
-    }
-
-    fn add_bytes(&mut self, len: u64, path: &Path) {
-        match self.bytes.checked_add(len) {
-            Some(total) => self.bytes = total,
-            None => self.fail(
-                crate::installer::outcome::CleanupErrorCode::CleanupSizeOverflow,
-                path.display().to_string(),
-            ),
-        }
-    }
-}
-
-fn game_cache_io_code(error: &std::io::Error) -> crate::installer::outcome::CleanupErrorCode {
-    if error.kind() == std::io::ErrorKind::InvalidInput {
-        crate::installer::outcome::CleanupErrorCode::CleanupUnknownPath
-    } else {
-        crate::installer::outcome::CleanupErrorCode::CleanupFailed
-    }
-}
-
-fn walk_game_cache(path: &Path, delete: bool, state: &mut GameCacheWalk) {
-    let entries = match fs::read_dir(path) {
-        Ok(entries) => entries,
+fn game_cache_root(
+    path: &Path,
+    state: &mut crate::installer::cache::tree::TreeWalk,
+) -> Option<crate::installer::cache::Node> {
+    use crate::installer::cache::{failure, Node};
+    match Node::absolute(path) {
+        Ok(node) => Some(node),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => {
-            state.fail(
-                game_cache_io_code(&error),
-                format!("{}: {error}", path.display()),
-            );
-            return;
+            state.fail(failure(path, &error));
+            None
         }
-    };
-    for entry in entries {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(error) => {
-                state.fail(
-                    game_cache_io_code(&error),
-                    format!("{}: {error}", path.display()),
-                );
-                continue;
-            }
-        };
-        let child = entry.path();
-        let meta = match fs::symlink_metadata(&child) {
-            Ok(meta) => meta,
+    }
+}
+
+fn walk_game_cache(
+    root: &crate::installer::cache::Node,
+    delete: bool,
+    state: &mut crate::installer::cache::tree::TreeWalk,
+) {
+    use crate::installer::cache::{failure, tree};
+    for name in GAME_CACHE_DIRS {
+        let path = root.path().join(name);
+        let node = match root.child(std::ffi::OsStr::new(name), delete) {
+            Ok(node) => node,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => {
-                state.fail(
-                    game_cache_io_code(&error),
-                    format!("{}: {error}", child.display()),
-                );
+                state.fail(failure(&path, &error));
                 continue;
             }
         };
-        if meta.file_type().is_symlink() {
-            state.fail(
-                crate::installer::outcome::CleanupErrorCode::CleanupLinkedPath,
-                child.display().to_string(),
-            );
-            continue;
-        }
-        if meta.is_dir() {
-            walk_game_cache(&child, delete, state);
-            if delete {
-                match fs::remove_dir(&child) {
-                    Ok(()) => {}
-                    Err(error)
-                        if matches!(
-                            error.kind(),
-                            std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty
-                        ) => {}
-                    Err(error) => state.fail(
-                        game_cache_io_code(&error),
-                        format!("{}: {error}", child.display()),
-                    ),
+        match node.metadata() {
+            Ok(meta) if meta.is_dir() => {
+                if delete {
+                    tree::remove_children(&node, false, state, |_, _, _| Ok(true));
+                } else {
+                    tree::inspect_open(node, state, |_, _, _| Ok(true));
                 }
             }
-        } else if meta.is_file() {
-            let len = meta.len();
-            if delete {
-                match fs::remove_file(&child) {
-                    Ok(()) => {
-                        state.deleted += 1;
-                        state.add_bytes(len, &child);
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => state.fail(
-                        game_cache_io_code(&error),
-                        format!("{}: {error}", child.display()),
-                    ),
-                }
-            } else {
-                state.entries += 1;
-                state.add_bytes(len, &child);
-            }
-        } else {
-            state.fail(
-                crate::installer::outcome::CleanupErrorCode::CleanupUnknownPath,
-                child.display().to_string(),
-            );
+            Ok(_) => state.fail(failure(&path, &invalid("cleanup_unknown_path"))),
+            Err(error) => state.fail(failure(&path, &error)),
         }
     }
 }
 
-fn validate_cache_root(root: &Path, state: &mut GameCacheWalk) -> bool {
-    match fs::symlink_metadata(root) {
-        Ok(meta) if meta.file_type().is_symlink() => {
-            state.fail(
-                crate::installer::outcome::CleanupErrorCode::CleanupLinkedPath,
-                root.display().to_string(),
-            );
-            false
-        }
-        Ok(meta) if !meta.is_dir() => {
-            state.fail(
-                crate::installer::outcome::CleanupErrorCode::CleanupUnknownPath,
-                root.display().to_string(),
-            );
-            false
-        }
-        Ok(_) => true,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-        Err(error) => {
-            state.fail(
-                game_cache_io_code(&error),
-                format!("{}: {error}", root.display()),
-            );
-            false
-        }
-    }
-}
-
-/// Inspects rebuildable local game/source cache files under `<state_dir>/sources/rust-v1/`
-/// without creating directories or modifying state.
+/// Inspects rebuildable local game/source cache without creating state.
 pub fn inspect_game_cache(state_dir: &Path) -> crate::installer::cache::CacheInventory {
-    let paths = StorePaths::new(state_dir);
-    let mut state = GameCacheWalk::default();
-    if validate_cache_root(paths.root(), &mut state) {
-        for dir in paths.cleanable_cache_dirs() {
-            if validate_cache_root(&dir, &mut state) {
-                walk_game_cache(&dir, false, &mut state);
-            }
-        }
+    use crate::installer::cache::{tree::TreeWalk, CacheInventory};
+    let mut state = TreeWalk::default();
+    if let Some(root) = game_cache_root(StorePaths::new(state_dir).root(), &mut state) {
+        walk_game_cache(&root, false, &mut state);
     }
-    crate::installer::cache::CacheInventory {
+    CacheInventory {
         total_bytes: state.bytes,
-        entries: state.entries,
+        entries: state.files,
         diagnostics: state.failures,
     }
 }
 
-/// Cleans rebuildable local game/source cache files under `<state_dir>/sources/rust-v1/`
-/// while preserving `settings.json`, `settings.lock`, and `schema.json`.
+/// Removes only rebuildable cache directories; settings and the schema marker are retained.
 pub fn cleanup_game_cache(state_dir: &Path) -> Result<crate::installer::outcome::CleanupResult> {
-    use crate::installer::outcome::{CleanupResult, CleanupStatus};
-
-    let paths = StorePaths::new(state_dir);
-    let mut state = GameCacheWalk::default();
-    match fs::symlink_metadata(paths.root()) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(CleanupResult {
-                status: CleanupStatus::Completed,
-                performed: true,
-                removed_bytes: 0,
-                failures: Vec::new(),
-            });
-        }
-        _ => {}
-    }
-    if !validate_cache_root(paths.root(), &mut state) {
-        return Ok(CleanupResult {
-            status: CleanupStatus::Failed,
-            performed: true,
-            removed_bytes: 0,
-            failures: state.failures,
-        });
-    }
-    let store = SourceStore::open(state_dir)?;
-    let _lock = store.acquire_file_lock()?;
-    for dir in paths.cleanable_cache_dirs() {
-        if validate_cache_root(&dir, &mut state) {
-            walk_game_cache(&dir, true, &mut state);
-            match fs::remove_dir(&dir) {
-                Ok(()) => {}
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty
-                    ) => {}
-                Err(error) => state.fail(
-                    game_cache_io_code(&error),
-                    format!("{}: {error}", dir.display()),
-                ),
-            }
-        }
+    use crate::installer::{
+        cache::tree::TreeWalk,
+        outcome::{CleanupResult, CleanupStatus},
+    };
+    let mut state = TreeWalk::default();
+    if let Some(root) = game_cache_root(StorePaths::new(state_dir).root(), &mut state) {
+        let store = SourceStore::open(state_dir)?;
+        let _lock = store.acquire_file_lock()?;
+        walk_game_cache(&root, true, &mut state);
     }
     let status = if state.failures.is_empty() {
         CleanupStatus::Completed
-    } else if state.deleted > 0 {
+    } else if state.files > 0 {
         CleanupStatus::Partial
     } else {
         CleanupStatus::Failed
@@ -838,266 +537,6 @@ fn default_settings() -> SettingsFile {
         names: BTreeMap::new(),
         script_sources: BTreeMap::new(),
     }
-}
-
-// ---- schema 1 -> 2 migration helpers (p1-contract §8) --------------------
-
-fn migration_failed() -> std::io::Error {
-    invalid("source_migration_failed")
-}
-
-/// Every migration step reports the same specific code; old files stay intact.
-fn migration<T>(result: Result<T>) -> Result<T> {
-    result.map_err(|_| migration_failed())
-}
-
-fn json_stem(path: &Path) -> Result<String> {
-    path.file_stem()
-        .and_then(|stem| stem.to_str())
-        .map(str::to_string)
-        .ok_or_else(migration_failed)
-}
-
-/// Sorted `*.json` files directly inside `directory`; missing means empty.
-fn json_files(directory: &Path) -> Result<Vec<PathBuf>> {
-    let mut paths = Vec::new();
-    match fs::read_dir(directory) {
-        Ok(entries) => {
-            for entry in entries {
-                let path = entry?.path();
-                if path.extension().and_then(|extension| extension.to_str()) == Some("json") {
-                    paths.push(path);
-                }
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
-    paths.sort();
-    Ok(paths)
-}
-
-/// Sorted `(name, path)` for the immediate subdirectories of `directory`.
-fn subdirectories(directory: &Path) -> Result<Vec<(String, PathBuf)>> {
-    let mut found = Vec::new();
-    match fs::read_dir(directory) {
-        Ok(entries) => {
-            for entry in entries {
-                let path = entry?.path();
-                if path.is_dir() {
-                    let name = path
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .ok_or_else(migration_failed)?
-                        .to_string();
-                    found.push((name, path));
-                }
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
-    found.sort_by(|left, right| left.0.cmp(&right.0));
-    Ok(found)
-}
-
-/// Merges a discovery-index view into an already-migrated cache view: the cache
-/// snapshot keeps its coverage/time/validators, while discovery entries and the
-/// continuation queue are preserved rather than dropped.
-fn combine_indexes(mut cache: SourceIndex, discovered: SourceIndex) -> SourceIndex {
-    for entry in discovered.entries {
-        if !cache.entries.contains(&entry) {
-            cache.entries.push(entry);
-        }
-    }
-    cache.entries = normalize_entries(cache.entries);
-    for page in discovered.pending {
-        if !cache.pending.contains(&page) {
-            cache.pending.push(page);
-        }
-    }
-    cache.complete &= cache.pending.is_empty();
-    cache.revision = 1;
-    cache
-}
-
-/// Source ids whose configured rule is a fallback indexer (builtin + user added).
-fn fallback_source_ids(settings: &SettingsFile) -> BTreeSet<String> {
-    let mut ids = BTreeSet::new();
-    if let Ok(builtins) = super::builtin::load_rules(DEFAULT_RULES_JSON) {
-        for entry in builtins {
-            if entry.rule.role == SourceRole::FallbackIndexer {
-                ids.insert(entry.rule.id);
-            }
-        }
-    }
-    for rule in &settings.added {
-        if rule.role == SourceRole::FallbackIndexer {
-            ids.insert(rule.id.clone());
-        }
-    }
-    ids
-}
-
-/// Folds one v1 per-game discovery record into the migrated game record and
-/// returns the record's `checked_at` (for `updated_at`).
-fn merge_legacy_discovery(
-    game: &mut GameMatchRecord,
-    source_id: &str,
-    legacy: &DiscoveryRecord,
-    index: Option<&SourceIndex>,
-    is_fallback: bool,
-) -> u64 {
-    if is_fallback {
-        let Some((checked_at, fallback)) = migrated_fallback(legacy) else {
-            return 0;
-        };
-        if game
-            .fallback
-            .as_ref()
-            .is_none_or(|existing| checked_at > existing.checked_at)
-        {
-            game.fallback = Some(fallback);
-        }
-        checked_at
-    } else {
-        let Some((checked_at, source)) = migrated_source_match(legacy, index) else {
-            return 0;
-        };
-        game.sources.insert(source_id.to_string(), source);
-        checked_at
-    }
-}
-
-/// v1 discovery result → schema-2 source match. Candidates and fingerprints are
-/// copied verbatim; the status only claims what the old data actually covered.
-fn migrated_source_match(
-    legacy: &DiscoveryRecord,
-    index: Option<&SourceIndex>,
-) -> Option<(u64, SourceMatchRecord)> {
-    let success = legacy.success.as_ref();
-    let attempt = legacy.attempt.as_ref();
-    if success.is_none() && attempt.is_none() {
-        return None;
-    }
-    let candidates = success
-        .map(|success| success.candidates.clone())
-        .or_else(|| attempt.map(|attempt| attempt.candidates.clone()))
-        .unwrap_or_default();
-    let diagnostics = success
-        .map(|success| success.diagnostics.clone())
-        .or_else(|| attempt.map(|attempt| attempt.diagnostics.clone()))
-        .unwrap_or_default();
-    let checked_at = success
-        .map(|success| success.checked_at)
-        .or_else(|| attempt.map(|attempt| attempt.checked_at))
-        .unwrap_or(0);
-    let status = match (success, index) {
-        // No published index: the per-game cache cannot claim full coverage.
-        (Some(_), None) => SourceMatchStatus::NoIndex,
-        (Some(success), Some(index)) => {
-            if candidates.iter().any(candidate_is_credible) {
-                SourceMatchStatus::Matched
-            } else if success.status == "complete" && index.complete {
-                SourceMatchStatus::NoCandidate
-            } else {
-                SourceMatchStatus::DetailIncomplete
-            }
-        }
-        (None, _) => match attempt.map(|attempt| attempt.status.as_str()) {
-            Some("failed") => SourceMatchStatus::DetailFailed,
-            _ => SourceMatchStatus::DetailIncomplete,
-        },
-    };
-    let detail_pages = if success.is_some() {
-        let mut pages: Vec<String> = Vec::new();
-        for candidate in &candidates {
-            let page = canonical::canonical_page_url(&candidate.source_page);
-            if !pages.contains(&page) {
-                pages.push(page);
-            }
-        }
-        pages
-    } else {
-        Vec::new()
-    };
-    Some((
-        checked_at,
-        SourceMatchRecord {
-            index_revision: index.map(|index| index.revision).unwrap_or(0),
-            status,
-            candidates,
-            detail_pages,
-            checked_at,
-            diagnostics,
-        },
-    ))
-}
-
-/// v1 HGamer result → schema-2 fallback record (positive, completed-empty and
-/// failed outcomes keep their meaning).
-fn migrated_fallback(legacy: &DiscoveryRecord) -> Option<(u64, FallbackMatchRecord)> {
-    let success = legacy.success.as_ref();
-    let attempt = legacy.attempt.as_ref();
-    let (query_key, candidates, diagnostics, checked_at, outcome) = match (success, attempt) {
-        (Some(success), _) => (
-            success.query_key.clone(),
-            success.candidates.clone(),
-            success.diagnostics.clone(),
-            success.checked_at,
-            success.status.as_str(),
-        ),
-        (None, Some(attempt)) => (
-            attempt.query_key.clone(),
-            attempt.candidates.clone(),
-            attempt.diagnostics.clone(),
-            attempt.checked_at,
-            attempt.status.as_str(),
-        ),
-        (None, None) => return None,
-    };
-    let status = if candidates.iter().any(candidate_is_credible) {
-        FallbackMatchStatus::Matched
-    } else if outcome == "complete" {
-        FallbackMatchStatus::NoMatch
-    } else if outcome == "failed" {
-        FallbackMatchStatus::Failed
-    } else {
-        FallbackMatchStatus::Incomplete
-    };
-    Some((
-        checked_at,
-        FallbackMatchRecord {
-            sources_fingerprint: None,
-            query_key,
-            status,
-            candidates,
-            checked_at,
-            diagnostics,
-        },
-    ))
-}
-
-/// Best name evidence left by v1: a credible candidate's game title, else any
-/// candidate's, else the AppID.
-fn legacy_game_name(game: &GameMatchRecord) -> Option<String> {
-    let mut fallback_title = None;
-    let candidates = game
-        .sources
-        .values()
-        .flat_map(|source| source.candidates.iter())
-        .chain(
-            game.fallback
-                .iter()
-                .flat_map(|fallback| fallback.candidates.iter()),
-        );
-    for candidate in candidates {
-        if candidate_is_credible(candidate) {
-            return Some(candidate.game_title.clone());
-        }
-        fallback_title = fallback_title.or_else(|| Some(candidate.game_title.clone()));
-    }
-    fallback_title
 }
 
 // ---- atomic primitives (design §4.2) -------------------------------------
@@ -1240,134 +679,19 @@ fn sync_dir(dir: &Path) {
     }
 }
 
-fn default_legacy_adapter() -> String {
-    "lua".to_string()
-}
-
-fn default_legacy_role() -> SourceRole {
-    SourceRole::Publisher
-}
-
-fn default_legacy_priority() -> u16 {
-    100
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LegacySourceRule {
-    id: String,
-    #[serde(default)]
-    name: String,
-    #[serde(default = "default_legacy_adapter")]
-    adapter: String,
-    #[serde(default = "default_legacy_role")]
-    role: SourceRole,
-    #[serde(default)]
-    discovery_only: Option<bool>,
-    #[serde(default)]
-    official_title_match: Option<bool>,
-    #[serde(default = "default_legacy_priority")]
-    priority: u16,
-    enabled: bool,
-    pages: Vec<String>,
-    page_hosts: Vec<String>,
-    #[serde(default)]
-    download_hosts: Vec<String>,
-    #[serde(default)]
-    #[allow(dead_code)]
-    root_layout: Option<serde_json::Value>,
-    #[serde(default)]
-    #[allow(dead_code)]
-    columns: Option<serde_json::Value>,
-    #[serde(default)]
-    #[allow(dead_code)]
-    table_id: Option<String>,
-    #[serde(default)]
-    #[allow(dead_code)]
-    language: Option<String>,
-    #[serde(default)]
-    #[allow(dead_code)]
-    url: Option<String>,
-    #[serde(default)]
-    script: Option<ScriptDescriptor>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LegacySettingsFile {
-    schema_version: u32,
-    revision: u64,
-    enabled: BTreeMap<String, bool>,
-    added: Vec<LegacySourceRule>,
-    games: BTreeMap<String, BTreeMap<String, bool>>,
-    #[serde(default)]
-    intervals: BTreeMap<String, u64>,
-    #[serde(default)]
-    names: BTreeMap<String, String>,
-    #[serde(default)]
-    script_sources: BTreeMap<String, String>,
-}
-
 pub(crate) fn decode_settings(bytes: &[u8]) -> Result<SettingsFile> {
     let raw: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|error| invalid(error.to_string()))?;
-    let version = raw
+    if raw
         .get("schema_version")
-        .and_then(serde_json::Value::as_u64);
-    let Some(version) =
-        version.filter(|v| (1..=u64::from(SOURCE_SETTINGS_SCHEMA_VERSION)).contains(v))
-    else {
+        .and_then(serde_json::Value::as_u64)
+        != Some(u64::from(SOURCE_SETTINGS_SCHEMA_VERSION))
+    {
         return Err(invalid("invalid_source_schema"));
-    };
-    if version == u64::from(SOURCE_SETTINGS_SCHEMA_VERSION) {
-        let mut settings: SettingsFile =
-            serde_json::from_value(raw).map_err(|error| invalid(error.to_string()))?;
-        settings.retire_table_sources();
-        return Ok(settings);
     }
-    let legacy: LegacySettingsFile =
+    let mut settings: SettingsFile =
         serde_json::from_value(raw).map_err(|error| invalid(error.to_string()))?;
-    let mut names = legacy.names;
-    let mut added = Vec::with_capacity(legacy.added.len());
-    let mut retired = Vec::new();
-    for old in legacy.added {
-        if matches!(old.adapter.as_str(), "table_html" | "table") {
-            retired.push(old.id);
-            continue;
-        }
-        let official_title_match = old
-            .official_title_match
-            .unwrap_or(!old.discovery_only.unwrap_or(false) && old.role == SourceRole::Publisher);
-        let trimmed_name = old.name.trim();
-        if !trimmed_name.is_empty() && !names.contains_key(&old.id) {
-            names.insert(old.id.clone(), trimmed_name.to_string());
-        }
-        added.push(SourceRule {
-            id: old.id,
-            adapter: old.adapter,
-            role: old.role,
-            official_title_match,
-            priority: old.priority,
-            enabled: old.enabled,
-            pages: old.pages,
-            page_hosts: old.page_hosts,
-            download_hosts: old.download_hosts,
-            script: old.script,
-        });
-    }
-    let mut settings = SettingsFile {
-        schema_version: legacy.schema_version,
-        revision: legacy.revision,
-        enabled: legacy.enabled,
-        added,
-        games: legacy.games,
-        intervals: legacy.intervals,
-        names,
-        script_sources: legacy.script_sources,
-    };
-    for source_id in retired {
-        settings.clear_source_overrides(&source_id);
-    }
+    settings.retire_table_sources();
     Ok(settings)
 }
 
@@ -1693,6 +1017,76 @@ mod tests {
         assert_eq!(error.to_string(), "injected_settings_write_failure");
         assert_eq!(store.settings().unwrap(), before);
         assert_eq!(fs::read(store.paths().settings()).unwrap(), bytes);
+    }
+
+    #[test]
+    fn game_cache_cleanup_rejects_hardlinks_and_counts_only_removed_files() {
+        use crate::installer::outcome::{CleanupErrorCode, CleanupStatus};
+        let temp = tempfile::tempdir().unwrap();
+        let store = SourceStore::open(temp.path()).unwrap();
+        let cache = store.paths().root().join("details");
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(cache.join("safe"), b"safe").unwrap();
+        let external = temp.path().join("external");
+        fs::write(&external, b"outside").unwrap();
+        fs::hard_link(&external, cache.join("linked")).unwrap();
+        let inventory = inspect_game_cache(temp.path());
+        assert_eq!((inventory.entries, inventory.total_bytes), (1, 4));
+        assert!(inventory
+            .diagnostics
+            .iter()
+            .any(|failure| failure.code == CleanupErrorCode::CleanupLinkedPath));
+        let result = cleanup_game_cache(temp.path()).unwrap();
+        assert_eq!(
+            (result.status, result.removed_bytes),
+            (CleanupStatus::Partial, 4)
+        );
+        assert!(result
+            .failures
+            .iter()
+            .any(|failure| failure.code == CleanupErrorCode::CleanupLinkedPath));
+        assert_eq!(fs::read(&external).unwrap(), b"outside");
+        assert!(cache.join("linked").is_file());
+        fs::remove_file(&external).unwrap();
+        assert_eq!(cleanup_game_cache(temp.path()).unwrap().removed_bytes, 7);
+    }
+
+    #[test]
+    fn deeply_nested_game_cache_uses_the_shared_iterative_walk() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = SourceStore::open(temp.path()).unwrap();
+        let mut nested = store.paths().root().join("details");
+        for _ in 0..160 {
+            nested.push("x");
+        }
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("entry"), b"cache").unwrap();
+        let inventory = inspect_game_cache(temp.path());
+        assert_eq!((inventory.entries, inventory.total_bytes), (1, 5));
+        assert!(inventory.diagnostics.is_empty());
+        let result = cleanup_game_cache(temp.path()).unwrap();
+        assert_eq!(result.removed_bytes, 5);
+        assert!(result.failures.is_empty(), "{:?}", result.failures);
+        assert_eq!(inspect_game_cache(temp.path()).entries, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn game_cache_links_never_reach_external_material() {
+        use crate::installer::outcome::CleanupErrorCode;
+        let temp = tempfile::tempdir().unwrap();
+        let store = SourceStore::open(temp.path()).unwrap();
+        let external = temp.path().join("external");
+        fs::create_dir(&external).unwrap();
+        fs::write(external.join("sentinel"), b"outside").unwrap();
+        std::os::unix::fs::symlink(&external, store.paths().root().join("details")).unwrap();
+        let result = cleanup_game_cache(temp.path()).unwrap();
+        assert_eq!(result.removed_bytes, 0);
+        assert!(result
+            .failures
+            .iter()
+            .any(|failure| failure.code == CleanupErrorCode::CleanupLinkedPath));
+        assert_eq!(fs::read(external.join("sentinel")).unwrap(), b"outside");
     }
 
     #[test]

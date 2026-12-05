@@ -7,13 +7,13 @@ use super::{
 use crate::projection::DomainError;
 use serde::{Deserialize, Serialize};
 use std::{
-    ffi::{OsStr, OsString},
+    ffi::OsStr,
     fs::{self, File},
     io::{self, Read},
     path::{Path, PathBuf},
 };
 
-use native::Captured;
+pub(crate) mod tree;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 pub struct CacheInventory {
@@ -36,9 +36,9 @@ impl<'a> CacheService<'a> {
             inspect_tree(root, &mut state);
         }
         Ok(CacheInventory {
-            total_bytes: state.bytes,
-            entries: state.entries,
-            diagnostics: state.failures,
+            total_bytes: state.tree.bytes,
+            entries: state.tree.entries,
+            diagnostics: state.tree.failures,
         })
     }
     pub fn cleanup(&self) -> Result<CleanupResult, DomainError> {
@@ -62,9 +62,9 @@ impl<'a> CacheService<'a> {
             remove_children(&root, false, &mut state);
         }
         self.reclaim_tasks(Some(&lock), tasks.as_ref(), &mut state);
-        let status = if state.failure_count == 0 {
+        let status = if state.tree.failure_count == 0 {
             CleanupStatus::Completed
-        } else if state.deleted != 0 {
+        } else if state.tree.deleted != 0 {
             CleanupStatus::Partial
         } else {
             CleanupStatus::Failed
@@ -72,8 +72,8 @@ impl<'a> CacheService<'a> {
         Ok(CleanupResult {
             status,
             performed: true,
-            removed_bytes: state.bytes,
-            failures: state.failures,
+            removed_bytes: state.tree.bytes,
+            failures: state.tree.failures,
         })
     }
     fn roots(&self) -> Result<Vec<Node>, DomainError> {
@@ -204,18 +204,18 @@ impl<'a> CacheService<'a> {
             }
             // Keep the owner lock until every other task file has been removed.
             // Windows uses this very handle for its final owner.lock deletion.
-            let failures_before = state.failure_count;
+            let failures_before = state.tree.failure_count;
             for child in children
                 .iter()
                 .filter(|n| n.as_os_str() != OsStr::new("owner.lock"))
             {
                 remove_entry(&task, child, 1, true, state);
             }
-            if state.failure_count != failures_before {
+            if state.tree.failure_count != failures_before {
                 continue;
             }
             finish_open_entry(owner, &task, OsStr::new("owner.lock"), 1, true, state);
-            if state.failure_count != failures_before {
+            if state.tree.failure_count != failures_before {
                 continue;
             }
             finish_open_entry(task, root, &name, 0, true, state);
@@ -231,8 +231,15 @@ fn code(code: CleanupErrorCode) -> &'static str {
         CleanupErrorCode::InstallerBusy => "installer_busy",
     }
 }
-fn failure(path: &Path, e: &io::Error) -> CleanupFailure {
-    let code = if e.to_string().starts_with("cleanup_linked_path") || e.raw_os_error() == Some(40) {
+pub(crate) fn failure(path: &Path, e: &io::Error) -> CleanupFailure {
+    let code = if e.to_string() == "installer_busy"
+        || e.kind() == io::ErrorKind::WouldBlock
+        || (cfg!(windows) && e.raw_os_error() == Some(32))
+        || e.raw_os_error().is_some()
+            && e.raw_os_error() == fs2::lock_contended_error().raw_os_error()
+    {
+        CleanupErrorCode::InstallerBusy
+    } else if e.to_string().starts_with("cleanup_linked_path") || e.raw_os_error() == Some(40) {
         CleanupErrorCode::CleanupLinkedPath
     } else if e.to_string().starts_with("cleanup_unknown_path") {
         CleanupErrorCode::CleanupUnknownPath
@@ -264,98 +271,27 @@ fn protected(name: &OsStr) -> bool {
 #[derive(Default)]
 struct Walk {
     retained_archives: Vec<PathBuf>,
-    bytes: u64,
-    entries: u64,
-    deleted: u64,
-    failures: Vec<CleanupFailure>,
-    failure_count: u64,
+    tree: tree::TreeWalk,
 }
 impl Walk {
     fn fail(&mut self, failure: CleanupFailure) {
-        self.failure_count = self.failure_count.saturating_add(1);
-        self.failures.push(failure);
+        self.tree.fail(failure);
     }
-
-    /// Counts a visited entry; the running total is the only bounded arithmetic left.
-    fn visit(&mut self) -> io::Result<()> {
-        self.entries = self.entries.checked_add(1).ok_or_else(overflow)?;
-        Ok(())
-    }
-    fn record(&mut self, bytes: u64) -> io::Result<()> {
-        self.bytes = self.bytes.checked_add(bytes).ok_or_else(overflow)?;
-        Ok(())
-    }
-    fn count_removed(&mut self) -> io::Result<()> {
-        self.deleted = self.deleted.checked_add(1).ok_or_else(overflow)?;
-        Ok(())
-    }
-}
-/// Read-only inventory. Directories are walked depth-first with a local stack of
-/// in-progress frames: each frame keeps one open directory handle plus its
-/// enumeration cursor, so a directory's whole subtree is drained before its next
-/// sibling is opened. Open handles therefore stay bounded by the current depth
-/// (not by the number of sibling directories), and the OS thread stack is unused.
-struct InspectFrame {
-    node: Node,
-    names: Vec<OsString>,
-    index: usize,
-    loaded: bool,
 }
 fn inspect_tree(root: Node, state: &mut Walk) {
-    let mut stack = vec![InspectFrame {
-        node: root,
-        names: Vec::new(),
-        index: 0,
-        loaded: false,
-    }];
-    while let Some(last) = stack.len().checked_sub(1) {
-        if !stack[last].loaded {
-            stack[last].loaded = true;
-            match stack[last].node.names() {
-                Ok(names) => stack[last].names = names,
-                Err(e) => {
-                    let frame = stack.pop().unwrap();
-                    state.fail(failure(&frame.node.path, &e));
-                    continue;
-                }
-            }
+    tree::inspect_tree(root, &mut state.tree, |_, name, _| {
+        if protected(name) {
+            Err(unknown())
+        } else {
+            Ok(true)
         }
-        if stack[last].index >= stack[last].names.len() {
-            stack.pop();
-            continue;
-        }
-        let name = stack[last].names[stack[last].index].clone();
-        stack[last].index += 1;
-        let result = (|| -> io::Result<Option<Node>> {
-            state.visit()?;
-            if protected(&name) {
-                return Err(unknown());
-            }
-            let node = stack[last].node.child(&name, false)?;
-            let meta = node.file.metadata()?;
-            if meta.is_dir() {
-                Ok(Some(node))
-            } else {
-                state.record(meta.len())?;
-                Ok(None)
-            }
-        })();
-        match result {
-            Ok(Some(node)) => stack.push(InspectFrame {
-                node,
-                names: Vec::new(),
-                index: 0,
-                loaded: false,
-            }),
-            Ok(None) => {}
-            Err(e) => {
-                let path = stack[last].node.path.join(&name);
-                state.fail(failure(&path, &e));
-            }
-        }
-    }
+    });
 }
-/// Deletes every child of a root directory (the root itself is retained).
+fn retained(parent: &Node, name: &OsStr, archives: &[PathBuf]) -> bool {
+    !archives.is_empty()
+        && fs::canonicalize(parent.path().join(name))
+            .is_ok_and(|candidate| archives.iter().any(|source| source.starts_with(&candidate)))
+}
 fn remove_children(root: &Node, task: bool, state: &mut Walk) {
     match root.names() {
         Ok(names) => {
@@ -363,36 +299,31 @@ fn remove_children(root: &Node, task: bool, state: &mut Walk) {
                 remove_entry(root, &name, 0, task, state);
             }
         }
-        Err(e) => state.fail(failure(&root.path, &e)),
+        Err(e) => state.fail(failure(root.path(), &e)),
+    }
+}
+fn allowed(name: &OsStr, depth: usize, task: bool) -> io::Result<bool> {
+    if (!task && protected(name))
+        || (task
+            && depth != 0
+            && !matches!(name.to_str(), Some("task.json" | "owner.lock" | "revoked")))
+    {
+        Err(unknown())
+    } else {
+        Ok(true)
     }
 }
 fn remove_entry(parent: &Node, name: &OsStr, depth: usize, task: bool, state: &mut Walk) {
-    let path = parent.path.join(name);
-    if !state.retained_archives.is_empty() {
-        if let Ok(candidate) = fs::canonicalize(&path) {
-            // Preserve the referenced file and any containing cache directory.
-            if state
-                .retained_archives
-                .iter()
-                .any(|source| source.starts_with(&candidate))
-            {
-                return;
-            }
-        }
+    if retained(parent, name, &state.retained_archives) {
+        return;
     }
-    let result = (|| {
-        state.visit()?;
-        let allowed =
-            matches!(name.to_str(), Some("task.json" | "owner.lock" | "revoked")) || depth == 0;
-        if (!task && protected(name)) || (task && !allowed) {
-            return Err(unknown());
-        }
-        let node = parent.child(name, true)?;
-        delete_open(node, parent, name, depth, task, state);
-        Ok(())
-    })();
-    if let Err(e) = result {
-        state.fail(failure(&path, &e));
+    let result = state.tree.visit().and_then(|()| {
+        allowed(name, depth, task)?;
+        parent.child(name, true)
+    });
+    match result {
+        Ok(node) => finish_open_entry(node, parent, name, depth, task, state),
+        Err(e) => state.fail(failure(&parent.path().join(name), &e)),
     }
 }
 fn validate_lock(lock: Option<&CacheLock>, state: &mut Walk) -> bool {
@@ -415,204 +346,20 @@ fn finish_open_entry(
     task: bool,
     state: &mut Walk,
 ) {
-    let result = state.visit().and_then(|()| {
-        let removed = delete_subtree(node, parent, name, depth, task, false, state)?;
-        state.record(removed)?;
-        state.count_removed()
-    });
-    if let Err(e) = result {
-        state.fail(failure(&parent.path.join(name), &e));
-    }
-}
-/// Accounts one already-open entry (its own bytes and removal count) and reports
-/// the entry's own failure; nested failures are reported inside [`delete_subtree`].
-fn delete_open(
-    node: Node,
-    parent: &Node,
-    name: &OsStr,
-    depth: usize,
-    task: bool,
-    state: &mut Walk,
-) {
-    let path = parent.path.join(name);
-    let result =
-        delete_subtree(node, parent, name, depth, task, false, state).and_then(|removed| {
-            state.record(removed)?;
-            state.count_removed()
-        });
-    if let Err(e) = result {
-        state.fail(failure(&path, &e));
-    }
-}
-/// One directory level awaiting deletion. The `captured` handle is kept until the
-/// level's children have been handled, so deletion proceeds post-order without
-/// relying on the call stack for depth.
-struct Frame {
-    captured: Captured,
-    name: OsString,
-    report_path: PathBuf,
-    depth: usize,
-    task: bool,
-    directory: bool,
-    names: Vec<OsString>,
-    index: usize,
-    loaded: bool,
-}
-/// Deletes `node` (and its subtree) with a local explicit stack. The removed bytes
-/// of the entry itself are returned; failures below the entry are recorded on
-/// `state`, while a failure of the entry's own platform step is returned.
-fn delete_subtree(
-    node: Node,
-    parent: &Node,
-    name: &OsStr,
-    depth: usize,
-    task: bool,
-    backup: bool,
-    state: &mut Walk,
-) -> io::Result<u64> {
-    let captured = node.capture(parent, name, backup)?;
-    let directory = match captured.is_dir() {
-        Ok(directory) => directory,
-        Err(e) => {
-            captured.abort(parent, name);
-            return Err(e);
-        }
-    };
-    let mut stack = vec![Frame {
-        captured,
-        name: name.to_os_string(),
-        report_path: parent.path.join(name),
-        depth,
-        task,
-        directory,
-        names: Vec::new(),
-        index: 0,
-        loaded: false,
-    }];
-    loop {
-        let last = stack.len() - 1;
-        if !stack[last].loaded {
-            stack[last].loaded = true;
-            if stack[last].directory {
-                match stack[last].captured.names() {
-                    Ok(names) => stack[last].names = names,
-                    Err(e) => {
-                        let frame = stack.pop().unwrap();
-                        if let Some(below) = stack.last() {
-                            let up = below.captured.parent_ref();
-                            frame.captured.abort(up, &frame.name);
-                            state.fail(failure(&frame.report_path, &e));
-                            continue;
-                        }
-                        frame.captured.abort(parent, &frame.name);
-                        return Err(e);
-                    }
-                }
+    let archives = &state.retained_archives;
+    tree::remove_open(
+        node,
+        parent,
+        name,
+        false,
+        &mut state.tree,
+        |parent, name, nested| {
+            if retained(parent, name, archives) {
+                return Ok(false);
             }
-        }
-        if stack[last].index < stack[last].names.len() {
-            let child = stack[last].names[stack[last].index].clone();
-            stack[last].index += 1;
-            process_child(&mut stack, last, &child, backup, state);
-            continue;
-        }
-        let frame = stack.pop().unwrap();
-        let Some(below) = stack.last() else {
-            return frame.captured.finish(parent, &frame.name, frame.directory);
-        };
-        let up = below.captured.parent_ref();
-        match frame.captured.finish(up, &frame.name, frame.directory) {
-            Ok(removed) => {
-                if let Err(e) = state.record(removed).and_then(|()| state.count_removed()) {
-                    state.fail(failure(&frame.report_path, &e));
-                }
-            }
-            Err(e) => state.fail(failure(&frame.report_path, &e)),
-        }
-    }
-}
-fn process_child(
-    stack: &mut Vec<Frame>,
-    parent_index: usize,
-    name: &OsStr,
-    backup: bool,
-    state: &mut Walk,
-) {
-    let report = stack[parent_index].captured.parent_ref().path.join(name);
-    // A child is gated with the containing frame's depth, i.e. one less than the
-    // original recursion's `depth + 1`. The current task callers are equivalent
-    // because every task child is opened via `remove_entry`/`finish_open_entry`
-    // at depth 1 — `process_child` only ever sees a non-zero containing depth —
-    // and the task directory itself reaches `finish_open_entry(..., 0, true)`
-    // only after its whitelisted children were removed. `depth == 0` therefore
-    // still denotes the task directory root, never one of its entries.
-    let depth = stack[parent_index].depth;
-    let task = stack[parent_index].task;
-    if !state.retained_archives.is_empty() {
-        if let Ok(candidate) = fs::canonicalize(&report) {
-            if state
-                .retained_archives
-                .iter()
-                .any(|source| source.starts_with(&candidate))
-            {
-                return;
-            }
-        }
-    }
-    if let Err(e) = state.visit() {
-        state.fail(failure(&report, &e));
-        return;
-    }
-    let allowed =
-        matches!(name.to_str(), Some("task.json" | "owner.lock" | "revoked")) || depth == 0;
-    if (!task && protected(name)) || (task && !allowed) {
-        state.fail(failure(&report, &unknown()));
-        return;
-    }
-    let node = match stack[parent_index].captured.child(name, true) {
-        Ok(node) => node,
-        Err(e) => {
-            state.fail(failure(&report, &e));
-            return;
-        }
-    };
-    let captured = match node.capture(stack[parent_index].captured.parent_ref(), name, backup) {
-        Ok(captured) => captured,
-        Err(e) => {
-            state.fail(failure(&report, &e));
-            return;
-        }
-    };
-    let directory = match captured.is_dir() {
-        Ok(directory) => directory,
-        Err(e) => {
-            captured.abort(stack[parent_index].captured.parent_ref(), name);
-            state.fail(failure(&report, &e));
-            return;
-        }
-    };
-    if directory {
-        stack.push(Frame {
-            captured,
-            name: name.to_os_string(),
-            report_path: report,
-            depth: depth + 1,
-            task,
-            directory,
-            names: Vec::new(),
-            index: 0,
-            loaded: false,
-        });
-        return;
-    }
-    match captured.finish(stack[parent_index].captured.parent_ref(), name, false) {
-        Ok(removed) => {
-            if let Err(e) = state.record(removed).and_then(|()| state.count_removed()) {
-                state.fail(failure(&report, &e));
-            }
-        }
-        Err(e) => state.fail(failure(&report, &e)),
-    }
+            allowed(name, depth + nested, task)
+        },
+    );
 }
 
 pub(crate) struct Node {
@@ -626,14 +373,6 @@ impl Node {
     }
     pub(crate) fn metadata(&self) -> io::Result<fs::Metadata> {
         self.file.metadata()
-    }
-    pub(crate) fn remove_empty(self, parent: &Node, name: &OsStr) -> io::Result<u64> {
-        if self.file.metadata()?.is_dir() && !self.names()?.is_empty() {
-            return Err(unknown());
-        }
-        // Nested failures are not this caller's concern; only the entry's own
-        // platform result is returned (as before, via a throwaway `Walk`).
-        delete_subtree(self, parent, name, 0, false, true, &mut Walk::default())
     }
     fn json(&self, name: &str, limit: u64) -> io::Result<serde_json::Value> {
         let node = self.child(OsStr::new(name), false)?;
@@ -653,7 +392,7 @@ impl Node {
 mod native {
     use super::*;
     use std::{
-        ffi::CString,
+        ffi::{CString, OsString},
         os::{
             fd::{AsRawFd, FromRawFd},
             unix::{ffi::OsStrExt, fs::MetadataExt},
@@ -1123,8 +862,8 @@ mod tests {
         let inventory = CacheService::new(&host).inspect().unwrap();
         assert_eq!((inventory.total_bytes, inventory.entries), (8, 3));
         let result = local_cleanup(&host);
-        assert!(result.failures.is_empty());
-        assert_eq!(result.bytes, 8);
+        assert!(result.tree.failures.is_empty());
+        assert_eq!(result.tree.bytes, 8);
         for name in [
             "jobs", "receipts", "runtime", "history", "sources", "settings", "trust",
         ] {
@@ -1159,9 +898,10 @@ mod tests {
             .iter()
             .any(|f| f.code == CleanupErrorCode::CleanupLinkedPath));
         let result = local_cleanup(&host);
-        assert_eq!(result.bytes, 4);
-        assert_eq!(result.deleted, 1);
+        assert_eq!(result.tree.bytes, 4);
+        assert_eq!(result.tree.deleted, 1);
         assert!(result
+            .tree
             .failures
             .iter()
             .any(|f| f.code == CleanupErrorCode::CleanupLinkedPath));
@@ -1176,8 +916,8 @@ mod tests {
         fs::write(dir.join("nested/save.backup/original"), b"recover").unwrap();
         fs::write(dir.join("nested/safe"), b"ok").unwrap();
         let result = local_cleanup(&host);
-        assert_eq!(result.bytes, 2);
-        assert!(!result.failures.is_empty());
+        assert_eq!(result.tree.bytes, 2);
+        assert!(!result.tree.failures.is_empty());
         assert_eq!(
             fs::read(dir.join("nested/save.backup/original")).unwrap(),
             b"recover"
@@ -1196,8 +936,8 @@ mod tests {
         symlink(&outside, paths.content_dir().join("nested/link")).unwrap();
         fs::write(paths.downloads_dir().join("safe"), b"ok").unwrap();
         let result = local_cleanup(&host);
-        assert_eq!(result.bytes, 2);
-        assert!(!result.failures.is_empty());
+        assert_eq!(result.tree.bytes, 2);
+        assert!(!result.tree.failures.is_empty());
         assert_eq!(fs::read(outside.join("keep")).unwrap(), b"external");
         fs::remove_dir(paths.reports_dir()).unwrap();
         symlink(&outside, paths.reports_dir()).unwrap();
@@ -1227,7 +967,7 @@ mod tests {
         service.reclaim_tasks(None, tasks.as_ref(), &mut state);
         assert!(task.exists());
         assert!(unknown.join("original").exists());
-        assert_eq!(state.deleted, 0);
+        assert_eq!(state.tree.deleted, 0);
     }
     fn task_with_journal(host: &ValidatedHostContext, request: &str, terminal: &str) -> PathBuf {
         let paths = host.installer_paths();
@@ -1281,9 +1021,9 @@ mod tests {
         let service = CacheService::new(&host);
         let tasks = service.task_root().unwrap();
         service.reclaim_tasks(None, tasks.as_ref(), &mut state);
-        assert!(state.failures.is_empty(), "{:?}", state.failures);
+        assert!(state.tree.failures.is_empty(), "{:?}", state.tree.failures);
         assert!(!free.exists());
-        assert!(state.bytes > 0);
+        assert!(state.tree.bytes > 0);
         assert!(held.exists());
         assert!(recovery.exists());
         assert_eq!(
@@ -1300,17 +1040,23 @@ mod tests {
         assert!(detail.contains(&path_text));
         assert!(detail.ends_with(": cleanup_unknown_path"));
         let mut state = Walk {
-            bytes: u64::MAX,
+            tree: tree::TreeWalk {
+                bytes: u64::MAX,
+                ..tree::TreeWalk::default()
+            },
             ..Walk::default()
         };
-        assert!(state.record(1).is_err());
-        assert_eq!(state.bytes, u64::MAX);
+        assert!(state.tree.record(1).is_err());
+        assert_eq!(state.tree.bytes, u64::MAX);
         let mut state = Walk {
-            entries: u64::MAX,
+            tree: tree::TreeWalk {
+                entries: u64::MAX,
+                ..tree::TreeWalk::default()
+            },
             ..Walk::default()
         };
-        assert!(state.visit().is_err());
-        assert_eq!(state.entries, u64::MAX);
+        assert!(state.tree.visit().is_err());
+        assert_eq!(state.tree.entries, u64::MAX);
     }
     #[test]
     fn deep_cache_tree_is_inventoried_and_cleaned() {
@@ -1333,9 +1079,13 @@ mod tests {
             inventory.diagnostics
         );
         let result = local_cleanup(&host);
-        assert!(result.failures.is_empty(), "{:?}", result.failures);
-        assert_eq!(result.bytes, 4);
-        assert_eq!(result.deleted, 161);
+        assert!(
+            result.tree.failures.is_empty(),
+            "{:?}",
+            result.tree.failures
+        );
+        assert_eq!(result.tree.bytes, 4);
+        assert_eq!(result.tree.deleted, 161);
         assert!(!paths.content_dir().join("d").exists());
         assert_eq!(CacheService::new(&host).inspect().unwrap().entries, 0);
     }
@@ -1384,8 +1134,12 @@ mod tests {
             inventory.diagnostics
         );
         let result = local_cleanup(&host);
-        assert!(result.failures.is_empty(), "{:?}", result.failures);
-        assert_eq!(result.deleted, COUNT);
+        assert!(
+            result.tree.failures.is_empty(),
+            "{:?}",
+            result.tree.failures
+        );
+        assert_eq!(result.tree.deleted, COUNT);
         assert!(fs::read_dir(paths.downloads_dir())
             .unwrap()
             .next()
@@ -1399,20 +1153,20 @@ mod tests {
         for _ in 0..COUNT {
             state.fail(failure(Path::new("cache"), &unknown()));
         }
-        assert_eq!(state.failures.len(), COUNT);
-        assert_eq!(state.failure_count, COUNT as u64);
-        assert!(state.failures.iter().all(|failure| !failure
+        assert_eq!(state.tree.failures.len(), COUNT);
+        assert_eq!(state.tree.failure_count, COUNT as u64);
+        assert!(state.tree.failures.iter().all(|failure| !failure
             .detail
             .as_deref()
             .unwrap_or("")
             .contains("omitted")));
-        let before = state.failure_count;
+        let before = state.tree.failure_count;
         state.fail(failure(Path::new("task"), &unknown()));
         assert_ne!(
-            state.failure_count, before,
+            state.tree.failure_count, before,
             "task protection must observe failures after diagnostic truncation"
         );
-        assert_eq!(state.failures.len(), COUNT + 1);
+        assert_eq!(state.tree.failures.len(), COUNT + 1);
     }
     #[test]
     fn shared_installer_blocks_manual_cleanup_without_deleting() {

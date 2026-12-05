@@ -2,8 +2,8 @@
 //!
 //! Faithful ports of `sources.py::_validate_rule`, `_validate_entries`,
 //! `_validate_candidates`, `_validate_overrides`, `_host`, `_allowed_url`,
-//! `_normal`, `_split_names` plus a std `urlsplit` replacement (design §2.6,
-//! §8). Every failure uses the frozen `invalid_*` / `*_source*` error codes.
+//! `_normal` and `_split_names` (design §2.6, §8). Every failure uses the
+//! frozen `invalid_*` / `*_source*` error codes.
 
 use super::invalid;
 use super::model::*;
@@ -11,164 +11,6 @@ use std::collections::HashSet;
 use std::io;
 
 // ---- URL / host ----------------------------------------------------------
-
-/// A minimal std replacement for Python's `urllib.parse.urlsplit` covering the
-/// fields the source engine reads. `urlunsplit` in [`super::canonical`] consumes
-/// these components.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SplitUrl {
-    pub scheme: String,
-    pub netloc: String,
-    pub path: String,
-    pub query: String,
-    pub fragment: String,
-}
-
-impl SplitUrl {
-    /// Python `SplitResult._hostinfo`: strip `userinfo@`, then split the host
-    /// from the port (honouring `[IPv6]` brackets).
-    fn hostinfo(&self) -> (&str, Option<&str>) {
-        let (_, hostinfo) = rpartition(&self.netloc, '@');
-        if hostinfo.contains('[') {
-            let (_, bracketed) = partition(hostinfo, '[');
-            let (hostname, after) = partition(bracketed, ']');
-            let (_, port) = partition(after, ':');
-            (hostname, non_empty(port))
-        } else {
-            let (hostname, port) = partition(hostinfo, ':');
-            (hostname, non_empty(port))
-        }
-    }
-
-    /// Python `SplitResult.hostname` (lowercased), `None` when absent.
-    pub fn hostname(&self) -> Option<String> {
-        let (hostname, _) = self.hostinfo();
-        if hostname.is_empty() {
-            None
-        } else {
-            Some(hostname.to_lowercase())
-        }
-    }
-
-    /// Python `SplitResult.username`.
-    pub fn username(&self) -> Option<&str> {
-        if self.netloc.contains('@') {
-            let (userinfo, _) = rpartition(&self.netloc, '@');
-            let (user, _) = partition(userinfo, ':');
-            Some(user)
-        } else {
-            None
-        }
-    }
-
-    /// Python `SplitResult.password`.
-    pub fn password(&self) -> Option<&str> {
-        if self.netloc.contains('@') {
-            let (userinfo, _) = rpartition(&self.netloc, '@');
-            if let Some((_, password)) = userinfo.split_once(':') {
-                return Some(password);
-            }
-        }
-        None
-    }
-
-    /// Python `SplitResult.port`; `Err(())` mirrors its `ValueError`.
-    #[allow(clippy::result_unit_err)] // unit error intentionally mirrors CPython's ValueError
-    pub fn port(&self) -> std::result::Result<Option<u32>, ()> {
-        let (_, port) = self.hostinfo();
-        let Some(port) = port else {
-            return Ok(None);
-        };
-        let parsed: u32 = port.parse().map_err(|_| ())?;
-        if parsed > 65535 {
-            return Err(());
-        }
-        Ok(Some(parsed))
-    }
-}
-
-fn non_empty(value: &str) -> Option<&str> {
-    if value.is_empty() {
-        None
-    } else {
-        Some(value)
-    }
-}
-
-/// Mimics `str.partition`: `(head, tail)` with `tail == ""` when absent.
-fn partition(value: &str, delimiter: char) -> (&str, &str) {
-    match value.split_once(delimiter) {
-        Some((head, tail)) => (head, tail),
-        None => (value, ""),
-    }
-}
-
-/// Mimics `str.rpartition`: `(head, tail)` with `head == ""` when absent.
-fn rpartition(value: &str, delimiter: char) -> (&str, &str) {
-    match value.rsplit_once(delimiter) {
-        Some((head, tail)) => (head, tail),
-        None => ("", value),
-    }
-}
-
-/// Port of `urllib.parse.urlsplit(url)` for the default `scheme=""`,
-/// `allow_fragments=True` call shape (CPython 3.10: strips only tab/CR/LF, and
-/// accepts any scheme made of `scheme_chars`).
-///
-/// The exotic `_checknetloc` NFKC guard and the malformed-`[`/`]` `ValueError`
-/// are not replicated; such inputs are still rejected downstream by
-/// [`host`] / [`allowed_url`] and the Unicode dependency is deferred to P2.
-pub fn split_url(url: &str) -> SplitUrl {
-    // Python removes tabs/CR/LF (but not spaces) before parsing.
-    let cleaned: String = url
-        .chars()
-        .filter(|c| !matches!(*c, '\t' | '\r' | '\n'))
-        .collect();
-    let mut rest: &str = &cleaned;
-
-    let mut scheme = String::new();
-    if let Some(index) = rest.find(':') {
-        if index > 0 {
-            let candidate = &rest[..index];
-            if candidate
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
-            {
-                scheme = candidate.to_ascii_lowercase();
-                rest = &rest[index + 1..];
-            }
-        }
-    }
-
-    let mut netloc: &str = "";
-    if let Some(after) = rest.strip_prefix("//") {
-        let end = after
-            .find(|c| ['/', '?', '#'].contains(&c))
-            .unwrap_or(after.len());
-        netloc = &after[..end];
-        rest = &after[end..];
-    }
-
-    let mut fragment: &str = "";
-    if let Some(index) = rest.find('#') {
-        fragment = &rest[index + 1..];
-        rest = &rest[..index];
-    }
-
-    let mut query: &str = "";
-    if let Some(index) = rest.find('?') {
-        query = &rest[index + 1..];
-        rest = &rest[..index];
-    }
-
-    SplitUrl {
-        scheme,
-        netloc: netloc.to_string(),
-        path: rest.to_string(),
-        query: query.to_string(),
-        fragment: fragment.to_string(),
-    }
-}
 
 /// Port of `sources.py::_host`.
 pub fn host(value: &str) -> io::Result<String> {
@@ -221,21 +63,34 @@ pub fn allowed_url(url: &str, hosts: &[String], download: bool) -> io::Result<St
     if url.is_empty() || url != url.trim() || url.chars().any(|c| (c as u32) < 33) {
         return Err(invalid("invalid_source_url"));
     }
-    let parsed = split_url(url);
-    let port = parsed.port().map_err(|_| invalid("invalid_source_url"))?;
-    let hostname_allowed = parsed
-        .hostname()
-        .is_some_and(|name| hosts.iter().any(|host| host == &name));
-    let credentials = parsed.username().is_some_and(|user| !user.is_empty())
+    let parsed = url::Url::parse(url).map_err(|_| invalid("invalid_source_url"))?;
+    let authority = url.split_once("://").map(|(_, rest)| rest).unwrap_or("");
+    let has_raw_path = authority
+        .find('/')
+        .is_some_and(|slash| !authority[..slash].contains(['?', '#']));
+    let raw_authority = authority.split(['/', '?', '#']).next().unwrap_or_default();
+    let raw_host = raw_authority
+        .rsplit('@')
+        .next()
+        .unwrap_or_default()
+        .split(':')
+        .next()
+        .unwrap_or_default();
+    let hostname_allowed = parsed.host_str().is_some_and(|name| {
+        raw_host.eq_ignore_ascii_case(name) && hosts.iter().any(|host| host == name)
+    });
+    if parsed.scheme() != "https"
+        || !hostname_allowed
+        || !parsed.username().is_empty()
         || parsed
             .password()
-            .is_some_and(|password| !password.is_empty());
-    if parsed.scheme != "https"
-        || !hostname_allowed
-        || credentials
-        || !matches!(port, None | Some(443))
-        || !parsed.path.starts_with('/')
-        || (download && !parsed.fragment.is_empty())
+            .is_some_and(|password| !password.is_empty())
+        || !matches!(parsed.port(), None | Some(443))
+        || !has_raw_path
+        || (download
+            && parsed
+                .fragment()
+                .is_some_and(|fragment| !fragment.is_empty()))
     {
         return Err(invalid("invalid_source_url"));
     }
@@ -244,8 +99,9 @@ pub fn allowed_url(url: &str, hosts: &[String], download: bool) -> io::Result<St
 
 /// Port of `sources.py::SourceRegistry._navigation_url`.
 pub fn navigation_url(url: &str) -> io::Result<String> {
-    let hostname = split_url(url).hostname().unwrap_or_default();
-    let host = host(&hostname)?;
+    let parsed = url::Url::parse(url).map_err(|_| invalid("invalid_source_url"))?;
+    let hostname = parsed.host_str().unwrap_or_default();
+    let host = host(hostname)?;
     allowed_url(url, &[host], false)
 }
 
@@ -407,10 +263,11 @@ pub fn build_rule_from_meta(
         _ => {
             let mut derived = Vec::new();
             for page in &meta.pages {
-                let hostname = split_url(page)
-                    .hostname()
+                let parsed = url::Url::parse(page).map_err(|_| invalid("invalid_source_url"))?;
+                let hostname = parsed
+                    .host_str()
                     .ok_or_else(|| invalid("invalid_source_url"))?;
-                let valid = host(&hostname)?;
+                let valid = host(hostname)?;
                 if !derived.contains(&valid) {
                     derived.push(valid);
                 }
@@ -914,10 +771,12 @@ mod tests {
             "https://other.example/p",         // host not allowed
             "https://user@example.com/p",      // credentials
             "https://user:pass@example.com/p", // credentials
-            "https://example.com:8443/p",      // non-443 port
-            "https://example.com",             // path must start with /
-            "https://example.com/p ",          // trailing space
-            "https://example.com/p\t",         // control character
+            "https://%65xample.com/p",
+            "https://example.com\\other/p",
+            "https://example.com:8443/p", // non-443 port
+            "https://example.com",        // path must start with /
+            "https://example.com/p ",     // trailing space
+            "https://example.com/p\t",    // control character
         ] {
             assert!(allowed_url(bad, &hosts, false).is_err(), "allow {bad:?}");
         }
@@ -1045,26 +904,5 @@ mod tests {
             validate_overrides(&bad).unwrap_err().to_string(),
             "invalid_source_overrides"
         );
-    }
-
-    #[test]
-    fn split_url_matches_urlsplit_fields() {
-        let parsed = split_url("https://user:pass@Host.Example:8443/p?a=1#frag");
-        assert_eq!(parsed.scheme, "https");
-        assert_eq!(parsed.netloc, "user:pass@Host.Example:8443");
-        assert_eq!(parsed.path, "/p");
-        assert_eq!(parsed.query, "a=1");
-        assert_eq!(parsed.fragment, "frag");
-        assert_eq!(parsed.hostname().as_deref(), Some("host.example"));
-        assert_eq!(parsed.port().unwrap(), Some(8443));
-        assert_eq!(parsed.username(), Some("user"));
-        assert_eq!(parsed.password(), Some("pass"));
-
-        let plain = split_url("https://example.com/path");
-        assert_eq!(plain.scheme, "https");
-        assert_eq!(plain.netloc, "example.com");
-        assert_eq!(plain.path, "/path");
-        assert_eq!(plain.hostname().as_deref(), Some("example.com"));
-        assert_eq!(plain.port().unwrap(), None);
     }
 }

@@ -1,11 +1,10 @@
 //! Public-HTML fetching: a [`Fetcher`] trait with a real
 //! [`ReqwestFetcher`] plus the [`RequestContext`] throttle / retry / redirect /
-//! cookie policy ported from `discovery.py` (P2 network foundation).
+//! request policy ported from `discovery.py` (P2 network foundation).
 //!
 //! This layer never downloads patches or executes page scripts: it only reads
 //! public metadata, rejects unsafe hops, and decodes the body to text.
 
-use super::validate;
 use super::{invalid, Result};
 use reqwest::redirect::Policy;
 use reqwest::Client;
@@ -85,242 +84,6 @@ impl FetchResponse {
     }
 }
 
-/// Upper bound on cookies held by one [`RequestContext`].
-const MAX_COOKIES: usize = 128;
-/// Upper bound on a single cookie name/value pair.
-const MAX_COOKIE_BYTES: usize = 4096;
-/// Upper bound on the serialized `Cookie` header sent on one request.
-const MAX_COOKIE_HEADER_BYTES: usize = 8192;
-
-#[derive(Debug, Clone)]
-struct Cookie {
-    name: String,
-    value: String,
-    /// Lowercase host/domain without a leading dot.
-    domain: String,
-    /// `true` when no `Domain` attribute was supplied (exact-host only).
-    host_only: bool,
-    path: String,
-    secure: bool,
-    expires_at: Option<Instant>,
-}
-
-/// A small bounded cookie store: captures `Set-Cookie` from responses and
-/// re-sends matching `Cookie` headers on later requests, mirroring the subset of
-/// `http.cookiejar.CookieJar` the discovery / source fetchers rely on.
-///
-/// `Expires` is intentionally not parsed (patch.moe's gate issues a session
-/// cookie); only `Max-Age` (including `0`/negative deletion) affects expiry.
-/// The jar never sends a cookie to a non-matching host and is capped at
-/// [`MAX_COOKIES`] entries.
-#[derive(Debug, Default)]
-pub struct CookieJar {
-    cookies: Vec<Cookie>,
-}
-
-impl CookieJar {
-    /// Captures every `Set-Cookie` header on `response` for the request `url`.
-    fn store_from_response(&mut self, url: &str, response: &FetchResponse) {
-        let Some(host) = validate::split_url(url).hostname() else {
-            return;
-        };
-        let request_path = request_path(url);
-        for (name, value) in &response.headers {
-            if name.eq_ignore_ascii_case("set-cookie") {
-                self.store_set_cookie(&host, &request_path, value);
-            }
-        }
-    }
-
-    fn store_set_cookie(&mut self, host: &str, request_path: &str, header: &str) {
-        let mut attributes = header.split(';');
-        let Some(pair) = attributes.next() else {
-            return;
-        };
-        let Some((name, value)) = pair.split_once('=') else {
-            return;
-        };
-        let name = name.trim();
-        let value = value.trim();
-        if name.is_empty() || name.len() + value.len() > MAX_COOKIE_BYTES {
-            return;
-        }
-
-        let mut domain_attr: Option<String> = None;
-        let mut path_attr: Option<String> = None;
-        let mut secure = false;
-        let mut expires_at: Option<Instant> = None;
-        let mut delete = false;
-        for attribute in attributes {
-            let attribute = attribute.trim();
-            let (key, value) = match attribute.split_once('=') {
-                Some((key, value)) => (key.trim(), value.trim()),
-                None => (attribute, ""),
-            };
-            if key.eq_ignore_ascii_case("domain") && !value.is_empty() {
-                domain_attr = Some(value.trim_start_matches('.').to_ascii_lowercase());
-            } else if key.eq_ignore_ascii_case("path") && value.starts_with('/') {
-                path_attr = Some(value.to_string());
-            } else if key.eq_ignore_ascii_case("secure") {
-                secure = true;
-            } else if key.eq_ignore_ascii_case("max-age") {
-                match value.parse::<i64>() {
-                    Ok(seconds) if seconds <= 0 => delete = true,
-                    Ok(seconds) => {
-                        expires_at =
-                            Instant::now().checked_add(Duration::from_secs(seconds as u64));
-                    }
-                    Err(_) => {}
-                }
-            }
-        }
-
-        let host_only = domain_attr.is_none();
-        let domain = match domain_attr {
-            Some(domain) if domain_matches(host, &domain) => domain,
-            Some(_) => return, // Domain attribute does not cover the origin host.
-            None => host.to_string(),
-        };
-        let path = path_attr.unwrap_or_else(|| default_cookie_path(request_path));
-        if delete {
-            self.cookies
-                .retain(|cookie| !cookie_matches(cookie, name, &domain, &path));
-            return;
-        }
-        let cookie = Cookie {
-            name: name.to_string(),
-            value: value.to_string(),
-            domain,
-            host_only,
-            path,
-            secure,
-            expires_at,
-        };
-        self.cookies.retain(|existing| {
-            !cookie_matches(existing, &cookie.name, &cookie.domain, &cookie.path)
-        });
-        if self.cookies.len() >= MAX_COOKIES {
-            self.cookies.remove(0);
-        }
-        self.cookies.push(cookie);
-    }
-
-    /// Builds the `Cookie` header for `url`, or `None` when nothing matches.
-    fn cookie_header(&self, url: &str) -> Option<String> {
-        let parsed = validate::split_url(url);
-        let host = parsed.hostname().unwrap_or_default();
-        let path = request_path(url);
-        let now = Instant::now();
-        let mut header = String::new();
-        for cookie in &self.cookies {
-            if cookie.expires_at.is_some_and(|expires| expires <= now) {
-                continue;
-            }
-            if cookie.secure && parsed.scheme != "https" {
-                continue;
-            }
-            if !cookie_host_matches(&host, cookie) || !path_matches(&path, &cookie.path) {
-                continue;
-            }
-            let pair = format!("{}={}", cookie.name, cookie.value);
-            if !header.is_empty() {
-                header.push_str("; ");
-            }
-            header.push_str(&pair);
-            if header.len() > MAX_COOKIE_HEADER_BYTES {
-                break;
-            }
-        }
-        if header.is_empty() {
-            None
-        } else {
-            Some(header)
-        }
-    }
-}
-
-/// Identity of a stored cookie: name + domain + path.
-fn cookie_matches(cookie: &Cookie, name: &str, domain: &str, path: &str) -> bool {
-    cookie.name == name && cookie.domain == domain && cookie.path == path
-}
-
-/// `domain` is lowercased and dot-stripped by the caller; `host` is either an
-/// exact match or a subdomain of it.
-fn domain_matches(host: &str, domain: &str) -> bool {
-    host == domain
-        || (host.len() > domain.len()
-            && host.ends_with(domain)
-            && host.as_bytes()[host.len() - domain.len() - 1] == b'.')
-}
-
-fn cookie_host_matches(host: &str, cookie: &Cookie) -> bool {
-    if cookie.host_only {
-        host == cookie.domain
-    } else {
-        domain_matches(host, &cookie.domain)
-    }
-}
-
-/// RFC 6265 default-path: the request path up to (not including) its rightmost
-/// `/`, or `/` when there is nothing to strip.
-fn default_cookie_path(request_path: &str) -> String {
-    if !request_path.starts_with('/') || request_path.matches('/').count() <= 1 {
-        return "/".to_string();
-    }
-    match request_path.rfind('/') {
-        Some(0) | None => "/".to_string(),
-        Some(index) => request_path[..index].to_string(),
-    }
-}
-
-fn path_matches(request_path: &str, cookie_path: &str) -> bool {
-    request_path == cookie_path
-        || (request_path.starts_with(cookie_path)
-            && (cookie_path.ends_with('/')
-                || request_path.as_bytes().get(cookie_path.len()) == Some(&b'/')))
-}
-
-fn request_path(url: &str) -> String {
-    let path = validate::split_url(url).path;
-    if path.is_empty() {
-        "/".to_string()
-    } else {
-        path
-    }
-}
-
-/// `application/x-www-form-urlencoded` encoding matching Python `urlencode`
-/// (`quote_plus` safe set `A-Za-z0-9_.-~`, space -> `+`).
-pub(crate) fn encode_form(fields: &[(String, String)]) -> String {
-    let mut encoded = String::new();
-    for (index, (name, value)) in fields.iter().enumerate() {
-        if index > 0 {
-            encoded.push('&');
-        }
-        encode_form_component(&mut encoded, name);
-        encoded.push('=');
-        encode_form_component(&mut encoded, value);
-    }
-    encoded
-}
-
-fn encode_form_component(encoded: &mut String, value: &str) {
-    for byte in value.as_bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'.' | b'-' | b'~' => {
-                encoded.push(*byte as char);
-            }
-            b' ' => encoded.push('+'),
-            other => {
-                encoded.push('%');
-                encoded.push_str(&format!("{:02X}", *other));
-            }
-        }
-    }
-}
-
-/// A network transport. Implementations must not follow redirects; the
-/// [`RequestContext`] validates and follows each hop itself.
 pub trait Fetcher: Send + Sync {
     fn fetch(&self, request: &FetchRequest) -> Result<FetchResponse>;
 }
@@ -335,6 +98,7 @@ impl ReqwestFetcher {
     pub fn new() -> Result<Self> {
         let client = Client::builder()
             .redirect(Policy::none())
+            .cookie_store(true)
             .timeout(CLIENT_TIMEOUT)
             .user_agent("PatchHubDiscovery/1")
             .build()
@@ -469,7 +233,7 @@ impl Fetcher for Arc<FakeFetcher> {
 }
 
 /// One game's bounded request context: per-host throttle, response cache,
-/// visited-URL dedup, cookie jar and transient-retry policy (discovery.py
+/// visited-URL dedup and transient-retry policy (discovery.py
 /// `RequestContext`; design §6.2/§9).
 pub struct RequestContext {
     fetcher: Box<dyn Fetcher>,
@@ -478,8 +242,6 @@ pub struct RequestContext {
     pub visited: HashSet<String>,
     pub responses: HashMap<String, FetchResponse>,
     pub last_request: HashMap<String, Instant>,
-    /// Cookies captured from responses and re-sent to matching hosts.
-    pub cookies: CookieJar,
 }
 
 impl RequestContext {
@@ -503,7 +265,6 @@ impl RequestContext {
             visited: HashSet::new(),
             responses: HashMap::new(),
             last_request: HashMap::new(),
-            cookies: CookieJar::default(),
         }
     }
 
@@ -624,7 +385,10 @@ impl RequestContext {
             url,
             hosts,
             Some("application/x-www-form-urlencoded"),
-            encode_form(fields).into_bytes(),
+            url::form_urlencoded::Serializer::new(String::new())
+                .extend_pairs(fields)
+                .finish()
+                .into_bytes(),
         )
     }
 
@@ -717,7 +481,10 @@ impl RequestContext {
         content_type: Option<&str>,
     ) -> Result<FetchResponse> {
         crate::operation::check()?;
-        let host = validate::split_url(url).hostname().unwrap_or_default();
+        let host = url::Url::parse(url)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_owned))
+            .unwrap_or_default();
         let wait = self
             .last_request
             .get(&host)
@@ -731,9 +498,6 @@ impl RequestContext {
         let mut headers: Vec<(String, String)> =
             vec![("Accept".to_string(), "text/html".to_string())];
         headers.extend_from_slice(extra);
-        if let Some(cookie) = self.cookies.cookie_header(url) {
-            headers.push(("Cookie".to_string(), cookie));
-        }
 
         for attempt in 0..2 {
             crate::operation::check()?;
@@ -748,12 +512,10 @@ impl RequestContext {
             let result = self.fetcher.fetch(&request);
             match result {
                 Ok(response) if !is_transient(response.status) => {
-                    self.cookies.store_from_response(url, &response);
                     check_encoding(&response)?;
                     return Ok(response);
                 }
                 Ok(response) => {
-                    self.cookies.store_from_response(url, &response);
                     if attempt == 1 {
                         return Err(invalid("discovery_retry_exhausted"));
                     }
@@ -794,16 +556,26 @@ fn discovery_safe_url(url: &str, hosts: Option<&[String]>) -> Result<String> {
     if url.is_empty() || url != url.trim() || url.chars().any(|c| (c as u32) < 33) {
         return Err(invalid("invalid_discovery_url"));
     }
-    let parsed = validate::split_url(url);
-    let host = parsed.hostname().unwrap_or_default();
+    let parsed = url::Url::parse(url).map_err(|_| invalid("invalid_discovery_url"))?;
+    let host = parsed.host_str().unwrap_or_default().to_string();
+    let authority = url
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or_default();
+    let raw_authority = authority.split(['/', '?', '#']).next().unwrap_or_default();
+    let raw_host = raw_authority
+        .rsplit('@')
+        .next()
+        .unwrap_or_default()
+        .split(':')
+        .next()
+        .unwrap_or_default();
     // `ipaddress.ip_address` on the parsed hostname; IPv4 dotted-quad and
     // bracketed IPv6 are both rejected as literal hosts.
     if host.contains(':') || is_ipv4_literal(&host) {
         return Err(invalid("invalid_discovery_host"));
     }
-    let port = parsed
-        .port()
-        .map_err(|_| invalid("invalid_discovery_url"))?;
+    let port = parsed.port();
     let valid_host = !host.is_empty()
         && host
             .bytes()
@@ -814,12 +586,13 @@ fn discovery_safe_url(url: &str, hosts: Option<&[String]>) -> Result<String> {
         && !host.ends_with('.')
         && !host.contains("..")
         && host.bytes().any(|b| b.is_ascii_lowercase());
-    let credentials = parsed.username().is_some_and(|user| !user.is_empty())
+    let credentials = !parsed.username().is_empty()
         || parsed
             .password()
             .is_some_and(|password| !password.is_empty());
     let host_allowed = hosts.is_none_or(|list| list.iter().any(|allowed| allowed == &host));
-    if parsed.scheme != "https"
+    if parsed.scheme() != "https"
+        || !raw_host.eq_ignore_ascii_case(&host)
         || !valid_host
         || credentials
         || !matches!(port, None | Some(443))
@@ -1202,86 +975,6 @@ mod tests {
     }
 
     #[test]
-    fn cookie_is_captured_and_resent_across_a_redirect() {
-        let fake = new_fake();
-        let mut redirect = ok(302, b"");
-        redirect.location = Some("https://example.com/gate".to_string());
-        redirect.headers.push((
-            "Set-Cookie".to_string(),
-            "PHPSESSID=abc; Path=/".to_string(),
-        ));
-        fake.push(redirect);
-        fake.push(ok(200, b"gate"));
-
-        let mut ctx = context(&fake, Duration::ZERO);
-        ctx.fetch("https://example.com/start", &hosts()).unwrap();
-
-        let calls = fake.calls();
-        assert_eq!(calls.len(), 2);
-        assert!(!calls[0].headers.iter().any(|(name, _)| name == "Cookie"));
-        assert!(calls[1]
-            .headers
-            .iter()
-            .any(|(name, value)| name == "Cookie" && value == "PHPSESSID=abc"));
-    }
-
-    #[test]
-    fn cookie_persists_across_requests_and_is_host_scoped() {
-        let fake = new_fake();
-        let mut first = ok(200, b"a");
-        first.headers.push((
-            "Set-Cookie".to_string(),
-            "PHPSESSID=abc; Path=/".to_string(),
-        ));
-        fake.push(first);
-        fake.push(ok(200, b"b"));
-        fake.push(ok(200, b"c"));
-
-        let hosts = vec!["example.com".to_string(), "other.example".to_string()];
-        let mut ctx = context(&fake, Duration::ZERO);
-        ctx.fetch("https://example.com/a", &hosts).unwrap();
-        ctx.fetch("https://example.com/b", &hosts).unwrap();
-        ctx.fetch("https://other.example/c", &hosts).unwrap();
-
-        let calls = fake.calls();
-        assert!(calls[1]
-            .headers
-            .iter()
-            .any(|(name, value)| name == "Cookie" && value == "PHPSESSID=abc"));
-        assert!(!calls[2].headers.iter().any(|(name, _)| name == "Cookie"));
-    }
-
-    #[test]
-    fn max_age_zero_deletes_cookie() {
-        let fake = new_fake();
-        let mut first = ok(200, b"a");
-        first.headers.push((
-            "Set-Cookie".to_string(),
-            "PHPSESSID=abc; Path=/".to_string(),
-        ));
-        fake.push(first);
-        let mut second = ok(200, b"b");
-        second.headers.push((
-            "Set-Cookie".to_string(),
-            "PHPSESSID=; Max-Age=0; Path=/".to_string(),
-        ));
-        fake.push(second);
-        fake.push(ok(200, b"c"));
-
-        let mut ctx = context(&fake, Duration::ZERO);
-        ctx.fetch("https://example.com/a", &hosts()).unwrap();
-        ctx.fetch("https://example.com/b", &hosts()).unwrap();
-        ctx.fetch("https://example.com/c", &hosts()).unwrap();
-
-        let calls = fake.calls();
-        assert!(calls[1]
-            .headers
-            .iter()
-            .any(|(name, value)| name == "Cookie" && value == "PHPSESSID=abc"));
-        assert!(!calls[2].headers.iter().any(|(name, _)| name == "Cookie"));
-    }
-
-    #[test]
     fn post_request_carries_method_body_and_content_type() {
         let fake = new_fake();
         fake.push(ok(200, b"localized"));
@@ -1466,7 +1159,12 @@ mod tests {
     fn local_fetcher() -> ReqwestFetcher {
         let mut fetcher = ReqwestFetcher::new().unwrap();
         // Test server only; production keeps its existing proxy policy.
-        fetcher.client = Client::builder().no_proxy().build().unwrap();
+        fetcher.client = Client::builder()
+            .no_proxy()
+            .redirect(Policy::none())
+            .cookie_store(true)
+            .build()
+            .unwrap();
         fetcher
     }
 
@@ -1480,6 +1178,121 @@ mod tests {
                 break;
             }
         }
+    }
+
+    #[test]
+    fn real_transport_cookie_redirect_deletion_and_isolation() {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for response in [
+                "HTTP/1.1 302 Found\r\nLocation: /next\r\nSet-Cookie: session=abc; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 200 OK\r\nSet-Cookie: session=; Max-Age=0; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            ] {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut request = String::new();
+                let mut reader = BufReader::new(&mut socket);
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" { break; }
+                    request.push_str(&line);
+                }
+                requests.push(request.to_ascii_lowercase());
+                socket.write_all(response.as_bytes()).unwrap();
+            }
+            requests
+        });
+        let fetcher = local_fetcher();
+        assert_eq!(
+            fetcher
+                .fetch(&local_request(format!("{base}/start")))
+                .unwrap()
+                .status,
+            302
+        );
+        fetcher
+            .fetch(&local_request(format!("{base}/next")))
+            .unwrap();
+        fetcher
+            .fetch(&local_request(format!("{base}/after")))
+            .unwrap();
+        local_fetcher()
+            .fetch(&local_request(format!("{base}/isolated")))
+            .unwrap();
+        let requests = server.join().unwrap();
+        assert!(!requests[0].contains("cookie:"));
+        assert!(requests[1].contains("cookie: session=abc"));
+        assert!(!requests[2].contains("cookie:"));
+        assert!(!requests[3].contains("cookie:"));
+    }
+
+    #[test]
+    fn form_roundtrips_through_real_transport() {
+        use std::{
+            io::{BufRead, BufReader, Read, Write},
+            net::TcpListener,
+        };
+        struct Loopback {
+            fetcher: ReqwestFetcher,
+            url: String,
+        }
+        impl Fetcher for Loopback {
+            fn fetch(&self, request: &FetchRequest) -> Result<FetchResponse> {
+                let mut request = request.clone();
+                request.url.clone_from(&self.url);
+                self.fetcher.fetch(&request)
+            }
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&mut socket);
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            url::form_urlencoded::parse(&body)
+                .into_owned()
+                .collect::<Vec<_>>()
+        });
+        let mut context = RequestContext::with_settings(
+            Box::new(Loopback {
+                fetcher: local_fetcher(),
+                url,
+            }),
+            Duration::ZERO,
+        );
+        let fields = vec![
+            ("lang".to_string(), "简体 中文~".to_string()),
+            ("lang".to_string(), "en".to_string()),
+        ];
+        context
+            .fetch_form("https://example.com/", &hosts(), &fields)
+            .unwrap();
+        assert_eq!(server.join().unwrap(), fields);
     }
 
     #[test]

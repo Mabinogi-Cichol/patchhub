@@ -412,14 +412,77 @@ fn malformed_values_css_and_script_errors_are_explicit() {
 }
 
 #[test]
-fn network_reuses_domain_redirect_cookie_form_and_encoding_policy() {
+fn network_cookie_form_uses_real_transport() {
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        net::TcpListener,
+    };
+    struct Loopback {
+        fetcher: crate::sources::http::ReqwestFetcher,
+        url: String,
+    }
+    impl Fetcher for Loopback {
+        fn fetch(&self, request: &FetchRequest) -> std::io::Result<FetchResponse> {
+            let mut local = request.clone();
+            local.url.clone_from(&self.url);
+            self.fetcher.fetch(&local)
+        }
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let mut requests = Vec::new();
+        for response in [
+            "HTTP/1.1 200 OK\r\nSet-Cookie: lang=zh; Path=/\r\nContent-Length: 4\r\nConnection: close\r\n\r\nform",
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+        ] {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&mut socket);
+            let mut headers = String::new();
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" { break; }
+                if let Some((name, value)) = line.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") { length = value.trim().parse().unwrap(); }
+                }
+                headers.push_str(&line.to_ascii_lowercase());
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            requests.push((headers, body));
+            socket.write_all(response.as_bytes()).unwrap();
+        }
+        requests
+    });
+    let fetcher = crate::sources::http::ReqwestFetcher::new().unwrap();
+    let mut ctx =
+        RequestContext::with_settings(Box::new(Loopback { fetcher, url }), Duration::ZERO);
+    let result = invoke::<Json>(r#"return {run=function(ctx)
+        assert(ctx.get('https://www.kaguragames.com/').text == 'form')
+        return ctx.form('https://www.kaguragames.com/select', {{'lang', '简体 中文~'}, {'lang', 'en'}}).text
+    end}"#, "run", &rule(), &Json::Null, &mut ctx, Arc::new(AtomicBool::new(false)), &mut Vec::new()).unwrap();
+    assert_eq!(result.value, "ok");
+    let requests = server.join().unwrap();
+    assert!(requests[1].0.contains("cookie: lang=zh"));
+    let fields = url::form_urlencoded::parse(&requests[1].1)
+        .into_owned()
+        .collect::<Vec<_>>();
+    assert_eq!(
+        fields,
+        [
+            ("lang".into(), "简体 中文~".into()),
+            ("lang".into(), "en".into())
+        ]
+    );
+}
+
+#[test]
+fn network_reuses_domain_redirect_form_and_encoding_policy() {
     let fake = Arc::new(FakeFetcher::new());
     let base = "https://www.kaguragames.com/";
-    let mut first = response("form", base);
-    first
-        .headers
-        .push(("Set-Cookie".into(), "lang=zh; Path=/".into()));
-    fake.push(first);
+    fake.push(response("form", base));
     fake.push(FetchResponse {
         status: 302,
         location: Some("/done".into()),
@@ -437,10 +500,6 @@ fn network_reuses_domain_redirect_cookie_form_and_encoding_policy() {
         calls[1].body.as_deref(),
         Some(b"lang=%E7%AE%80%E4%BD%93+%E4%B8%AD%E6%96%87&lang=en".as_slice())
     );
-    assert!(calls[1]
-        .headers
-        .iter()
-        .any(|(key, value)| key == "Cookie" && value == "lang=zh"));
     assert_eq!(calls[2].method, "GET");
     let fake = Arc::new(FakeFetcher::new());
     let error = execute(

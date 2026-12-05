@@ -4,8 +4,7 @@
 //! The registry owns the [`SourceStore`]; read paths never create state, and
 //! mutations persist through the store's short lock + revision primitive.
 //! Published [`SourceIndex`] snapshots and persisted [`GameMatchRecord`]s are
-//! loaded lazily (or preloaded for an immutable snapshot); the legacy per-game
-//! cache/discovery trees are only read by the one-time v1 → v2 migration.
+//! loaded lazily (or preloaded for an immutable snapshot).
 
 use super::index;
 use super::matching;
@@ -45,8 +44,6 @@ pub struct SourceRegistry {
     indexes: BTreeMap<String, SourceIndex>,
     /// Persisted match records, keyed by AppID.
     matches: BTreeMap<u32, GameMatchRecord>,
-    /// Diagnostics surfaced by the one-time v1 → v2 migration.
-    diagnostics: Vec<Diagnostic>,
     clock: Box<dyn Clock>,
     frozen_snapshot: bool,
 }
@@ -80,7 +77,6 @@ impl SourceRegistry {
             status: BTreeMap::new(),
             indexes: BTreeMap::new(),
             matches: BTreeMap::new(),
-            diagnostics: Vec::new(),
             clock,
             frozen_snapshot: false,
         };
@@ -123,9 +119,9 @@ impl SourceRegistry {
         self.revision
     }
 
-    /// Diagnostics raised by the one-time legacy migration (empty otherwise).
+    /// Diagnostics raised while loading the current read model.
     pub fn diagnostics(&self) -> &[Diagnostic] {
-        &self.diagnostics
+        &[]
     }
 
     pub fn rules(&self) -> &[SourceRule] {
@@ -199,7 +195,6 @@ impl SourceRegistry {
         self.status.clear();
         self.indexes.clear();
         self.matches.clear();
-        self.diagnostics = self.store.migration_diagnostics().to_vec();
 
         for rule in &self.rules {
             if let Ok(Some(status)) = self.store.load_status(&rule.id) {

@@ -507,107 +507,19 @@ fn racing_first_imports_with_same_host_assign_distinct_auto_ids() {
 }
 
 #[test]
-fn old_schema3_settings_upgrade_smoothly_and_legacy_scripts_keep_working() {
+fn old_settings_schema_is_rejected_without_rewriting_user_scripts() {
     let state = tempfile::tempdir().unwrap();
     let sources = Sources::open(state.path()).unwrap();
-    let root = sources.store().paths().root().to_owned();
     let path = sources.store().paths().settings();
-    let legacy_code =
-        r#"return { collect_index = function() return { entries = {}, complete = true } end }"#;
-    let legacy_desc = validate_code("legacy-custom", 1, legacy_code.as_bytes()).unwrap();
-
-    let mut old: Value = serde_json::from_slice(&bytes(&sources)).unwrap();
-    old["schema_version"] = json!(3);
-    old["revision"] = json!(9);
-    old["names"] = json!({ "patchmoe": "My publisher" });
-    old["added"] = json!([
-        {
-            "id": "legacy-custom",
-            "name": "Legacy Custom Display",
-            "adapter": "lua",
-            "role": "publisher",
-            "discovery_only": false,
-            "priority": 50,
-            "enabled": true,
-            "pages": ["https://legacy.example/list"],
-            "page_hosts": ["legacy.example"],
-            "download_hosts": ["dl.legacy.example"],
-            "root_layout": "game_root",
-            "url": "https://legacy.example/old",
-            "language": "en",
-            "table_id": "t1",
-            "columns": { "title": 0, "download": 1 },
-            "script": legacy_desc,
-        },
-        {
-            "id": "retired-table",
-            "name": "Old Table",
-            "adapter": "table_html",
-            "role": "publisher",
-            "discovery_only": false,
-            "priority": 100,
-            "enabled": true,
-            "pages": ["https://retired.example/"],
-            "page_hosts": ["retired.example"],
-            "download_hosts": ["dl.retired.example"],
-        }
-    ]);
-    old["script_sources"] = json!({ "legacy-custom": legacy_code });
-    fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
-
-    // A stale invalid v1 cache must NOT rerun v1->v2 migration when schema_json == 2.
-    fs::create_dir(root.join("cache")).unwrap();
-    fs::write(root.join("cache/patchmoe.json"), b"not a legacy cache").unwrap();
-
-    // Readonly snapshot migrates schema<=3 rules in memory without touching disk.
-    let before = tree(state.path());
-    let snap = SourceSnapshot::load(state.path(), &[], 1).unwrap().unwrap();
-    assert_eq!(tree(state.path()), before);
-    let legacy_doc = snap.get_script_source("legacy-custom").unwrap();
-    assert_eq!(legacy_doc.name, "Legacy Custom Display");
-    assert!(legacy_doc.rule.official_title_match);
-    assert!(snap.get_script_source("retired-table").is_err());
-
-    // Normal open upgrades settings to schema 4 and keeps legacy script usable.
-    let mut reopened = Sources::open(state.path()).unwrap();
-    assert_eq!(reopened.settings_revision(), 9);
-    let settings = reopened.store().settings().unwrap();
-    assert_eq!(settings.schema_version, SOURCE_SETTINGS_SCHEMA_VERSION);
-    assert_eq!(settings.names["patchmoe"], "My publisher");
-    assert_eq!(settings.names["legacy-custom"], "Legacy Custom Display");
-    assert_eq!(settings.added.len(), 1);
-    assert!(settings.added[0].official_title_match);
-    assert_eq!(
-        reopened.get_script_source("legacy-custom").unwrap().code,
-        legacy_code
-    );
-    assert_eq!(
-        fs::read(root.join("cache/patchmoe.json")).unwrap(),
-        b"not a legacy cache"
-    );
-
-    // Re-opening is idempotent.
-    let after = tree(state.path());
-    Sources::open(state.path()).unwrap();
-    assert_eq!(tree(state.path()), after);
-
-    // Editing a legacy source requires `meta` and rejects scripts without it cleanly.
-    let err = reopened
-        .import_script_source(Some("legacy-custom"), 1, legacy_code)
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("invalid_source_meta"), "{err}");
-    assert_eq!(
-        reopened.get_script_source("legacy-custom").unwrap().code,
-        legacy_code
-    );
-
-    // Providing valid `meta` succeeds while preserving the user's migrated display name.
-    let upgraded = reopened
-        .import_script_source(Some("legacy-custom"), 1, CODE)
-        .unwrap();
-    assert_eq!(upgraded.rule.id, "legacy-custom");
-    assert_eq!(upgraded.name, "Legacy Custom Display");
+    let mut settings: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    settings["schema_version"] = json!(3);
+    settings["script_sources"] = json!({"patchmoe": "-- user override\nreturn {}\n"});
+    let before = serde_json::to_vec(&settings).unwrap();
+    fs::write(&path, &before).unwrap();
+    drop(sources);
+    let error = Sources::open(state.path()).err().unwrap();
+    assert_eq!(error.to_string(), "invalid_source_schema");
+    assert_eq!(fs::read(&path).unwrap(), before);
 }
 
 #[test]

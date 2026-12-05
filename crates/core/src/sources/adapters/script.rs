@@ -753,7 +753,9 @@ fn execute<T: DeserializeOwned>(
                 "browser_form",
                 scope.create_function(|lua, (url, fields): (String, Value)| {
                     let fields: Vec<(String, String)> = from_value(lua, fields)?;
-                    let body = super::super::http::encode_form(&fields);
+                    let body = url::form_urlencoded::Serializer::new(String::new())
+                        .extend_pairs(&fields)
+                        .finish();
                     let fetched = network
                         .borrow()
                         .fetch_browser(

@@ -1,17 +1,13 @@
 //! Backup-only inventory and cleanup; journals never grant or restrict deletion.
 use super::{
-    cache::Node,
+    cache::{self, tree, Node},
     cache_lock::CacheLock,
     outcome::{CleanupErrorCode, CleanupFailure, CleanupStatus},
     service::ValidatedHostContext,
 };
 use crate::projection::DomainError;
 use serde::{Deserialize, Serialize};
-use std::{
-    ffi::{OsStr, OsString},
-    io,
-    path::{Path, PathBuf},
-};
+use std::{ffi::OsStr, io, path::Path};
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 pub struct BackupInventory {
@@ -39,9 +35,9 @@ impl<'a> BackupService<'a> {
         let mut scan = Scan::default();
         self.scan(false, None, &mut scan);
         Ok(BackupInventory {
-            total_bytes: scan.bytes,
-            files: scan.files,
-            failures: scan.failures,
+            total_bytes: scan.tree.bytes,
+            files: scan.tree.files,
+            failures: scan.tree.failures,
         })
     }
     pub fn cleanup(&self) -> Result<BackupCleanupResult, DomainError> {
@@ -50,23 +46,24 @@ impl<'a> BackupService<'a> {
         let mut scan = Scan::default();
         self.scan(true, Some(&lock), &mut scan);
         Ok(BackupCleanupResult {
-            status: if scan.files == 0
+            status: if scan.tree.files == 0
                 && scan
+                    .tree
                     .failures
                     .iter()
                     .any(|f| f.code == CleanupErrorCode::InstallerBusy)
             {
                 CleanupStatus::Busy
-            } else if scan.failed == 0 {
+            } else if scan.tree.failure_count == 0 {
                 CleanupStatus::Completed
-            } else if scan.files > 0 {
+            } else if scan.tree.files > 0 {
                 CleanupStatus::Partial
             } else {
                 CleanupStatus::Failed
             },
-            removed_bytes: scan.bytes,
-            removed_files: scan.files,
-            failures: scan.failures,
+            removed_bytes: scan.tree.bytes,
+            removed_files: scan.tree.files,
+            failures: scan.tree.failures,
         })
     }
     fn scan(&self, delete: bool, lock: Option<&CacheLock>, scan: &mut Scan) {
@@ -120,15 +117,12 @@ fn collect_jobs(store: Node, roots: &mut Vec<(Node, Node)>, scan: &mut Scan) {
 }
 #[derive(Default)]
 struct Scan {
-    bytes: u64,
-    files: u64,
-    failed: u64,
-    failures: Vec<CleanupFailure>,
+    tree: tree::TreeWalk,
 }
 impl Scan {
     fn root(&mut self, path: &Path) -> Option<Node> {
         match Node::absolute(path) {
-            Ok(n) => Some(n),
+            Ok(node) => Some(node),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => {
                 self.fail(path, &e);
@@ -137,23 +131,7 @@ impl Scan {
         }
     }
     fn fail(&mut self, path: &Path, e: &io::Error) {
-        self.failed += 1;
-        let code = if e.to_string() == "installer_busy"
-            || e.kind() == io::ErrorKind::WouldBlock
-            || (cfg!(windows) && e.raw_os_error() == Some(32))
-            || e.raw_os_error() == fs2::lock_contended_error().raw_os_error()
-        {
-            CleanupErrorCode::InstallerBusy
-        } else if e.to_string().contains("cleanup_linked_path") || e.raw_os_error() == Some(40) {
-            CleanupErrorCode::CleanupLinkedPath
-        } else {
-            CleanupErrorCode::CleanupFailed
-        };
-        let f = CleanupFailure {
-            code,
-            detail: DomainError::new("", format!("{}: {e}", path.display())).detail,
-        };
-        self.failures.push(f);
+        self.tree.fail(cache::failure(path, e));
     }
 }
 fn children(node: &Node, scan: &mut Scan, mut action: impl FnMut(&Node, &mut Scan)) {
@@ -199,163 +177,26 @@ fn jobs(root: &Node, delete: bool, lock: Option<&CacheLock>, scan: &mut Scan) {
         }
     });
 }
-enum MaterialEntry {
-    File {
-        node: Node,
-        path: PathBuf,
-        bytes: u64,
-    },
-    Dir {
-        node: Node,
-        name: OsString,
-        path: PathBuf,
-    },
-}
-/// Opens one backup entry and validates the sweep lock before touching it.
-fn open_material(
-    parent: &Node,
-    name: &OsStr,
-    delete: bool,
-    lock: Option<&CacheLock>,
-    scan: &mut Scan,
-) -> Option<MaterialEntry> {
-    let path = parent.path().join(name);
-    if let Some(lock) = lock {
-        if let Err(e) = lock.validate().map_err(io::Error::other) {
-            scan.fail(&path, &e);
-            return None;
-        }
-    }
-    let node = match parent.child(name, delete) {
+fn material(parent: &Node, name: &OsStr, delete: bool, lock: Option<&CacheLock>, scan: &mut Scan) {
+    let check_lock = || {
+        lock.map(CacheLock::validate)
+            .transpose()
+            .map(|_| ())
+            .map_err(io::Error::other)
+    };
+    let node = match check_lock().and_then(|()| parent.child(name, delete)) {
         Ok(node) => node,
         Err(e) => {
-            scan.fail(&path, &e);
-            return None;
+            scan.fail(&parent.path().join(name), &e);
+            return;
         }
     };
-    match node.metadata() {
-        Ok(meta) if meta.is_dir() => Some(MaterialEntry::Dir {
-            node,
-            name: name.to_os_string(),
-            path,
-        }),
-        Ok(meta) => Some(MaterialEntry::File {
-            node,
-            path,
-            bytes: meta.len(),
-        }),
-        Err(e) => {
-            scan.fail(&path, &e);
-            None
-        }
-    }
-}
-fn count_file(
-    node: Node,
-    parent: &Node,
-    name: &OsStr,
-    path: &Path,
-    bytes: u64,
-    delete: bool,
-    scan: &mut Scan,
-) {
-    let result = (|| -> io::Result<()> {
-        scan.bytes
-            .checked_add(bytes)
-            .ok_or_else(|| io::Error::other("cleanup_size_overflow"))?;
-        let bytes = if delete {
-            node.remove_empty(parent, name)?
-        } else {
-            bytes
-        };
-        let total = scan
-            .bytes
-            .checked_add(bytes)
-            .ok_or_else(|| io::Error::other("cleanup_size_overflow"))?;
-        scan.bytes = total;
-        scan.files += 1;
-        Ok(())
-    })();
-    if let Err(e) = result {
-        scan.fail(path, &e);
-    }
-}
-/// One backup directory awaiting post-order teardown. `node` is also the parent
-/// handle for the level below, so a local stack is enough to carry depth.
-struct MaterialFrame {
-    node: Node,
-    name: OsString,
-    path: PathBuf,
-    names: Vec<OsString>,
-    index: usize,
-    loaded: bool,
-}
-fn finish_dir(frame: MaterialFrame, parent: &Node, delete: bool, scan: &mut Scan) {
-    if !delete {
-        return;
-    }
-    let result = (|| -> io::Result<()> {
-        if frame.node.names()?.is_empty() {
-            frame.node.remove_empty(parent, &frame.name)?;
-        }
-        Ok(())
-    })();
-    if let Err(e) = result {
-        scan.fail(&frame.path, &e);
-    }
-}
-fn material(parent: &Node, name: &OsStr, delete: bool, lock: Option<&CacheLock>, scan: &mut Scan) {
-    let mut stack: Vec<MaterialFrame> = Vec::new();
-    match open_material(parent, name, delete, lock, scan) {
-        Some(MaterialEntry::File { node, path, bytes }) => {
-            count_file(node, parent, name, &path, bytes, delete, scan);
-        }
-        Some(MaterialEntry::Dir { node, name, path }) => {
-            stack.push(MaterialFrame {
-                node,
-                name,
-                path,
-                names: Vec::new(),
-                index: 0,
-                loaded: false,
-            });
-        }
-        None => return,
-    }
-    while let Some(last) = stack.len().checked_sub(1) {
-        if !stack[last].loaded {
-            stack[last].loaded = true;
-            match stack[last].node.names() {
-                Ok(names) => stack[last].names = names,
-                Err(e) => {
-                    let frame = stack.pop().unwrap();
-                    scan.fail(&frame.path, &e);
-                    continue;
-                }
-            }
-        }
-        if stack[last].index < stack[last].names.len() {
-            let child = stack[last].names[stack[last].index].clone();
-            stack[last].index += 1;
-            match open_material(&stack[last].node, &child, delete, lock, scan) {
-                Some(MaterialEntry::File { node, path, bytes }) => {
-                    count_file(node, &stack[last].node, &child, &path, bytes, delete, scan);
-                }
-                Some(MaterialEntry::Dir { node, name, path }) => stack.push(MaterialFrame {
-                    node,
-                    name,
-                    path,
-                    names: Vec::new(),
-                    index: 0,
-                    loaded: false,
-                }),
-                None => {}
-            }
-            continue;
-        }
-        let frame = stack.pop().unwrap();
-        let up = stack.last().map(|f| &f.node).unwrap_or(parent);
-        finish_dir(frame, up, delete, scan);
+    if delete {
+        tree::remove_open(node, parent, name, true, &mut scan.tree, |_, _, _| {
+            check_lock().map(|()| true)
+        });
+    } else {
+        tree::inspect_open(node, &mut scan.tree, |_, _, _| Ok(true));
     }
 }
 
@@ -369,9 +210,9 @@ mod tests {
         for _ in 0..600 {
             scan.fail(Path::new("jobs"), &io::Error::other("cleanup_failed"));
         }
-        assert_eq!(scan.failures.len(), 600);
-        assert_eq!(scan.failed, 600);
-        assert!(scan.failures.iter().all(|failure| !failure
+        assert_eq!(scan.tree.failures.len(), 600);
+        assert_eq!(scan.tree.failure_count, 600);
+        assert!(scan.tree.failures.iter().all(|failure| !failure
             .detail
             .as_deref()
             .unwrap_or("")

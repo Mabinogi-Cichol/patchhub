@@ -197,59 +197,19 @@ fn yozakura_matches_english_steam_names_and_keeps_each_download() {
 }
 
 #[test]
-fn legacy_user_override_still_loads_and_deleting_it_restores_the_bundle() {
+fn old_settings_schema_is_rejected_without_rewriting_user_scripts() {
     let state = tempfile::tempdir().unwrap();
     let sources = Sources::open(state.path()).unwrap();
-    let document = sources.get_script_source("patchmoe").unwrap();
-    let code = "-- user override\nreturn {}\n";
-    let descriptor = sources::script::validate_code("patchmoe", 1, code.as_bytes()).unwrap();
     let path = sources.store().paths().settings();
     let mut settings: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     settings["schema_version"] = json!(3);
-    settings["added"] = json!([{
-        "id": document.rule.id,
-        "name": "旧版用户覆盖",
-        "adapter": "lua",
-        "role": "publisher",
-        "discovery_only": false,
-        "priority": document.rule.priority,
-        "enabled": true,
-        "pages": document.rule.pages,
-        "page_hosts": document.rule.page_hosts,
-        "download_hosts": document.rule.download_hosts,
-        "root_layout": "game_root",
-        "script": descriptor,
-    }]);
-    settings["script_sources"] = json!({"patchmoe": code});
-    fs::write(&path, serde_json::to_vec(&settings).unwrap()).unwrap();
+    settings["script_sources"] = json!({"patchmoe": "-- user override\nreturn {}\n"});
+    let before = serde_json::to_vec(&settings).unwrap();
+    fs::write(&path, &before).unwrap();
     drop(sources);
-
-    // An older settings file keeps its user override: it stays readable and editable.
-    let mut sources = Sources::open(state.path()).unwrap();
-    assert_eq!(sources.get_script_source("patchmoe").unwrap().code, code);
-    let summary = sources
-        .registry()
-        .list_sources()
-        .into_iter()
-        .find(|s| s.rule.id == "patchmoe")
-        .unwrap();
-    assert_eq!(summary.origin, "added");
-    assert_eq!(summary.name, "旧版用户覆盖");
-    assert!(summary.rule.official_title_match);
-    // Deleting the user rule restores the bundled definition.
-    sources.registry_mut().remove_source("patchmoe").unwrap();
-    assert_eq!(
-        sources.get_script_source("patchmoe").unwrap().sha256,
-        builtin::document("patchmoe").unwrap().sha256
-    );
-    let summary = sources
-        .registry()
-        .list_sources()
-        .into_iter()
-        .find(|s| s.rule.id == "patchmoe")
-        .unwrap();
-    assert_eq!(summary.origin, "builtin");
-    assert_eq!(summary.name, "Shiravune");
+    let error = Sources::open(state.path()).err().unwrap();
+    assert_eq!(error.to_string(), "invalid_source_schema");
+    assert_eq!(fs::read(&path).unwrap(), before);
 }
 
 #[test]

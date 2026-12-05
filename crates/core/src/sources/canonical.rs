@@ -19,7 +19,6 @@
 //! sorted, but the encoder sorts explicitly so key order never depends on the
 //! backend.
 
-use super::validate::split_url;
 use super::{invalid, Result};
 use sha2::{Digest, Sha256};
 
@@ -125,82 +124,41 @@ fn write_string(out: &mut Vec<u8>, text: &str) {
 /// Lowercase the authority, preserve the port and raw path, and remove fragments.
 /// Query parameters are dropped for callers that only need the path.
 pub fn canonical_url(url: &str) -> String {
-    let parsed = split_url(url);
-    urlunsplit(
-        &parsed.scheme,
-        &parsed.netloc.to_lowercase(),
-        &parsed.path,
-        "",
-        "",
-    )
+    canonical_page(url, false)
 }
 
 /// Normalize a source page while retaining the query selected by the script.
 pub fn canonical_page_url(url: &str) -> String {
-    let parsed = split_url(url);
-    urlunsplit(
-        &parsed.scheme,
-        &parsed.netloc.to_lowercase(),
-        &parsed.path,
-        &parsed.query,
-        "",
-    )
+    canonical_page(url, true)
 }
 
-fn urlunsplit(scheme: &str, netloc: &str, path: &str, query: &str, fragment: &str) -> String {
-    let mut url = path.to_string();
-    if !netloc.is_empty()
-        || (!scheme.is_empty() && scheme_uses_netloc(scheme) && !url.starts_with("//"))
+fn canonical_page(input: &str, keep_query: bool) -> String {
+    // Preserve the raw authority and path: they are part of persisted identity keys.
+    let without_fragment = input.split('#').next().unwrap_or_default();
+    let without_query = if keep_query {
+        without_fragment
+    } else {
+        without_fragment.split('?').next().unwrap_or_default()
+    };
+    let without_query = if without_query
+        .split_once('?')
+        .is_some_and(|(_, query)| query.is_empty())
     {
-        if !url.is_empty() && !url.starts_with('/') {
-            url.insert(0, '/');
-        }
-        url = format!("//{netloc}{url}");
+        without_query.strip_suffix('?').unwrap_or(without_query)
+    } else {
+        without_query
+    };
+    if let Some((scheme, rest)) = without_query.split_once("://") {
+        let end = rest.find(['/', '?']).unwrap_or(rest.len());
+        format!(
+            "{}://{}{}",
+            scheme.to_ascii_lowercase(),
+            rest[..end].to_lowercase(),
+            &rest[end..]
+        )
+    } else {
+        without_query.to_string()
     }
-    if !scheme.is_empty() {
-        url = format!("{scheme}:{url}");
-    }
-    if !query.is_empty() {
-        url.push('?');
-        url.push_str(query);
-    }
-    if !fragment.is_empty() {
-        url.push('#');
-        url.push_str(fragment);
-    }
-    url
-}
-
-/// `urllib.parse.uses_netloc`, restricted to the schemes this subsystem handles.
-fn scheme_uses_netloc(scheme: &str) -> bool {
-    matches!(
-        scheme,
-        "" | "http"
-            | "https"
-            | "ftp"
-            | "gopher"
-            | "nntp"
-            | "telnet"
-            | "imap"
-            | "wais"
-            | "file"
-            | "mms"
-            | "shttp"
-            | "snews"
-            | "prospero"
-            | "rtsp"
-            | "rtspu"
-            | "rsync"
-            | "svn"
-            | "svn+ssh"
-            | "sftp"
-            | "nfs"
-            | "git"
-            | "git+ssh"
-            | "ws"
-            | "wss"
-            | "itms-services"
-    )
 }
 
 /// `"candidate-" + sha256(canonical_bytes(identity))[:24]` (contract §1.2).
@@ -270,6 +228,18 @@ mod tests {
         assert_eq!(
             canonical_url("https://Example.COM/Game/?q=1#frag"),
             "https://example.com/Game/"
+        );
+    }
+
+    #[test]
+    fn canonical_url_preserves_raw_identity_parts() {
+        assert_eq!(
+            canonical_page_url("https://Example.COM:443/a/../b/%7E?q=1#f"),
+            "https://example.com:443/a/../b/%7E?q=1"
+        );
+        assert_eq!(
+            canonical_url("https://example.com:443"),
+            "https://example.com:443"
         );
     }
 
