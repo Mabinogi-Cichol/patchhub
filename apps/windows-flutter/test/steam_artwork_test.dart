@@ -110,6 +110,24 @@ void main() {
     expect((await store(activeUser: 0).load(42)).cover, custom);
   });
   test(
+    'shares custom art across apps and refreshes the active account',
+    () async {
+      final first = await file('userdata/12/config/grid/42p.png');
+      final next = await file('userdata/99/config/grid/43p.png');
+      var account = 12;
+      final source = SteamArtworkStore(
+        context: () async => {'root': root.path, 'activeUser': account},
+      );
+      expect((await source.load(42)).cover, first);
+      await file('userdata/12/config/grid/43p.png');
+      expect((await source.load(43)).cover, isNull);
+      account = 99;
+      source.refresh();
+      expect((await source.load(42)).cover, isNull);
+      expect((await source.load(43)).cover, next);
+    },
+  );
+  test(
     'ambiguous account uses defaults and refresh sees newly added art',
     () async {
       await file('userdata/12/config/grid/42p.png');

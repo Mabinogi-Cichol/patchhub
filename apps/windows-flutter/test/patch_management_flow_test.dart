@@ -113,8 +113,6 @@ void main() {
       };
       await tester.pumpWidget(PatchHubApp(home: LibraryPage(model: model)));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('查看全部游戏'));
-      await tester.pumpAndSettle();
       await tester.tap(find.text(row.name));
       await tester.pumpAndSettle();
       expect(find.text('概览'), findsNothing);

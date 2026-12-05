@@ -11,7 +11,10 @@ import 'package:patchhub_windows/app.dart';
 import 'package:patchhub_windows/models/app_model.dart';
 import 'package:patchhub_windows/host/core_client.dart';
 import 'package:patchhub_windows/host/core_paths.dart';
+import 'package:patchhub_windows/host/steam_artwork.dart';
+import 'package:patchhub_windows/models/library.dart';
 import 'package:patchhub_windows/pages/library_page.dart';
+import 'package:patchhub_windows/presentation/game_artwork.dart';
 
 class FixtureClient extends CoreClient {
   FixtureClient()
@@ -61,6 +64,290 @@ class FixtureClient extends CoreClient {
 }
 
 void main() {
+  testWidgets('shows scan progress and the empty library on first read', (
+    tester,
+  ) async {
+    final model = _WallFixtureModel();
+    model.snapshot = null;
+    model.scanning = true;
+    await tester.pumpWidget(PatchHubApp(home: LibraryPage(model: model)));
+    await tester.pump();
+    expect(find.text('正在扫描游戏库'), findsOneWidget);
+    final scan = find.widgetWithText(OutlinedButton, '正在扫描');
+    expect(tester.widget<OutlinedButton>(scan).onPressed, isNull);
+    model.finishScan([]);
+    await tester.pumpAndSettle();
+    expect(find.text('未发现已安装游戏'), findsOneWidget);
+    expect(
+      tester
+          .widget<OutlinedButton>(
+            find.widgetWithText(OutlinedButton, '重新扫描游戏库'),
+          )
+          .onPressed,
+      isNotNull,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+    model.dispose();
+  });
+
+  testWidgets('wall searches by original name, localized name and AppID', (
+    tester,
+  ) async {
+    final model = _WallFixtureModel(filler: 4);
+    await tester.pumpWidget(PatchHubApp(home: LibraryPage(model: model)));
+    await tester.pumpAndSettle();
+    expect(find.text('游戏库'), findsOneWidget);
+    expect(find.text('全部游戏  6'), findsOneWidget);
+    expect(find.text('已安装补丁  1'), findsOneWidget);
+    expect(find.text('测试游戏'), findsNWidgets(2));
+    expect(find.text(r'F:\Library-a'), findsOneWidget);
+    expect(find.text(r'F:\Library-b'), findsOneWidget);
+    expect(find.text(r'F:\Library-extra-0'), findsNothing);
+    final search = find.byType(TextField).first;
+    for (final query in ['Original name', '测试游戏', '42']) {
+      await tester.enterText(search, query);
+      await tester.pumpAndSettle();
+      expect(find.text('全部游戏  2'), findsOneWidget);
+      expect(_poster('a'), findsOneWidget);
+      expect(_poster('b'), findsOneWidget);
+    }
+    await tester.tap(find.text('已安装补丁  1'));
+    await tester.pumpAndSettle();
+    expect(_poster('a'), findsOneWidget);
+    expect(_poster('b'), findsNothing);
+    await tester.enterText(search, '不存在');
+    await tester.pumpAndSettle();
+    expect(find.text('没有符合条件的游戏'), findsOneWidget);
+    await tester.tap(find.text('清除搜索'));
+    await tester.pumpAndSettle();
+    expect(_poster('a'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    model.dispose();
+  });
+
+  testWidgets('restores the entry offset and focus after settings and Escape', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1180, 760);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final model = _WallFixtureModel(filler: 25);
+    await tester.pumpWidget(PatchHubApp(home: LibraryPage(model: model)));
+    await tester.pumpAndSettle();
+    final grid = tester.widget<GridView>(find.byType(GridView));
+    expect(
+      (grid.gridDelegate as SliverGridDelegateWithFixedCrossAxisCount)
+          .crossAxisCount,
+      6,
+    );
+    grid.controller!.jumpTo(450);
+    await tester.pumpAndSettle();
+    final entryFocus = _posterFocus(tester, 'extra-6');
+    entryFocus.requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.pumpAndSettle();
+    final back = find.widgetWithText(TextButton, '返回游戏库');
+    expect(tester.widget<TextButton>(back).focusNode!.hasPrimaryFocus, isTrue);
+    expect(
+      tester.getRect(back).bottom,
+      lessThan(tester.getRect(find.byType(TextField).first).top),
+    );
+    await tester.tap(find.widgetWithText(TextButton, '设置'));
+    await tester.pumpAndSettle();
+    expect(back, findsNothing);
+    await tester.tap(find.widgetWithText(TextButton, '返回游戏'));
+    await tester.pumpAndSettle();
+    expect(back, findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(grid.controller!.offset, 450);
+    expect(entryFocus.hasPrimaryFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    final search = find.byType(TextField).first;
+    await tester.enterText(search, '测试游戏');
+    await tester.pumpAndSettle();
+    final edit = tester.widget<EditableText>(find.byType(EditableText).first);
+    edit.controller.value = edit.controller.value.copyWith(
+      composing: const TextRange(start: 0, end: 2),
+    );
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(back, findsOneWidget);
+    edit.controller.clearComposing();
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('全部游戏  2'), findsOneWidget);
+    expect(
+      tester
+          .widget<EditableText>(find.byType(EditableText).first)
+          .focusNode
+          .hasPrimaryFocus,
+      isTrue,
+    );
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    model.dispose();
+  });
+
+  testWidgets('keeps removed details until the active dialog closes', (
+    tester,
+  ) async {
+    final model = _WallFixtureModel();
+    await tester.pumpWidget(PatchHubApp(home: LibraryPage(model: model)));
+    await tester.pumpAndSettle();
+    await tester.tap(_poster('a'));
+    await tester.pumpAndSettle();
+    final library = tester.element(find.byType(LibraryPage));
+    unawaited(
+      showDialog<void>(
+        context: library,
+        builder: (context) => const AlertDialog(title: Text('当前弹窗')),
+      ),
+    );
+    await tester.pumpAndSettle();
+    model.remove('a');
+    await tester.pumpAndSettle();
+    expect(find.text('当前弹窗'), findsOneWidget);
+    expect(find.text('返回游戏库'), findsOneWidget);
+    expect(find.text('该游戏已不在当前游戏库'), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('当前弹窗'), findsNothing);
+    expect(find.text('返回游戏库'), findsNothing);
+    expect(find.text('该游戏已不在当前游戏库'), findsOneWidget);
+    expect(_poster('b'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    model.dispose();
+  });
+
+  testWidgets('flies to the patch cover and returns to the active instance', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1180, 760);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final model = _WallFixtureModel();
+    final artwork = _WallArtwork();
+    Finder cover(Finder parent) => find.descendant(
+      of: parent,
+      matching: find.byWidgetPredicate(
+        (w) => w is GameArtwork && w.kind == ArtworkKind.cover,
+      ),
+    );
+    final art = find.descendant(of: _poster('a'), matching: find.byType(Image));
+    await tester.runAsync(() async {
+      await tester.pumpWidget(
+        PatchHubApp(
+          home: LibraryPage(model: model, artwork: artwork),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await precacheImage(tester.widget<Image>(art).image, tester.element(art));
+    });
+    await tester.pumpAndSettle();
+    final a = tester.getRect(cover(_poster('a')));
+    final b = tester.getRect(cover(_poster('b')));
+    final flight = find.byKey(const ValueKey('library-cover-flight'));
+    final fade = find.byKey(const ValueKey('library-detail-fade'));
+    final slide = find.byKey(const ValueKey('library-sidebar-slide'));
+    await tester.tap(_poster('a'));
+    await tester.pump();
+    await tester.pump();
+    await tester.pump();
+    expect(flight, findsOneWidget);
+    expect(tester.getRect(flight), a);
+    expect(tester.widget<FractionalTranslation>(slide).translation.dx, -1);
+    final detail = tester.getRect(fade);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(tester.getRect(flight).left, greaterThan(a.left));
+    expect(tester.getRect(fade), detail);
+    expect(tester.widget<Opacity>(fade).opacity, inExclusiveRange(0, 1));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(fade), detail);
+    expect(flight, findsNothing);
+    await tester.tap(find.text(r'F:\Library-b'));
+    await tester.pumpAndSettle();
+    final patch = tester.getRect(cover(fade));
+    await tester.tap(find.text('返回游戏库'));
+    await tester.pump();
+    await tester.pump();
+    expect(tester.getRect(flight), patch);
+    await tester.pump(const Duration(milliseconds: 235));
+    expect(tester.getRect(flight).left, closeTo(b.left, 2));
+    expect(tester.getRect(flight).left, isNot(closeTo(a.left, 2)));
+    await tester.pumpAndSettle();
+    expect(_posterFocus(tester, 'a').hasPrimaryFocus, isTrue);
+    expect(flight, findsNothing);
+
+    await tester.tap(_poster('a'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(r'F:\Library-b'));
+    await tester.pumpAndSettle();
+    final installed = find.text('已安装补丁').hitTestable().first;
+    await tester.tap(installed);
+    await tester.pumpAndSettle();
+    expect(cover(fade), findsOneWidget);
+    await tester.tap(find.text('返回游戏库'));
+    await tester.pump();
+    await tester.pump();
+    expect(flight, findsNothing);
+    await tester.pumpAndSettle();
+    expect(_poster('b'), findsNothing);
+    expect(_posterFocus(tester, 'a').hasPrimaryFocus, isTrue);
+
+    await tester.tap(_poster('a'));
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(_poster('a'), findsOneWidget);
+    expect(flight, findsNothing);
+    expect(fade, findsNothing);
+    await tester.tap(_poster('a'));
+    await tester.pump();
+    tester.view.physicalSize = const Size(1700, 1120);
+    tester.view.devicePixelRatio = 2;
+    await tester.pumpAndSettle();
+    expect(flight, findsNothing);
+    expect(cover(fade), findsNothing);
+    expect(
+      tester.widget<FractionalTranslation>(slide).translation,
+      Offset.zero,
+    );
+    await tester.tap(find.text('返回游戏库'));
+    await tester.pump();
+    await tester.pump();
+    expect(flight, findsNothing);
+    await tester.pumpAndSettle();
+    expect(
+      (tester.widget<GridView>(find.byType(GridView)).gridDelegate
+              as SliverGridDelegateWithFixedCrossAxisCount)
+          .crossAxisCount,
+      4,
+    );
+
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    await tester.pump();
+    await tester.tap(_poster('a'));
+    await tester.pump();
+    expect(
+      tester.widget<FractionalTranslation>(slide).translation,
+      Offset.zero,
+    );
+    expect(tester.widget<Opacity>(fade).opacity, 1);
+    await tester.tap(find.text('返回游戏库'));
+    await tester.pumpAndSettle();
+    expect(_posterFocus(tester, 'a').hasPrimaryFocus, isTrue);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    model.dispose();
+  });
+
   for (final systemBrightness in Brightness.values) {
     testWidgets('theme mode icon updates with unchanged $systemBrightness', (
       tester,
@@ -71,8 +358,6 @@ void main() {
       final model = AppModel(client);
       await tester.runAsync(model.initialize);
       await tester.pumpWidget(PatchHubApp(home: LibraryPage(model: model)));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('查看全部游戏'));
       await tester.pumpAndSettle();
       final explicitMode = systemBrightness == Brightness.dark
           ? ThemeMode.dark
@@ -123,34 +408,30 @@ void main() {
       model.dispose();
     });
   }
-  testWidgets(
-    'default matched filter and explicit all choice survive refresh failure',
-    (tester) async {
-      tester.view.physicalSize = const Size(850, 560);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-      final client = FixtureClient();
-      final model = AppModel(client);
-      await tester.runAsync(model.initialize);
-      await tester.pumpWidget(PatchHubApp(home: LibraryPage(model: model)));
-      await tester.pumpAndSettle();
-      expect(find.text('未匹配游戏'), findsNothing);
-      await tester.tap(find.text('查看全部游戏'));
-      await tester.pumpAndSettle();
-      expect(find.text('未匹配游戏'), findsOneWidget);
-      client.fail = true;
-      await tester.tap(find.text('重新扫描游戏库'));
-      await tester.pumpAndSettle();
-      expect(find.text('未匹配游戏'), findsOneWidget);
-      await tester.tap(find.text('查看原因'));
-      await tester.pumpAndSettle();
-      expect(find.textContaining('磁盘不可访问'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox.shrink());
-      model.dispose();
-    },
-  );
+  testWidgets('default all filter and cached posters survive refresh failure', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(850, 560);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final client = FixtureClient();
+    final model = AppModel(client);
+    await tester.runAsync(model.initialize);
+    await tester.pumpWidget(PatchHubApp(home: LibraryPage(model: model)));
+    await tester.pumpAndSettle();
+    expect(find.text('未匹配游戏'), findsOneWidget);
+    client.fail = true;
+    await tester.tap(find.text('重新扫描游戏库'));
+    await tester.pumpAndSettle();
+    expect(find.text('未匹配游戏'), findsOneWidget);
+    await tester.tap(find.text('查看原因'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('磁盘不可访问'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    model.dispose();
+  });
   testWidgets(
     'appearance follows system and switches without resetting library',
     (tester) async {
@@ -213,8 +494,6 @@ void main() {
         }
         image.dispose();
       });
-      await tester.tap(find.text('查看全部游戏'));
-      await tester.pumpAndSettle();
       tester.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
       await tester.pumpAndSettle();
       expect(brightness(), Brightness.dark);
@@ -305,6 +584,81 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     model.dispose();
   });
+}
+
+Finder _poster(String instance) => find.byKey(ValueKey(instance));
+
+FocusNode _posterFocus(WidgetTester tester, String id) => tester
+    .widget<InkWell>(
+      find.descendant(of: _poster(id), matching: find.byType(InkWell)),
+    )
+    .focusNode!;
+
+class _WallArtwork extends SteamArtworkStore {
+  final _result = Future.value(
+    SteamArtwork(cover: File('assets/branding/logo.png').absolute.path),
+  );
+
+  @override
+  Future<SteamArtwork> load(int appid) => _result;
+}
+
+class _WallFixtureModel extends AppModel {
+  _WallFixtureModel({int filler = 0}) : super(FixtureClient()) {
+    final cases = jsonDecode(
+      File('../../packages/contracts/fixtures/v5/cases.json')
+          .readAsStringSync(),
+    );
+    final scan =
+        (cases['responses'] as List).firstWhere(
+              (c) => c['name'] == 'scan-success',
+            )['response']['result']
+            as Map<String, dynamic>;
+    final original = (scan['installs'] as List).first as Map<String, dynamic>;
+    Map<String, dynamic> row(
+      String id,
+      int appid,
+      String name, {
+      bool paired = false,
+      bool installed = false,
+    }) => {
+      ...original,
+      'game': <String, dynamic>{
+        ...original['game'],
+        'instance_id': id,
+        'appid': appid,
+        'name': paired ? 'Original name' : name,
+        'localized_name': name,
+        'library_path': 'F:\\Library-$id',
+      },
+      'patch_installed': installed,
+      if (!paired) 'patches': <Map<String, dynamic>>[],
+    };
+    snapshot = ScanSnapshot({
+      ...scan,
+      'installs': [
+        row('a', 42, '测试游戏', paired: true, installed: true),
+        row('b', 42, '测试游戏', paired: true),
+        for (var i = 0; i < filler; i++) row('extra-$i', 100 + i, '其他游戏 $i'),
+      ],
+    });
+  }
+
+  @override
+  Future<void> initialize() async {}
+
+  void remove(String id) =>
+      finishScan(snapshot!.rows.where((row) => row.id != id));
+
+  void finishScan(Iterable<GameRow> rows) {
+    scanning = false;
+    snapshot = ScanSnapshot({
+      'installs': [for (final row in rows) row.value],
+      'diagnostics': [],
+      'pending_match_instances': [],
+    });
+    notifyListeners();
+  }
 }
 
 class _ControllableSourceClient extends FixtureClient {

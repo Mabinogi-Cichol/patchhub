@@ -24,8 +24,6 @@ void main() {
         await tester.runAsync(model.initialize);
         await tester.pumpWidget(PatchHubApp(home: LibraryPage(model: model)));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('查看全部游戏'));
-        await tester.pumpAndSettle();
         await tester.tap(find.text('未匹配游戏'));
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);

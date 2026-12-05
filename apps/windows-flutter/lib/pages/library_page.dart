@@ -1,4 +1,9 @@
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 
 import '../app.dart';
 import '../host/steam_artwork.dart';
@@ -14,6 +19,8 @@ import 'source_pages.dart';
 import 'settings_page.dart';
 
 part 'library_sidebar.dart';
+part 'library_overview.dart';
+part 'library_transition.dart';
 part 'game_detail_toolbar.dart';
 
 Widget _themeIcon(ThemeMode mode) => switch (mode) {
@@ -54,10 +61,10 @@ class LibraryPage extends StatefulWidget {
   State<LibraryPage> createState() => _LibraryPageState();
 }
 
-class _LibraryPageState extends State<LibraryPage> {
-  GameFilter filter = GameFilter.matched;
-  String query = '';
-  String? selectedId;
+class _LibraryPageState extends State<LibraryPage>
+    with SingleTickerProviderStateMixin {
+  GameFilter filter = GameFilter.all;
+  GameRow? selectedRow;
   String? selectedKey;
   String? mirror;
   String? selectionNotice;
@@ -65,6 +72,23 @@ class _LibraryPageState extends State<LibraryPage> {
   int tab = 0;
   String? selectedTransactionId;
   final scroll = ScrollController();
+  final _wallScroll = ScrollController();
+  final _search = TextEditingController();
+  String get query => _search.text;
+  final _backFocus = FocusNode(debugLabel: 'return to library');
+  final _overview = GlobalKey<_LibraryOverviewState>();
+  final _scene = GlobalKey();
+  final _detailCover = GlobalKey();
+  late final _motionController = AnimationController(vsync: this)
+    ..addStatusListener((status) {
+      if (status == AnimationStatus.completed) setState(_finishMotion);
+    });
+  _LibraryMotion? _motion;
+  _CoverFlight? _flight;
+  GameRow? _outgoingRow;
+  ({String id, GameFilter filter, String query, double offset})? _entry;
+  ({Size size, double pixelRatio, bool reduceMotion})? _window;
+  int _navigation = 0;
   late final artwork =
       widget.artwork ??
       SteamArtworkStore(
@@ -80,8 +104,25 @@ class _LibraryPageState extends State<LibraryPage> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final window = (
+      size: MediaQuery.sizeOf(context),
+      pixelRatio: MediaQuery.devicePixelRatioOf(context),
+      reduceMotion: MediaQuery.disableAnimationsOf(context),
+    );
+    if (_window != window && _motion != null) _finishMotion();
+    _window = window;
+  }
+
+  @override
   void dispose() {
     widget.model.removeListener(changed);
+    _flight?.image.dispose();
+    _motionController.dispose();
+    _backFocus.dispose();
+    _search.dispose();
+    _wallScroll.dispose();
     scroll.dispose();
     super.dispose();
   }
@@ -90,16 +131,13 @@ class _LibraryPageState extends State<LibraryPage> {
     if (artworkSnapshot != widget.model.snapshot) {
       artworkSnapshot = widget.model.snapshot;
       artwork.refresh();
+      if (_motion != null) _finishMotion();
     }
     final row = widget.model.snapshot?.rows
-        .where((row) => row.id == selectedId)
+        .where((row) => row.id == selectedRow?.id)
         .firstOrNull;
-    if (selectedId != null && row == null) {
-      selectedId = null;
-      selectedKey = null;
-      mirror = null;
-      tab = 0;
-    } else if (row != null) {
+    if (row != null) {
+      selectedRow = row;
       final entries = displayEntries(row);
       if (selectedKey != null &&
           !entries.any((entry) => entry.selectionKey == selectedKey)) {
@@ -122,20 +160,199 @@ class _LibraryPageState extends State<LibraryPage> {
     if (mounted) setState(() {});
   }
 
-  void selectGame(GameRow row) => setState(() {
-    selectedId = row.id;
+  void _selectGame(GameRow row) {
+    selectedRow = row;
     selectedKey = displayEntries(row).firstOrNull?.selectionKey;
     mirror = null;
     tab = 0;
     settingsOpen = false;
     selectionNotice = null;
+  }
+
+  void selectGame(GameRow row) => setState(() {
+    _finishMotion();
+    _selectGame(row);
   });
+
+  void _changeTab(int value) => setState(() {
+    _finishMotion();
+    tab = value;
+  });
+
   void selectEntry(String key) => setState(() {
+    _finishMotion();
     if (selectedKey != key) mirror = null;
     selectedKey = key;
     tab = 0;
     selectionNotice = null;
   });
+
+  void _changeQuery(String _) => setState(() {
+    _finishMotion();
+    _resetActiveScroll();
+  });
+
+  void _changeFilter(GameFilter value) {
+    if (filter == value) return;
+    setState(() {
+      _finishMotion();
+      filter = value;
+      _resetActiveScroll();
+    });
+  }
+
+  void _resetActiveScroll() {
+    final active = selectedRow == null ? _wallScroll : scroll;
+    if (active.hasClients) active.jumpTo(0);
+  }
+
+  void _toggleSettings() {
+    setState(() {
+      _navigation++;
+      _finishMotion();
+      settingsOpen = !settingsOpen;
+    });
+    if (!settingsOpen && selectedRow != null) {
+      final navigation = _navigation;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && navigation == _navigation && selectedRow != null) {
+          _backFocus.requestFocus();
+        }
+      });
+    }
+  }
+
+  void _beginMotion(_LibraryMotion motion, _CoverAnchor? source) {
+    _motion = motion;
+    _motionController.value = 0;
+    if (source != null) {
+      _flight = _CoverFlight(source.rect, source.image.clone());
+    }
+  }
+
+  void _startMotion(_CoverAnchor? target) {
+    if (_flight case final flight?) {
+      setState(() {
+        if (target == null) {
+          flight.image.dispose();
+          _flight = null;
+        } else {
+          flight.end = target.rect;
+        }
+      });
+    }
+    _motionController.duration = Duration(
+      milliseconds: _motion == _LibraryMotion.opening ? 320 : 260,
+    );
+    _motionController.forward();
+  }
+
+  void _finishMotion() {
+    if (_motion == null) return;
+    _motionController.stop();
+    _motion = null;
+    _outgoingRow = null;
+    _flight?.image.dispose();
+    _flight = null;
+  }
+
+  void openGameFromOverview(GameRow row) {
+    final animate = !_window!.reduceMotion && _motion == null;
+    final from = animate ? _wallCover(row.id) : null;
+    final navigation = ++_navigation;
+    setState(() {
+      _finishMotion();
+      _entry = (
+        id: row.id,
+        filter: filter,
+        query: query,
+        offset: _wallScroll.offset,
+      );
+      _selectGame(row);
+      if (animate) _beginMotion(_LibraryMotion.opening, from);
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted || navigation != _navigation) return;
+      _backFocus.requestFocus();
+      var target = _flight == null ? null : _coverAt(_detailCover);
+      if (_flight != null &&
+          target == null &&
+          _detailCover.currentContext != null) {
+        // The newly mounted artwork builder needs a frame to read the cached image.
+        WidgetsBinding.instance.ensureVisualUpdate();
+        await WidgetsBinding.instance.endOfFrame;
+        if (!mounted || navigation != _navigation) return;
+        target = _coverAt(_detailCover);
+      }
+      if (_motion == _LibraryMotion.opening) {
+        _startMotion(target);
+      }
+    });
+  }
+
+  void returnToOverview({bool animate = true}) {
+    final row = selectedRow;
+    if (row == null) return;
+    final motion = animate && !_window!.reduceMotion && _motion == null;
+    final from = motion && tab == 0 ? _coverAt(_detailCover) : null;
+    final entry = _entry!;
+    final navigation = ++_navigation;
+    setState(() {
+      _finishMotion();
+      selectedRow = null;
+      if (motion) {
+        _outgoingRow = row;
+        _beginMotion(_LibraryMotion.returning, from);
+      }
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted || navigation != _navigation) return;
+      final wall = _overview.currentState!;
+      final unchanged = entry.filter == filter && entry.query == query;
+      if (wall.restorePosition(
+        entry.id,
+        savedOffset: unchanged ? entry.offset : null,
+      )) {
+        await WidgetsBinding.instance.endOfFrame;
+      }
+      if (!mounted || navigation != _navigation) return;
+      if (!settingsOpen && ModalRoute.isCurrentOf(context) == true) {
+        wall.focusEntry(entry.id);
+      }
+      if (_motion == _LibraryMotion.returning) {
+        _startMotion(_flight == null ? null : _wallCover(row.id));
+      }
+    });
+  }
+
+  void _returnIfRemoved() {
+    final selected = selectedRow;
+    if (selected == null ||
+        ModalRoute.isCurrentOf(context) != true ||
+        widget.model.snapshot?.rows.any((row) => row.id == selected.id) ==
+            true) {
+      return;
+    }
+    returnToOverview(animate: false);
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('该游戏已不在当前游戏库')));
+  }
+
+  KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent ||
+        event.logicalKey != LogicalKeyboardKey.escape ||
+        settingsOpen ||
+        selectedRow == null ||
+        ModalRoute.isCurrentOf(context) != true) {
+      return KeyEventResult.ignored;
+    }
+    final edit = _search.value;
+    if (edit.isComposingRangeValid && !edit.composing.isCollapsed) {
+      return KeyEventResult.ignored;
+    }
+    returnToOverview();
+    return KeyEventResult.handled;
+  }
 
   Future<void> showIssues(List<(String, Object)> issues) => showDialog<void>(
     context: context,
@@ -175,121 +392,91 @@ class _LibraryPageState extends State<LibraryPage> {
     ];
     final rows = model.snapshot?.rows ?? <GameRow>[];
     final visible = filterGames(rows, filter, query);
-    final row = rows.where((row) => row.id == selectedId).firstOrNull;
+    final current = ModalRoute.isCurrentOf(context) == true;
+    final selected = selectedRow;
+    if (current &&
+        selected != null &&
+        !rows.any((row) => row.id == selected.id)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _returnIfRemoved();
+      });
+    }
     final scheme = Theme.of(context).colorScheme;
     final width = MediaQuery.sizeOf(context).width;
     final themeMode = PatchHubApp.themeModeOf(context);
-    return Scaffold(
-      body: Column(
-        children: [
-          DesktopToolbar(
-            actions: [
-              _SettingsEntryButton(
-                settingsOpen: settingsOpen,
-                sourceUpdating: model.sourceUpdating,
-                onPressed: () => setState(() => settingsOpen = !settingsOpen),
-              ),
-              PopupMenuButton<ThemeMode>(
-                tooltip: '外观',
-                icon: _themeIcon(themeMode),
-                onSelected: (mode) => setState(() {
-                  PatchHubApp.setThemeMode(context, mode);
-                }),
-                itemBuilder: (context) => [
-                  for (final entry in const {
-                    ThemeMode.system: '跟随系统',
-                    ThemeMode.light: '浅色',
-                    ThemeMode.dark: '深色',
-                  }.entries)
-                    CheckedPopupMenuItem(
-                      value: entry.key,
-                      checked: PatchHubApp.themeModeOf(context) == entry.key,
-                      child: Row(
-                        children: [
-                          _themeIcon(entry.key),
-                          const SizedBox(width: 12),
-                          Text(entry.value),
-                        ],
-                      ),
-                    ),
-                ],
-              ),
-            ],
-          ),
-          Divider(height: 1, color: scheme.outlineVariant),
-          if (issues.isNotEmpty)
-            MaterialBanner(
-              content: Text(issues.map((issue) => issue.$1).join('；')),
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: _handleKey,
+      child: Scaffold(
+        body: Column(
+          children: [
+            DesktopToolbar(
               actions: [
-                TextButton(
-                  onPressed: () => showIssues(issues),
-                  child: const Text('查看原因'),
+                _SettingsEntryButton(
+                  settingsOpen: settingsOpen,
+                  sourceUpdating: model.sourceUpdating,
+                  onPressed: _toggleSettings,
                 ),
-                TextButton(
-                  onPressed: model.scanning ? null : model.refresh,
-                  child: const Text('重新读取'),
-                ),
-              ],
-            ),
-          Expanded(
-            child: IndexedStack(
-              index: settingsOpen ? 1 : 0,
-              children: [
-                Row(
-                  children: [
-                    _LibrarySidebar(
-                      width: width,
-                      model: model,
-                      rows: rows,
-                      visible: visible,
-                      filter: filter,
-                      query: query,
-                      selectedId: selectedId,
-                      scroll: scroll,
-                      artwork: artwork,
-                      onQueryChanged: (value) => setState(() => query = value),
-                      onFilterChanged: (value) =>
-                          setState(() => filter = value),
-                      onSelectGame: selectGame,
-                    ),
-                    const VerticalDivider(width: 1),
-                    Expanded(
-                      child: row == null
-                          ? Center(
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    Icons.sports_esports_outlined,
-                                    size: 56,
-                                    color: scheme.onSurfaceVariant,
-                                  ),
-                                  const SizedBox(height: 16),
-                                  Text(
-                                    '从游戏库选择游戏',
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .titleLarge,
-                                  ),
-                                  const SizedBox(height: 8),
-                                  Text(
-                                    '查看补丁、安装状态与游戏订阅',
-                                    style: TextStyle(
-                                      color: scheme.onSurfaceVariant,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            )
-                          : gameDetails(row),
-                    ),
+                PopupMenuButton<ThemeMode>(
+                  tooltip: '外观',
+                  icon: _themeIcon(themeMode),
+                  onSelected: (mode) => setState(() {
+                    PatchHubApp.setThemeMode(context, mode);
+                  }),
+                  itemBuilder: (context) => [
+                    for (final entry in const {
+                      ThemeMode.system: '跟随系统',
+                      ThemeMode.light: '浅色',
+                      ThemeMode.dark: '深色',
+                    }.entries)
+                      CheckedPopupMenuItem(
+                        value: entry.key,
+                        checked: PatchHubApp.themeModeOf(context) == entry.key,
+                        child: Row(
+                          children: [
+                            _themeIcon(entry.key),
+                            const SizedBox(width: 12),
+                            Text(entry.value),
+                          ],
+                        ),
+                      ),
                   ],
                 ),
-                SettingsPage(model: model),
               ],
             ),
-          ),
-        ],
+            Divider(height: 1, color: scheme.outlineVariant),
+            if (issues.isNotEmpty)
+              MaterialBanner(
+                content: Text(issues.map((issue) => issue.$1).join('；')),
+                actions: [
+                  TextButton(
+                    onPressed: () => showIssues(issues),
+                    child: const Text('查看原因'),
+                  ),
+                  TextButton(
+                    onPressed: model.scanning ? null : model.refresh,
+                    child: const Text('重新读取'),
+                  ),
+                ],
+              ),
+            Expanded(
+              child: IndexedStack(
+                index: settingsOpen ? 1 : 0,
+                children: [
+                  ExcludeFocus(
+                    excluding: settingsOpen,
+                    child: _libraryScene(width, rows, visible),
+                  ),
+                  ExcludeFocus(
+                    excluding: !settingsOpen,
+                    child: SettingsPage(model: model),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -443,7 +630,7 @@ class _LibraryPageState extends State<LibraryPage> {
                     row: row,
                     model: widget.model,
                     tab: tab,
-                    onTabChanged: (value) => setState(() => tab = value),
+                    onTabChanged: _changeTab,
                   ),
                 ),
               ],
@@ -469,8 +656,10 @@ class _LibraryPageState extends State<LibraryPage> {
                     mirror = value;
                     selectionNotice = null;
                   }),
-                  onRecords: () => setState(() => tab = 1),
+                  onRecords: () => _changeTab(1),
                   contentBuilder: tabs,
+                  coverAnchorKey: _detailCover,
+                  hideCover: _flight?.end != null,
                 ),
         ),
       ],
@@ -491,7 +680,7 @@ class _LibraryPageState extends State<LibraryPage> {
                 leading: const Icon(Icons.info_outline),
                 title: const Text('此游戏存在未完成操作'),
                 trailing: TextButton(
-                  onPressed: () => setState(() => tab = 1),
+                  onPressed: () => _changeTab(1),
                   child: const Text('查看异常记录'),
                 ),
               ),
@@ -534,7 +723,7 @@ class _LibraryPageState extends State<LibraryPage> {
                 const SizedBox(height: 12),
                 Text(row.patchInstalled ? '暂无可用来源' : '暂无补丁结果'),
                 TextButton(
-                  onPressed: () => setState(() => tab = 2),
+                  onPressed: () => _changeTab(2),
                   child: const Text('查看游戏订阅'),
                 ),
               ],

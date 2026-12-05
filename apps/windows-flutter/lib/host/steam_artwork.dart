@@ -17,6 +17,12 @@ class SteamArtwork {
   final int revision;
 }
 
+typedef _ArtworkLibrary = ({
+  String? root,
+  List<File> custom,
+  List<String> diagnostics,
+});
+
 /// Reads only the selected Steam account and the requested app's image folder.
 class SteamArtworkStore {
   SteamArtworkStore({
@@ -26,7 +32,7 @@ class SteamArtworkStore {
 
   final Future<Map<String, dynamic>?> Function() _context;
   final String? Function(String root)? languageForRoot;
-  Future<({String? root, String? user, List<String> diagnostics})>? _location;
+  Future<_ArtworkLibrary>? _library;
   final _apps = <int, Future<SteamArtwork>>{};
   int _revision = 0;
 
@@ -40,7 +46,7 @@ class SteamArtworkStore {
   void refresh() {
     _revision++;
     _apps.clear();
-    _location = null;
+    _library = null;
   }
 
   Future<({String? root, String? user, List<String> diagnostics})>
@@ -90,57 +96,64 @@ class SteamArtworkStore {
     }
   }
 
+  static final _imageExtension = RegExp(r'\.(png|jpe?g|webp)$');
+
+  static String _basename(File file) =>
+      file.uri.pathSegments.last.toLowerCase();
+
+  Future<List<File>> _listImages(
+    Directory directory,
+    List<String> diagnostics, {
+    bool recursive = false,
+  }) async {
+    final files = <File>[];
+    try {
+      if (!await directory.exists()) return files;
+      await for (final entity in directory.list(recursive: recursive)) {
+        if (entity is File && _imageExtension.hasMatch(_basename(entity))) {
+          files.add(entity);
+        }
+      }
+    } on FileSystemException catch (error) {
+      diagnostics.add('Steam 图片目录读取失败：$error');
+    }
+    return files;
+  }
+
+  Future<_ArtworkLibrary> _loadLibrary() async {
+    final (:root, :user, :diagnostics) = await _locate();
+    final custom = root != null && user != null
+        ? await _listImages(
+            Directory('$root/userdata/$user/config/grid'),
+            diagnostics,
+          )
+        : const <File>[];
+    return (root: root, custom: custom, diagnostics: diagnostics);
+  }
+
   Future<SteamArtwork> _load(int appid) async {
     final revision = _revision;
-    final location = await (_location ??= _locate());
-    final diagnostics = [...location.diagnostics];
-    final root = location.root;
+    final library = await (_library ??= _loadLibrary());
+    final root = library.root;
+    final diagnostics = [...library.diagnostics];
     if (root == null) return SteamArtwork(diagnostics: diagnostics);
-    final custom = <File>[];
-    final defaults = <File>[];
-    Future<void> list(
-      Directory directory,
-      List<File> into, {
-      bool recursive = false,
-    }) async {
-      try {
-        if (!await directory.exists()) return;
-        await for (final entity in directory.list(recursive: recursive)) {
-          if (entity is File) into.add(entity);
-        }
-      } on FileSystemException catch (error) {
-        diagnostics.add('游戏 $appid 图片读取失败：$error');
-      }
-    }
-
-    if (location.user != null) {
-      await list(
-        Directory('$root/userdata/${location.user}/config/grid'),
-        custom,
-      );
-    }
-    await list(
+    final defaults = await _listImages(
       Directory('$root/appcache/librarycache/$appid'),
-      defaults,
+      diagnostics,
       recursive: true,
     );
-    String basename(File file) => file.uri.pathSegments.last.toLowerCase();
-    bool image(File file) =>
-        RegExp(r'\.(png|jpe?g|webp)$').hasMatch(basename(file));
-    custom.removeWhere((file) => !image(file));
-    defaults.removeWhere((file) => !image(file));
     defaults.sort((a, b) {
       return a.path.compareTo(b.path);
     });
-    String? findCustom(String suffix) => custom
-        .where((file) => basename(file).split('.').first == '$appid$suffix')
+    String? findCustom(String suffix) => library.custom
+        .where((file) => _basename(file).split('.').first == '$appid$suffix')
         .firstOrNull
         ?.uri
         .toFilePath();
     final language = languageForRoot?.call(root)?.trim().toLowerCase();
     String? exactDefault(String stem) => defaults
         .where((file) {
-          final name = basename(file).split('.').first;
+          final name = _basename(file).split('.').first;
           return name == stem;
         })
         .firstOrNull

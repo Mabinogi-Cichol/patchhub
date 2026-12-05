@@ -7,26 +7,30 @@ class _LibrarySidebar extends StatelessWidget {
     required this.rows,
     required this.visible,
     required this.filter,
-    required this.query,
+    required this.search,
+    required this.backFocus,
     required this.selectedId,
     required this.scroll,
     required this.artwork,
     required this.onQueryChanged,
     required this.onFilterChanged,
     required this.onSelectGame,
+    required this.onReturnToOverview,
   });
   final double width;
   final AppModel model;
   final List<GameRow> rows;
   final List<GameRow> visible;
   final GameFilter filter;
-  final String query;
-  final String? selectedId;
+  final TextEditingController search;
+  final FocusNode backFocus;
+  final String selectedId;
   final ScrollController scroll;
   final SteamArtworkStore artwork;
   final ValueChanged<String> onQueryChanged;
   final ValueChanged<GameFilter> onFilterChanged;
   final ValueChanged<GameRow> onSelectGame;
+  final VoidCallback onReturnToOverview;
 
   @override
   Widget build(BuildContext context) {
@@ -42,6 +46,18 @@ class _LibrarySidebar extends StatelessWidget {
         child: LayoutBuilder(
           builder: (context, sidebar) => Column(
             children: [
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                  child: TextButton.icon(
+                    focusNode: backFocus,
+                    onPressed: onReturnToOverview,
+                    icon: const Icon(Icons.arrow_back, size: 18),
+                    label: const Text('返回游戏库'),
+                  ),
+                ),
+              ),
               ConstrainedBox(
                 constraints: BoxConstraints(
                   maxHeight: sidebar.maxHeight * 0.65,
@@ -51,13 +67,14 @@ class _LibrarySidebar extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Padding(
-                        padding: const EdgeInsets.all(16),
+                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
                         child: TextField(
+                          controller: search,
                           decoration: const InputDecoration(
                             hintText: '搜索名称或 AppID',
                             prefixIcon: Icon(Icons.search, size: 20),
                           ),
-                          onChanged: (value) => onQueryChanged(value),
+                          onChanged: onQueryChanged,
                         ),
                       ),
                       for (final value in [
@@ -112,7 +129,7 @@ class _LibrarySidebar extends StatelessWidget {
                                     ),
                                     const SizedBox(width: 4),
                                     Text(
-                                      '${filterGames(rows, value, query).length}',
+                                      '${filterGames(rows, value, search.text).length}',
                                       style: TextStyle(
                                         fontSize: 12,
                                         color: scheme.onSurfaceVariant,
@@ -161,6 +178,7 @@ class _LibrarySidebar extends StatelessWidget {
                         ),
                       )
                     : ListView.builder(
+                        key: const PageStorageKey('library-sidebar-list'),
                         controller: scroll,
                         padding: const EdgeInsets.symmetric(horizontal: 10),
                         itemCount: visible.length,

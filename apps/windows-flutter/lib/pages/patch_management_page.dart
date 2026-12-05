@@ -168,6 +168,8 @@ class PatchManagementPage extends StatefulWidget {
     required this.onRecords,
     this.artwork,
     this.contentBuilder,
+    this.coverAnchorKey,
+    this.hideCover = false,
   });
   final AppModel model;
   final DesktopServices desktop;
@@ -180,6 +182,8 @@ class PatchManagementPage extends StatefulWidget {
   final VoidCallback onRecords;
   final Future<SteamArtwork>? artwork;
   final Widget Function(Widget management)? contentBuilder;
+  final GlobalKey? coverAnchorKey;
+  final bool hideCover;
   @override
   State<PatchManagementPage> createState() => _PatchManagementPageState();
 }
@@ -599,13 +603,17 @@ class _PatchManagementPageState extends State<PatchManagementPage> {
                                     if (showCover &&
                                         widget.artwork != null) ...[
                                       ClipRRect(
+                                        key: widget.coverAnchorKey,
                                         borderRadius: BorderRadius.circular(12),
                                         child: SizedBox(
                                           width: wide ? 144 : 112,
                                           height: wide ? 216 : 168,
-                                          child: GameArtwork(
-                                            artwork: widget.artwork!,
-                                            kind: ArtworkKind.cover,
+                                          child: Opacity(
+                                            opacity: widget.hideCover ? 0 : 1,
+                                            child: GameArtwork(
+                                              artwork: widget.artwork!,
+                                              kind: ArtworkKind.cover,
+                                            ),
                                           ),
                                         ),
                                       ),

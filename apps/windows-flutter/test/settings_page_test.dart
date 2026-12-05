@@ -103,8 +103,6 @@ void main() {
       expect(find.text('检查更新'), findsNothing);
       expect(find.byKey(const ValueKey('app-update-banner')), findsNothing);
       expect(client.stats, 0);
-      await tester.tap(find.text('查看全部游戏'));
-      await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField).first, '未匹配');
       await tester.pumpAndSettle();
       await tester.tap(find.text('未匹配游戏'));

@@ -18,6 +18,7 @@ import 'package:patchhub_windows/models/app_model.dart';
 import 'package:patchhub_windows/models/library.dart';
 import 'package:patchhub_windows/pages/library_page.dart';
 import 'package:patchhub_windows/pages/app_update_panel.dart';
+import 'package:patchhub_windows/presentation/game_artwork.dart';
 import 'package:window_manager/window_manager.dart';
 
 // This target only renders an existing scan snapshot. No core process is started.
@@ -77,6 +78,19 @@ class VisualUpdate extends AppUpdate {
   }
 }
 
+class _VisualCover extends SteamArtworkStore {
+  final _artwork = Future.value(
+    SteamArtwork(
+      cover: File('../../docs/features/remote-web-vue/ux-assets/1145360.webp')
+          .absolute
+          .path,
+    ),
+  );
+
+  @override
+  Future<SteamArtwork> load(int appid) => _artwork;
+}
+
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   const dataPath = String.fromEnvironment('PATCHHUB_VISUAL_DATA');
@@ -112,9 +126,12 @@ void main() {
           'transactions': <Map<String, dynamic>>[],
         };
       }
-      final location = await const MethodChannel('patchhub/desktop')
-          .invokeMapMethod<String, dynamic>('steamArtworkContext');
-      final art = SteamArtworkStore();
+      Map<String, dynamic>? location;
+      final art = SteamArtworkStore(
+        context: () async =>
+            location = await const MethodChannel('patchhub/desktop')
+                .invokeMapMethod<String, dynamic>('steamArtworkContext'),
+      );
       final images = await art.load(appid);
       final output = outputPath.isEmpty ? null : Directory(outputPath);
       await output?.create(recursive: true);
@@ -133,6 +150,7 @@ void main() {
         expect(images.hero, isNotNull);
         expect(images.cover, isNotNull);
       }
+      final visualArtwork = images.cover == null ? _VisualCover() : art;
       final metrics = <Map<String, Object?>>[];
       for (final dark in [true, false]) {
         for (final size in [
@@ -154,9 +172,11 @@ void main() {
               child: PatchHubApp(
                 home: Builder(
                   builder: (context) => MediaQuery(
-                    data: MediaQuery.of(context)
-                        .copyWith(textScaler: TextScaler.linear(scale)),
-                    child: LibraryPage(model: model, artwork: art),
+                    data: MediaQuery.of(context).copyWith(
+                      textScaler: TextScaler.linear(scale),
+                      disableAnimations: false,
+                    ),
+                    child: LibraryPage(model: model, artwork: visualArtwork),
                   ),
                 ),
               ),
@@ -192,10 +212,6 @@ void main() {
                 .writeAsBytes(bytes!.buffer.asUint8List());
             image.dispose();
           }
-          await tester.tap(find.text(row.name));
-          await tester.pumpAndSettle();
-          await tester.enterText(find.byType(TextField).first, '');
-          await tester.pumpAndSettle();
           Future<void> capture(String page) async {
             final context = tester.element(find.byType(LibraryPage));
             for (final widget in tester.widgetList<Image>(find.byType(Image))) {
@@ -209,6 +225,7 @@ void main() {
               'theme': dark ? 'dark' : 'light',
               'width': boundary.size.width,
               'height': boundary.size.height,
+              'pixelRatio': View.of(context).devicePixelRatio,
               'textScale': scale,
               'page': page,
             });
@@ -224,6 +241,56 @@ void main() {
             }
           }
 
+          final wall = find.byType(GridView);
+          if (size.width == 1180 || size.width == 850) {
+            final grid = tester.widget<GridView>(wall);
+            final layout =
+                grid.gridDelegate as SliverGridDelegateWithFixedCrossAxisCount;
+            expect(layout.crossAxisCount, size.width == 1180 ? 6 : 4);
+          }
+          await capture('library');
+          final poster = find.byKey(ValueKey(row.id));
+          final flight = find.byKey(const ValueKey('library-cover-flight'));
+          final fade = find.byKey(const ValueKey('library-detail-fade'));
+          final slide = find.byKey(const ValueKey('library-sidebar-slide'));
+          final returnButton = find.widgetWithText(TextButton, '返回游戏库');
+          final cover = find.byWidgetPredicate(
+            (widget) =>
+                widget is GameArtwork && widget.kind == ArtworkKind.cover,
+          );
+          await tester.tap(poster);
+          await tester.pump();
+          final detailBounds = tester.getRect(fade);
+          expect(
+            tester.widget<FractionalTranslation>(slide).translation.dx,
+            lessThan(0),
+          );
+          if (size.width == 1180 || size.width == 850) {
+            await tester.pump();
+            await tester.pump();
+            expect(flight, size.width == 1180 ? findsOneWidget : findsNothing);
+          }
+          await tester.pumpAndSettle();
+          expect(tester.getRect(fade), detailBounds);
+          expect(flight, findsNothing);
+          expect(
+            tester.getRect(returnButton).bottom,
+            lessThan(tester.getRect(find.byType(TextField).first).top),
+          );
+          if (size.width == 1180 || size.width == 850) {
+            expect(cover, size.width == 1180 ? findsOneWidget : findsNothing);
+            await tester.tap(returnButton);
+            await tester.pump();
+            await tester.pump();
+            expect(flight, size.width == 1180 ? findsOneWidget : findsNothing);
+            await tester.pumpAndSettle();
+            expect(fade, findsNothing);
+            expect(poster.hitTestable(), findsOneWidget);
+            await tester.tap(poster);
+            await tester.pumpAndSettle();
+          }
+          await tester.enterText(find.byType(TextField).first, '');
+          await tester.pumpAndSettle();
           expect(find.text('概览'), findsNothing);
           await capture('management');
           final info = find.widgetWithText(ExpansionTile, '更多游戏信息');

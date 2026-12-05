@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
@@ -51,9 +52,13 @@ class GameArtwork extends StatelessWidget {
           final ratio = MediaQuery.devicePixelRatioOf(context);
           final headerThumbnail =
               kind == ArtworkKind.thumbnail && path != art?.cover;
+          // Library posters and patch covers normally share one decoded image.
+          final width = kind == ArtworkKind.cover
+              ? math.max(256.0, constraints.maxWidth)
+              : constraints.maxWidth;
           return Image(
             image: ResizeImage.resizeIfNeeded(
-              headerThumbnail ? null : (constraints.maxWidth * ratio).ceil(),
+              headerThumbnail ? null : (width * ratio).ceil(),
               headerThumbnail ? (constraints.maxHeight * ratio).ceil() : null,
               _ArtworkFileImage(File(path), art!.revision),
             ),
