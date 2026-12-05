@@ -1,12 +1,12 @@
 # 模块复杂度精简施工记录
 
-设计文档：[design.md](design.md)。当前状态：P1–P2 已完成，P3–P6 待实施。
+设计文档：[design.md](design.md)。当前状态：P1–P3 已完成，P4 实施中，P5–P6 待完成。
 
 ## 阶段进度
 
 - [x] P1：CLI 强类型分发与死代码清理
 - [x] P2：移除生产期手写 JSON Schema 运行时校验
-- [ ] P3：`crates/core/src/installer` 编排收敛与测试归位
+- [x] P3：`crates/core/src/installer` 编排收敛与测试归位
 - [ ] P4：`crates/core/src/sources` 去冗余与目录清理原语统一
 - [ ] P5：双宿主重复基础设施收敛（`app_update` 下沉 + `remote_server` 瘦身）
 - [ ] P6：Decky 状态同步瘦身与巨型前端单文件拆分
@@ -42,3 +42,14 @@
 | Flutter Windows | `flutter analyze --no-pub` 通过。`flutter test --no-pub` 在正常 Windows 子进程权限下 377 项通过、4 项条件跳过。沙箱中的 `terminal_nonzero` 失败在独立基线副本同样复现，正式重跑通过。 |
 | Windows 原生 | 隔离副本执行 `flutter test integration_test/p2_startup_smoke_test.dart -d windows --no-pub --dart-define=PATCHHUB_SMOKE_CORE=<本轮 release Core>`，1 项通过，真实握手返回协议 v5 和 28 个方法，合成库扫描成功，Flutter 资产清单无 Schema。旧 `script_import_acceptance_test.dart` 原生导入测试等待后终止。`dart run tool/core_probe.dart` 遇到 Dart VM 无法加载已有 `dart:ui` 依赖。 |
 | 打包 | `python scripts/test_package_artifacts.py` 双端各 12 项通过。Windows `./scripts/build-windows-flutter.ps1 -SkipRust -ProtocolTestsOnly` 通过并完成 142 项 wire 契约测试和 release 构建。WSL `npm run package:plugin -w @patchhub/decky` 通过。分别运行 `scripts/package-artifacts.py --platform windows` 与 `--platform decky` 并核对实际 ZIP，Windows 50 个条目、Decky 30 个条目，均无 Schema 资源。Decky 包内 `protocol.py` 与生成源码 SHA-256 一致。 |
+
+### P3 安装编排与测试归位
+
+- 核对分支 `feature/module-simplification` 的 `f19a541` 基线及工作区已有改动。ZIP 与 EXE 共用请求占用、绑定、重放、归档获取及终态回写，格式各自负责解析与提取。保留两种格式已有的取消判定和错误码，游戏写锁持有到终态回写完成。
+- `install.rs` 尾部内联的是约 65 行绑定与历史兼容测试。原 `src/install_tests.rs` 已独立保存其余安装回归。本轮将两处测试归位至 `crates/core/tests/install/`，继续以单元测试编译以访问私有安装状态，测试内容未变。
+- 代码提交 `125c003`。独立静态复核覆盖 ZIP/EXE 的请求重放、取消、错误和目录写入边界。`git diff --check` 通过。
+- Windows 和非 root Ubuntu WSL 均通过 `cargo fmt --all -- --check`、`cargo clippy --offline --locked -p patchhub-core --all-targets -- -D warnings` 和 `cargo test --offline --locked -p patchhub-core`。Windows 539 项通过、10 项跳过，WSL 549 项通过、10 项跳过。Windows 初次沙箱运行的目录链接夹具因权限失败，在正常权限下完整重跑通过。WSL 已验证，待实机终验。
+
+### P4 来源与目录原语
+
+- 开始收敛目录遍历、退场 v1 迁移、替换 URL 和 HTTP Cookie 实现。候选构建、文本解析、发布索引匹配、详情解析和补查决策正在按职责归位。
