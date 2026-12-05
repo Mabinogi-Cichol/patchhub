@@ -28,7 +28,7 @@ const match = (fields: Partial<GameMatch> = {}): GameMatch => ({
 });
 const task = (fields: Partial<SourceTaskSnapshot> = {}): SourceTaskSnapshot => ({
   task_id: "task-1", kind: "rematch_game", key: "a", state: "running",
-  instances: ["a"], appid: 1227890, progress: null, matches: {}, result: null,
+  instances: ["a"], appid: 1227890, progress: null, match_updates: [], result: null,
   error: null, ...fields,
 });
 
@@ -225,9 +225,9 @@ test("rematch task merges live match updates into every row sharing the AppID, t
   initial.installs = [game("a"), game("a-dlc", 1227890), game("b", 500)];
   const projected = { ...game("a"), patches: [{ release_id: "source-patchmoe-1227890" } as Install["patches"][number]],
     discovery: { status: "publisher_match", candidates: match().candidates, diagnostics: [] } };
-  const running = task({ matches: { "1227890": {
+  const running = task({ match_updates: [{
     appid: 1227890, instance_id: "a", status: "publisher_match",
-    candidates: match().candidates, diagnostics: [] } } });
+    candidates: match().candidates, diagnostics: [] }] });
   const completed = task({ state: "completed", result: { settings_revision: 4, source_revisions: {}, results: [match(), match({ instance_id: "a-dlc" })] } });
   const { api, calls } = fakeApi([[running], [completed], []], {
     projectInstances: async (ids) => {
@@ -302,7 +302,7 @@ test("query failure retains patches and source candidates across live updates an
     discovery: { status: "publisher_match", candidates: match().candidates, diagnostics: [] } };
   const initial = { ...rowReport(), installs: [original] };
   const failedMatch = match({ status: "failed", candidates: [], diagnostics: [{ code: "source_refresh_failed", detail: "offline", source_id: null }] });
-  const running = task({ matches: { "1227890": { ...failedMatch } } });
+  const running = task({ match_updates: [{ ...failedMatch }] });
   const completed = task({ state: "completed", result: { settings_revision: 4, source_revisions: {}, results: [failedMatch] } });
   const { api } = fakeApi([[running], [completed]], {
     projectInstances: async () => ({ settings_revision: 4, instances: [{ ...game("a"), discovery: { status: "failed", candidates: [], diagnostics: failedMatch.diagnostics } }] }),
@@ -350,7 +350,7 @@ test("match_games tasks update rows for every reported AppID", async () => {
   const initial = rowReport();
   initial.installs = [game("a", 1), game("b", 1), game("c", 2)];
   const running = task({ kind: "match_games", key: "match", instances: [], appid: null,
-    matches: { "1": { appid: 1, instance_id: null, status: "no_match", candidates: [], diagnostics: [] } } });
+    match_updates: [{ appid: 1, instance_id: null, status: "no_match", candidates: [], diagnostics: [] }] });
   const { api } = fakeApi([[running], []]);
   const session = createManagerSession(async () => ({ report: initial, transactions: [] }), api);
   await session.refresh();
@@ -682,7 +682,8 @@ test("a newer match event cannot discard an in-flight installation snapshot", as
   let release!: (value: { report: ScanResult; transactions: [] }) => void, reads = 0;
   const snapshot = new Promise<{ report: ScanResult; transactions: [] }>(resolve => { release = resolve; });
   const freshMatch = { ...match({ source_revisions: { publisher: 2 } }), settings_revision: 4 };
-  const { api } = fakeApi([[task({ matches: { a: freshMatch } })]]);
+  const staleMatch = { ...match({ source_revisions: { publisher: 1 } }), settings_revision: 3 };
+  const { api } = fakeApi([[task({ match_updates: [freshMatch, staleMatch] })]]);
   const session = createManagerSession(async () => ++reads === 1 ? { report: rowReport(), transactions: [] } : snapshot, api);
   await session.refresh();
   const pending = session.refresh();
@@ -702,7 +703,7 @@ test("a newer match event cannot discard an in-flight installation snapshot", as
 test("partial matches from failed and cancelled source updates reproject once", async () => {
   for (const state of ["failed", "cancelled"] as const) {
     const partial = task({ kind: "update_source", state,
-      matches: { a: { ...match(), settings_revision: 4 } } });
+      match_updates: [{ ...match(), settings_revision: 4 }] });
     const { api, calls } = fakeApi([[partial], [partial]], {
       projectInstances: async ids => {
         calls.projectInstances.push(ids);

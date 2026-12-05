@@ -13,6 +13,9 @@ import 'records_page.dart';
 import 'source_pages.dart';
 import 'settings_page.dart';
 
+part 'library_sidebar.dart';
+part 'game_detail_toolbar.dart';
+
 Widget _themeIcon(ThemeMode mode) => switch (mode) {
   ThemeMode.light => const Icon(Icons.light_mode_outlined, size: 20),
   ThemeMode.dark => const Icon(Icons.dark_mode_outlined, size: 20),
@@ -234,301 +237,20 @@ class _LibraryPageState extends State<LibraryPage> {
               children: [
                 Row(
                   children: [
-                    SizedBox(
-                      width: width < 1050
-                          ? 228
-                          : width >= 1440
-                          ? 296
-                          : 272,
-                      child: ColoredBox(
-                        color: scheme.surface,
-                        child: LayoutBuilder(
-                          builder: (context, sidebar) => Column(
-                            children: [
-                              ConstrainedBox(
-                                constraints: BoxConstraints(
-                                  maxHeight: sidebar.maxHeight * 0.65,
-                                ),
-                                child: SingleChildScrollView(
-                                  child: Column(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Padding(
-                                        padding: const EdgeInsets.all(16),
-                                        child: TextField(
-                                          decoration: const InputDecoration(
-                                            hintText: '搜索名称或 AppID',
-                                            prefixIcon: Icon(
-                                              Icons.search,
-                                              size: 20,
-                                            ),
-                                          ),
-                                          onChanged: (value) =>
-                                              setState(() => query = value),
-                                        ),
-                                      ),
-                                      for (final value in [
-                                        GameFilter.matched,
-                                        GameFilter.installed,
-                                        GameFilter.all,
-                                        GameFilter.attention,
-                                      ])
-                                        Padding(
-                                          padding: const EdgeInsets.fromLTRB(
-                                            12,
-                                            0,
-                                            12,
-                                            4,
-                                          ),
-                                          child: Material(
-                                            color: filter == value
-                                                ? scheme.primaryContainer
-                                                : Colors.transparent,
-                                            borderRadius: BorderRadius.circular(
-                                              10,
-                                            ),
-                                            child: InkWell(
-                                              borderRadius:
-                                                  BorderRadius.circular(10),
-                                              onTap: () => setState(
-                                                () => filter = value,
-                                              ),
-                                              child: Padding(
-                                                padding:
-                                                    const EdgeInsets.symmetric(
-                                                      horizontal: 12,
-                                                      vertical: 8,
-                                                    ),
-                                                child: Row(
-                                                  children: [
-                                                    Icon(
-                                                      switch (value) {
-                                                        GameFilter.matched =>
-                                                          Icons
-                                                              .science_outlined,
-                                                        GameFilter.installed =>
-                                                          Icons.task_alt,
-                                                        GameFilter.all =>
-                                                          Icons
-                                                              .grid_view_rounded,
-                                                        GameFilter.attention =>
-                                                          Icons.error_outline,
-                                                      },
-                                                      size: 18,
-                                                      color: filter == value
-                                                          ? scheme
-                                                                .onPrimaryContainer
-                                                          : scheme
-                                                                .onSurfaceVariant,
-                                                    ),
-                                                    const SizedBox(width: 10),
-                                                    Expanded(
-                                                      child: Text(
-                                                        value.label,
-                                                        style: TextStyle(
-                                                          fontSize: 14,
-                                                          fontWeight:
-                                                              filter == value
-                                                              ? FontWeight.w600
-                                                              : FontWeight.w400,
-                                                        ),
-                                                      ),
-                                                    ),
-                                                    const SizedBox(width: 4),
-                                                    Text(
-                                                      '${filterGames(rows, value, query).length}',
-                                                      style: TextStyle(
-                                                        fontSize: 12,
-                                                        color: scheme
-                                                            .onSurfaceVariant,
-                                                      ),
-                                                    ),
-                                                  ],
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                      const SizedBox(height: 8),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                              if (model.scanning)
-                                const LinearProgressIndicator(minHeight: 2),
-                              Expanded(
-                                child: visible.isEmpty
-                                    ? SingleChildScrollView(
-                                        child: Padding(
-                                          padding: const EdgeInsets.all(16),
-                                          child: Column(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              const Icon(
-                                                Icons
-                                                    .videogame_asset_off_outlined,
-                                                size: 32,
-                                              ),
-                                              const SizedBox(height: 12),
-                                              Text(
-                                                model.snapshot == null
-                                                    ? (model.scanning
-                                                          ? '正在扫描游戏库'
-                                                          : '尚未扫描')
-                                                    : rows.isEmpty
-                                                    ? '未发现已安装游戏'
-                                                    : '没有符合条件的游戏',
-                                              ),
-                                              if (filter != GameFilter.all &&
-                                                  rows.isNotEmpty)
-                                                TextButton(
-                                                  onPressed: () => setState(
-                                                    () =>
-                                                        filter = GameFilter.all,
-                                                  ),
-                                                  child: const Text('查看全部游戏'),
-                                                ),
-                                            ],
-                                          ),
-                                        ),
-                                      )
-                                    : ListView.builder(
-                                        controller: scroll,
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 10,
-                                        ),
-                                        itemCount: visible.length,
-                                        itemBuilder: (context, index) {
-                                          final item = visible[index];
-                                          final multiple =
-                                              rows
-                                                  .where(
-                                                    (r) =>
-                                                        r.game['appid'] ==
-                                                        item.game['appid'],
-                                                  )
-                                                  .length >
-                                              1;
-                                          final selected =
-                                              selectedId == item.id;
-                                          return Padding(
-                                            padding: const EdgeInsets.only(
-                                              bottom: 4,
-                                            ),
-                                            child: Material(
-                                              color: selected
-                                                  ? scheme.primaryContainer
-                                                        .withValues(alpha: 0.65)
-                                                  : Colors.transparent,
-                                              shape: RoundedRectangleBorder(
-                                                borderRadius:
-                                                    BorderRadius.circular(12),
-                                                side: BorderSide(
-                                                  color: selected
-                                                      ? scheme.secondary
-                                                      : Colors.transparent,
-                                                ),
-                                              ),
-                                              clipBehavior: Clip.antiAlias,
-                                              child: InkWell(
-                                                onTap: () => selectGame(item),
-                                                child: Padding(
-                                                  padding: const EdgeInsets.all(
-                                                    8,
-                                                  ),
-                                                  child: Row(
-                                                    children: [
-                                                      ClipRRect(
-                                                        borderRadius:
-                                                            BorderRadius.circular(
-                                                              8,
-                                                            ),
-                                                        child: SizedBox(
-                                                          width: 48,
-                                                          height: 54,
-                                                          child: GameArtwork(
-                                                            artwork: artwork.load(
-                                                              item.game['appid']
-                                                                  as int,
-                                                            ),
-                                                          ),
-                                                        ),
-                                                      ),
-                                                      const SizedBox(width: 10),
-                                                      Expanded(
-                                                        child: Column(
-                                                          crossAxisAlignment:
-                                                              CrossAxisAlignment
-                                                                  .start,
-                                                          children: [
-                                                            Text(
-                                                              item.name,
-                                                              maxLines: 2,
-                                                              overflow:
-                                                                  TextOverflow
-                                                                      .ellipsis,
-                                                              style: TextStyle(
-                                                                fontSize: 14,
-                                                                fontWeight:
-                                                                    selected
-                                                                    ? FontWeight
-                                                                          .w600
-                                                                    : FontWeight
-                                                                          .w400,
-                                                              ),
-                                                            ),
-                                                            const SizedBox(
-                                                              height: 4,
-                                                            ),
-                                                            GameStatus(
-                                                              row: item,
-                                                              querying: widget
-                                                                  .model
-                                                                  .queryRunning(
-                                                                    item,
-                                                                  ),
-                                                            ),
-                                                            if (multiple)
-                                                              Text(
-                                                                displayGamePath(
-                                                                  item.game['library_path']
-                                                                      as String,
-                                                                ),
-                                                                style: TextStyle(
-                                                                  fontSize: 12,
-                                                                  color: scheme
-                                                                      .onSurfaceVariant,
-                                                                ),
-                                                              ),
-                                                          ],
-                                                        ),
-                                                      ),
-                                                    ],
-                                                  ),
-                                                ),
-                                              ),
-                                            ),
-                                          );
-                                        },
-                                      ),
-                              ),
-                              Padding(
-                                padding: const EdgeInsets.all(12),
-                                child: OutlinedButton.icon(
-                                  onPressed: model.scanning
-                                      ? null
-                                      : model.refresh,
-                                  icon: const Icon(Icons.refresh, size: 18),
-                                  label: Text(
-                                    model.scanning ? '正在扫描' : '重新扫描游戏库',
-                                    style: const TextStyle(fontSize: 13),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
+                    _LibrarySidebar(
+                      width: width,
+                      model: model,
+                      rows: rows,
+                      visible: visible,
+                      filter: filter,
+                      query: query,
+                      selectedId: selectedId,
+                      scroll: scroll,
+                      artwork: artwork,
+                      onQueryChanged: (value) => setState(() => query = value),
+                      onFilterChanged: (value) =>
+                          setState(() => filter = value),
+                      onSelectGame: selectGame,
                     ),
                     const VerticalDivider(width: 1),
                     Expanded(
@@ -717,7 +439,12 @@ class _LibraryPageState extends State<LibraryPage> {
                     constraints.maxWidth < 660 ? 16 : 24,
                     8,
                   ),
-                  child: gameToolbar(row),
+                  child: _GameDetailToolbar(
+                    row: row,
+                    model: widget.model,
+                    tab: tab,
+                    onTabChanged: (value) => setState(() => tab = value),
+                  ),
                 ),
               ],
             );
@@ -747,88 +474,6 @@ class _LibraryPageState extends State<LibraryPage> {
                 ),
         ),
       ],
-    );
-  }
-
-  Widget gameToolbar(GameRow row) {
-    final scheme = Theme.of(context).colorScheme;
-    final running = widget.model.queryRunning(row);
-    final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
-    final navigation = SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: SegmentedButton<int>(
-        showSelectedIcon: false,
-        style: SegmentedButton.styleFrom(
-          selectedBackgroundColor: scheme.primaryContainer,
-          selectedForegroundColor: scheme.onPrimaryContainer,
-          side: BorderSide(color: scheme.outlineVariant),
-          visualDensity: VisualDensity.compact,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-          ),
-        ),
-        segments: const [
-          ButtonSegment(
-            value: 0,
-            icon: Icon(Icons.build_outlined, size: 18),
-            label: Text('补丁管理'),
-          ),
-          ButtonSegment(
-            value: 1,
-            icon: Icon(Icons.receipt_long_outlined, size: 18),
-            label: Text('操作记录'),
-          ),
-          ButtonSegment(
-            value: 2,
-            icon: Icon(Icons.bookmark_outline, size: 18),
-            label: Text('游戏订阅'),
-          ),
-        ],
-        selected: {tab},
-        onSelectionChanged: (value) => setState(() => tab = value.single),
-      ),
-    );
-    final rematch = Visibility(
-      visible: tab == 0,
-      maintainSize: true,
-      maintainState: true,
-      maintainAnimation: true,
-      child: SizedBox(
-        width: 144 * textScale,
-        child: OutlinedButton.icon(
-          key: const ValueKey('game-rematch'),
-          onPressed: running ? null : () => widget.model.rematch(row),
-          icon: running
-              ? const SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : const Icon(Icons.refresh, size: 18),
-          label: Text(running ? '正在匹配' : '重新匹配'),
-        ),
-      ),
-    );
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        if (constraints.maxWidth < 560 * textScale) {
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              navigation,
-              const SizedBox(height: 8),
-              Align(alignment: Alignment.centerRight, child: rematch),
-            ],
-          );
-        }
-        return Row(
-          children: [
-            Expanded(child: navigation),
-            const SizedBox(width: 16),
-            rematch,
-          ],
-        );
-      },
     );
   }
 

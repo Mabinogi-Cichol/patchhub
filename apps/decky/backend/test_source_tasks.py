@@ -18,7 +18,7 @@ module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
 TASK = {"task_id": "task-1", "kind": "update_source", "key": "patchmoe", "state": "running",
-        "instances": [], "appid": None, "progress": None, "matches": {}, "result": None,
+        "instances": [], "appid": None, "progress": None, "match_updates": [], "result": None,
         "error": None, "error_detail": None}
 PUBLISHER = {"id": "patchmoe", "name": "patch.moe", "adapter": "patchmoe", "enabled": True,
              "role": "publisher", "complete": False, "revision": 0, "entry_count": 0,
@@ -67,12 +67,8 @@ class SourceTasksRpcTests(unittest.IsolatedAsyncioTestCase):
             set_update_interval=AsyncMock(return_value={"settings_revision": 3, "source_id": "patchmoe",
                                                          "interval_hours": 6}),
             set_name=AsyncMock(),
-            reload_sources=AsyncMock(return_value=[dict(PUBLISHER)]),
             reload_snapshot=AsyncMock(return_value={"settings_revision": 2, "sources": [dict(PUBLISHER)]}),
-            list_sources=Mock(return_value=[dict(PUBLISHER)]),
-            next_read_sequence=Mock(return_value=1),
             observe_revision=Mock(),
-            prime=Mock(),
         )
         plugin.bridge = types.SimpleNamespace(
             scan=AsyncMock(return_value=pending_report(status="publisher_match")),
@@ -119,7 +115,7 @@ class SourceTasksRpcTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_name_write_returns_reloaded_source_names(self):
         plugin = self.plugin()
-        plugin.sources.list_sources.return_value = [{**PUBLISHER, "name": "Shiravune"}]
+        plugin.sources.set_name.return_value = [{**PUBLISHER, "name": "Shiravune"}]
         result = await plugin.set_source_name("patchmoe", "Shiravune")
         plugin.sources.set_name.assert_awaited_once_with("patchmoe", "Shiravune", refresh=True)
         self.assertEqual(result[0]["name"], "Shiravune")
@@ -226,23 +222,21 @@ class SourceTasksRpcTests(unittest.IsolatedAsyncioTestCase):
         matched.sources.start_match_games.assert_not_called()
 
         disabled = self.plugin()
-        disabled.sources.list_sources.return_value = [{**PUBLISHER, "enabled": False}]
-        disabled.bridge.scan.return_value = {**pending_report(), "pending_match_instances": []}
+        disabled.bridge.scan.return_value = {**pending_report(), "sources": [{**PUBLISHER, "enabled": False}],
+                                             "pending_match_instances": []}
         await disabled.scan()
         disabled.sources.start_match_games.assert_not_called()
 
         fallback_only = self.plugin()
-        fallback_only.sources.list_sources.return_value = [
-            {**PUBLISHER, "id": "hgamer", "role": "fallback_indexer"}]
-        fallback_only.bridge.scan.return_value = {**pending_report(), "pending_match_instances": []}
+        fallback_only.bridge.scan.return_value = {**pending_report(), "pending_match_instances": [],
+            "sources": [{**PUBLISHER, "id": "hgamer", "role": "fallback_indexer"}]}
         await fallback_only.scan()
         fallback_only.sources.start_match_games.assert_not_called()
 
     async def test_scan_still_matches_when_sources_have_no_index(self):
         plugin = self.plugin()
-        plugin.sources.list_sources.return_value = [
-            {**PUBLISHER, "complete": False, "revision": 0, "status": "not_refreshed"}]
-        plugin.bridge.scan.return_value = pending_report()
+        plugin.bridge.scan.return_value = {**pending_report(), "sources": [
+            {**PUBLISHER, "complete": False, "revision": 0, "status": "not_refreshed"}]}
         await plugin.scan()
         # Incomplete sources are not skipped: the match task reports incomplete
         # instead of hiding the unqueried state.

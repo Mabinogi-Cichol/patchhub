@@ -17,7 +17,7 @@ def game(buildid="123"):
 
 
 class ProjectionTests(unittest.IsolatedAsyncioTestCase):
-    async def test_scan_reads_the_core_once_and_primes_the_source_snapshot(self):
+    async def test_scan_reads_the_core_once_and_observes_settings_revision(self):
         core_row = {"game": game(), "patches": [{"release_id": "zip-release"}],
                     "discovery": {"status": "publisher_match", "candidates": [], "diagnostics": []}}
         plugin = module.Plugin()
@@ -25,10 +25,10 @@ class ProjectionTests(unittest.IsolatedAsyncioTestCase):
         plugin.bridge = types.SimpleNamespace(scan=AsyncMock(return_value={
             "installs": [core_row], "sources": [], "settings_revision": 9,
             "diagnostics": [], "pending_match_instances": []}))
-        plugin.sources = types.SimpleNamespace(prime=Mock(), next_read_sequence=Mock(return_value=1), settings_revision=9)
+        plugin.sources = types.SimpleNamespace(observe_revision=Mock(), settings_revision=9)
         result = await plugin.scan()
         plugin.bridge.scan.assert_awaited_once_with()
-        plugin.sources.prime.assert_called_once()
+        plugin.sources.observe_revision.assert_called_once_with(9)
         self.assertEqual(result["installs"], [core_row])
         self.assertEqual(result["generation"], 7)
         self.assertEqual(result["settings_revision"], 9)

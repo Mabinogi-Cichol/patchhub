@@ -16,10 +16,13 @@ import { feedbackFor, needsRecovery } from "../src/session.ts";
 import type { Install, Patch, SourceCandidate } from "@patchhub/ui";
 
 const require = createRequire(import.meta.url);
-const source = readFileSync(new URL("../src/index.tsx", import.meta.url), "utf8");
-const output = ts.transpileModule(`${source}\nexport { GameManager, QuickAccess, GlobalSources, Manager };`, { compilerOptions: {
-  jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
-} }).outputText;
+const uiModules = ["index", "ui_shared", "quick_access", "game_manager", "sources_page", "global_settings", "task_modal"];
+const compiled = Object.fromEntries(uiModules.map(name => {
+  const source = readFileSync(new URL(`../src/${name}.tsx`, import.meta.url), "utf8");
+  return [name, ts.transpileModule(source + (name === "index" ? "\nexport { Manager };" : ""), { compilerOptions: {
+    jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
+  } }).outputText];
+}));
 const game = (): Install => ({ game: { instance_id: "game", appid: 1, name: "测试游戏", library_path: "/library", install_path: "/library/game", buildid: "123", availability: "installed", kind: "game" }, patch_installed: false, patches: [], match_status: "no_match", discovery: { status: "failed", candidates: [], diagnostics: [{ code: "source_refresh_failed", detail: "query-secret", source_id: null }] } });
 const candidate = { source_id: "publisher", candidate_id: "candidate-1", patch_title: "来源补丁", source_page: "https://example.test/source", match_basis: "appid", warnings: ["language_unknown"], format_reported: "unknown", format_observed: "unknown" } as SourceCandidate;
 const available = { available: true, blockers: [] };
@@ -59,7 +62,6 @@ function mount(item: Install, task?: sourceTasks.SourceTaskSnapshot) {
   native.showModal = () => ({ Close() {} });
   native.useParams = () => ({ instance: "sources", panel: state.settingsPanel });
   native.Navigation = {};
-  const exports: Record<string, any> = {};
   const mockSession = {
     getSnapshot: () => state, subscribe() {}, setFeedback(value: any) { Object.assign(state, value); },
     update(value: any) { Object.assign(state, value); },
@@ -133,14 +135,25 @@ function mount(item: Install, task?: sourceTasks.SourceTaskSnapshot) {
       controls.push({ name: "ScriptSourceEditor", props }); return null;
     } },
   };
-  runInNewContext(output, { exports, crypto: { randomUUID: () => "request-1" }, URL, console,
-    navigator: { clipboard: { writeText: async (text: string) => { copies.push(text); } } },
-    SteamClient: { System: { OpenInSystemBrowser: (url: string) => { opened.push(url); } } },
-    require: (id: string) => id.endsWith(".png") ? "logo" : modules[id] ?? require(id) });
-  const render = (panel?: string) => { hook = 0; controls.length = 0; return renderToStaticMarkup(React.createElement(exports.GameManager, { item, seg: "game", panel })); };
-  const renderList = () => { hook = 0; controls.length = 0; return renderToStaticMarkup(React.createElement(exports.QuickAccess)); };
-  const renderSources = () => { hook = 0; controls.length = 0; return renderToStaticMarkup(React.createElement(exports.GlobalSources)); };
-  const renderSettings = () => { hook = 0; controls.length = 0; return renderToStaticMarkup(React.createElement(exports.Manager)); };
+  const loaded: Record<string, any> = {};
+  function load(name: string): Record<string, any> {
+    if (loaded[name]) return loaded[name];
+    const exports: Record<string, any> = {};
+    loaded[name] = exports;
+    runInNewContext(compiled[name], { exports, crypto: { randomUUID: () => "request-1" }, URL, console,
+      navigator: { clipboard: { writeText: async (text: string) => { copies.push(text); } } },
+      SteamClient: { System: { OpenInSystemBrowser: (url: string) => { opened.push(url); } } },
+      require: (id: string) => id.endsWith(".png") ? "logo" : modules[id] ?? (id.startsWith("./") && compiled[id.slice(2)] ? load(id.slice(2)) : require(id)) });
+    return exports;
+  }
+  const { Manager } = load("index");
+  const { GameManager } = load("game_manager");
+  const { QuickAccess } = load("quick_access");
+  const { GlobalSources } = load("global_settings");
+  const render = (panel?: string) => { hook = 0; controls.length = 0; return renderToStaticMarkup(React.createElement(GameManager, { item, seg: "game", panel })); };
+  const renderList = () => { hook = 0; controls.length = 0; return renderToStaticMarkup(React.createElement(QuickAccess)); };
+  const renderSources = () => { hook = 0; controls.length = 0; return renderToStaticMarkup(React.createElement(GlobalSources)); };
+  const renderSettings = () => { hook = 0; controls.length = 0; return renderToStaticMarkup(React.createElement(Manager)); };
   const button = (label: string) => controls.find(control => ["ButtonItem", "Button"].includes(control.name) && React.Children.toArray(control.props.children).join("") === label)!.props;
   return { render, renderList, renderSources, renderSettings, controls, button, installs, state, sourceWrites, scriptWrites, projections, copies, opened, methods, removals, sourceUpdates, settle: () => pending };
 }
@@ -330,7 +343,7 @@ test("the default page has three native panels and neutral empty results with qu
 });
 
 test("query animation follows a running task and ends for failed or cancelled tasks", () => {
-  const task: sourceTasks.SourceTaskSnapshot = { task_id: "query", kind: "rematch_game", key: "game", instances: ["game"], appid: 1, state: "running", progress: null, matches: {}, result: null, error: null };
+  const task: sourceTasks.SourceTaskSnapshot = { task_id: "query", kind: "rematch_game", key: "game", instances: ["game"], appid: 1, state: "running", progress: null, match_updates: [], result: null, error: null };
   const page = mount(game(), task);
   assert.match(page.render(), /class="patch-query-spinner"/);
   for (const state of ["failed", "cancelled", "completed"] as const) {
@@ -351,7 +364,7 @@ test("the game list omits source query diagnostics and retains bottom settings a
 });
 
 test("a retained failed rematch does not surface its error in global source tasks", () => {
-  const task: sourceTasks.SourceTaskSnapshot = { task_id: "query", kind: "rematch_game", key: "game", instances: ["game"], appid: 1, state: "failed", progress: null, matches: {}, result: null, error: "source_refresh_failed", error_detail: "query-secret" };
+  const task: sourceTasks.SourceTaskSnapshot = { task_id: "query", kind: "rematch_game", key: "game", instances: ["game"], appid: 1, state: "failed", progress: null, match_updates: [], result: null, error: "source_refresh_failed", error_detail: "query-secret" };
   const page = mount(game(), task);
   const html = page.renderSources();
   assert.doesNotMatch(html, /来源任务|query-secret|查询失败|来源覆盖不完整/);

@@ -85,9 +85,8 @@ class Plugin:
     async def _read_report(self):
         # A scan is one read-only whole-library projection; source work never
         # triggers extra scans or a second projection.
-        sequence = self.sources.next_read_sequence()
         report = await self.bridge.scan()
-        self.sources.prime(report, sequence)
+        self.sources.observe_revision(report.get("settings_revision"))
         self._scan_generation = getattr(self, "_scan_generation", 0) + 1
         report["generation"] = self._scan_generation
         return report
@@ -156,23 +155,20 @@ class Plugin:
         self._require_idle()
         if type(enabled) is not bool:
             raise ValueError("invalid_request")
-        result = await self.sources.set_enabled(source_id, enabled, refresh=refresh)
-        return self.sources.list_sources() if refresh else result
+        return await self.sources.set_enabled(source_id, enabled, refresh=refresh)
 
     async def set_source_name(self, source_id, name, *, refresh=True):
         self._require_idle()
-        result = await self.sources.set_name(source_id, name, refresh=refresh)
-        return self.sources.list_sources() if refresh else result
+        return await self.sources.set_name(source_id, name, refresh=refresh)
 
     async def remove_source(self, source_id, *, refresh=True):
         self._require_idle()
         if not isinstance(source_id, str):
             raise ValueError("invalid_request")
         try:
-            result = await self.sources.remove_source(source_id, refresh=refresh)
+            return await self.sources.remove_source(source_id, refresh=refresh)
         except CoreError as error:
             raise RuntimeError(f"{error.code}: {error.detail}" if error.detail else error.code) from error
-        return self.sources.list_sources() if refresh else result
 
     async def get_script_source(self, source_id):
         try:
@@ -204,9 +200,9 @@ class Plugin:
         await self.sources.set_game_source(appid, source_id, subscribed)
         return {"appid": appid}
 
-    async def set_source_update_interval(self, source_id, interval_hours, *, refresh=True):
+    async def set_source_update_interval(self, source_id, interval_hours):
         self._require_idle()
-        return await self.sources.set_update_interval(source_id, interval_hours, refresh=refresh)
+        return await self.sources.set_update_interval(source_id, interval_hours)
 
     # -- source tasks (parallel to installation, keyed by source/match) ----
     async def update_source(self, source_id, force=False):

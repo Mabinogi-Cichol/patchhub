@@ -27,9 +27,6 @@ const IDLE_POLL_MS = 3000;
 // Local copies keep this module's runtime imports free of extension-pinned
 // paths; the shared exported forms live in source-tasks.ts.
 const sourceTaskTerminal = (state: SourceTaskSnapshot["state"]): boolean => ["completed", "cancelled", "failed"].includes(state);
-// update_source re-matches affected games and streams match_update as well.
-const sourceTaskMatches = (task: SourceTaskSnapshot) => Object.values(task.matches);
-
 type Diagnostics = Array<{ code: string; detail?: string | null; source_id?: string | null }>;
 
 function discovery(status: string, candidates: RowDiscovery["candidates"], diagnostics: Diagnostics): RowDiscovery {
@@ -107,7 +104,7 @@ export function createManagerSession(readSnapshot: () => Promise<Snapshot>, sour
   const pendingRows = new Set<string>();
   let pendingSourceRead: Promise<void> | null = null;
   const handledSourceTasks = new Set<string>();
-  const seenMatches = new Map<string, Map<number, string>>();
+  const seenMatches = new Map<string, number>();
   const listeners = new Set<() => void>();
   const update = (value: Partial<SessionState>) => {
     // Unscoped feedback remains global. Scoped async completions carry their
@@ -281,7 +278,7 @@ export function createManagerSession(readSnapshot: () => Promise<Snapshot>, sour
     if (task.state === "failed") {
       console.error("PatchHub source task failed", task.task_id, task.error, task.error_detail);
     }
-    const affected = new Set(sourceTaskMatches(task).map(match => match.appid));
+    const affected = new Set(task.match_updates.map(match => match.appid));
     if (task.kind === "update_source") {
       const result = task.result as SourceUpdateResult | null;
       pendingSources = true;
@@ -298,14 +295,12 @@ export function createManagerSession(readSnapshot: () => Promise<Snapshot>, sour
     }
   }
   function mergeTaskMatches(task: SourceTaskSnapshot) {
-    const seen = seenMatches.get(task.task_id) ?? new Map<number, string>();
-    for (const match of sourceTaskMatches(task)) {
-      const fingerprint = JSON.stringify(match);
-      if (seen.get(match.appid) === fingerprint) continue;
-      seen.set(match.appid, fingerprint);
+    const seen = seenMatches.get(task.task_id) ?? 0;
+    if (seen >= task.match_updates.length) return;
+    for (const match of task.match_updates.slice(seen)) {
       mergeMatch(match.appid, match.status, match.candidates, match.diagnostics, match.settings_revision, match.source_revisions);
     }
-    if (seen.size) seenMatches.set(task.task_id, seen);
+    seenMatches.set(task.task_id, task.match_updates.length);
   }
   async function retrySourceReads() {
     if (!sourceApi || pendingSourceRead) return pendingSourceRead;

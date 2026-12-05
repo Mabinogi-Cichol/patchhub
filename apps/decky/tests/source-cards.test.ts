@@ -4,7 +4,7 @@ import { sourceCardSummary, sourceTaskTargets, sourceTaskTerminal, type SourceTa
 
 const updating: SourceTaskSnapshot = {
   task_id: "update-1", kind: "update_source", key: "patchmoe", state: "running", instances: [], appid: null,
-  progress: { phase: "fetching", completed: 2, total: 4, running: true }, matches: {}, result: null, error: null,
+  progress: { phase: "fetching", completed: 2, total: 4, running: true }, match_updates: [], result: null, error: null,
 };
 
 test("a collapsed card shows running progress ahead of its previous failure", () => {
@@ -30,6 +30,6 @@ test("game progress follows real task ownership including all-game matches and s
   assert.equal(sourceTaskTargets({ ...task, instances: ["other"] }, "game", 1), false);
   assert.equal(sourceTaskTargets({ ...task, instances: ["game"] }, "game", 1), true);
   assert.equal(sourceTaskTargets(updating, "game", 1), false);
-  assert.equal(sourceTaskTargets({ ...updating, matches: { "1": { appid: 1, instance_id: "game", status: "incomplete", candidates: [], diagnostics: [] } } }, "game", 1), true);
+  assert.equal(sourceTaskTargets({ ...updating, match_updates: [{ appid: 1, instance_id: "game", status: "incomplete", candidates: [], diagnostics: [] }] }, "game", 1), true);
   for (const state of ["completed", "failed", "cancelled"] as const) assert.equal(sourceTaskTerminal(state), true);
 });

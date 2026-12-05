@@ -25,12 +25,6 @@ SUMMARIES = [
      "complete": False, "interval_hours": 0, "next_due_at": None,
      "cached_at": None, "checked_at": None, "origin": "builtin"},
 ]
-SCAN = {
-    "settings_revision": 5,
-    "sources": SUMMARIES,
-    "diagnostics": [{"code": "scan_note"}],
-    "installs": [{"game": {"instance_id": "i1", "appid": 42, "name": "Game"}, "patches": []}],
-}
 
 
 class FakeBridge:
@@ -98,23 +92,20 @@ class SourceServiceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_initialize_reads_current_summaries_without_import_adapter(self):
         await self.service.initialize()
-        self.assertEqual(self.service.list_sources(), SUMMARIES)
         self.assertEqual([call[0] for call in self.bridge.sync_calls], ["get_capabilities", "list_sources"])
-        for name in ("matches", "cached_candidates", "_rules", "builtins", "validate_download", "source_for_release"):
+        for name in ("matches", "cached_candidates", "_summaries", "_rules", "builtins", "validate_download", "source_for_release"):
             self.assertFalse(hasattr(self.service, name))
 
     async def test_late_snapshot_and_event_cannot_lower_observed_settings(self):
         await self.service.initialize()
-        old = self.service.next_read_sequence()
         self.service.observe_revision(8)
-        self.service._apply_snapshot({"settings_revision": 8, "sources": [{**SUMMARIES[0], "name": "new"}]})
-        self.service._apply_snapshot({"settings_revision": 7, "sources": SUMMARIES}, old)
-        task = {"matches": {}, "progress": None}
+        self.bridge.sync_results["list_sources"] = {"settings_revision": 7, "sources": SUMMARIES}
+        snapshot = await self.service.reload_snapshot()
+        self.assertEqual(snapshot, {"settings_revision": 7, "sources": SUMMARIES})
+        task = {"match_updates": [], "progress": None}
         self.service._on_event(task, {"event": "source_update", "settings_revision": 6,
                                       "source_id": "patchmoe", "status": {"code": "stale"}})
         self.assertEqual(self.service.settings_revision, 8)
-        self.assertEqual(self.service.list_sources()[0]["name"], "new")
-        self.assertNotEqual(self.service.list_sources()[0]["status"], "stale")
 
     async def test_settings_and_import_share_one_write_queue(self):
         active = 0
@@ -140,13 +131,6 @@ class SourceServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(maximum, 1)
         self.assertEqual(persisted, {"one": "set_source_name", "two": "set_source_enabled", "imported": "import_script_source"})
 
-    async def test_prime_exposes_summaries_from_one_scan(self):
-        await self.service.initialize()
-        self.service.prime(SCAN)
-        self.assertEqual(self.service.settings_revision, 5)
-        self.assertEqual(self.service.list_sources(), SUMMARIES)
-        self.assertEqual(len(self.bridge.sync_calls), 2)
-
     async def test_script_import_forwards_large_source_without_execution_or_conflating_refresh(self):
         await self.service.initialize()
         code = "-- " + "来源代码" * 20000 + "\nwhile true do end\nreturn {}"
@@ -161,7 +145,7 @@ class SourceServiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.service.settings_revision, result["settings_revision"])
         self.assertEqual(self.bridge.stream_calls, [])
 
-    async def test_script_read_is_read_only_and_failure_keeps_the_source_snapshot(self):
+    async def test_script_read_and_failed_import_do_not_reload_sources(self):
         await self.service.initialize()
         document = response("get_script_source")["result"]
         prompt = response("get_script_source_prompt")["result"]
@@ -174,21 +158,15 @@ class SourceServiceTests(unittest.IsolatedAsyncioTestCase):
             ("get_script_source", {"source_id": "fixture"}),
             ("get_script_source_prompt", {}),
         ])
-        before = self.service.list_sources()
         def fail(_):
             raise CoreError("script_source_syntax_error", "source/fixture.lua:4: syntax")
         self.bridge.sync_results["import_script_source"] = fail
         with self.assertRaises(CoreError):
             await self.service.import_script_source("return {", "fixture", 1)
-        self.assertEqual(self.service.list_sources(), before)
         self.assertFalse(self.service.state_dir.exists())
         self.assertEqual(len(self.bridge.sync_calls), 3)
 
-    async def test_prime_rejects_malformed_scan_results(self):
-        with self.assertRaises(ValueError):
-            self.service.prime(["not", "a", "report"])
-        with self.assertRaises(ValueError):
-            self.service.prime({"installs": [], "sources": "not a list"})
+    async def test_initialize_rejects_malformed_source_snapshot(self):
         self.bridge.sync_results["list_sources"] = {"not": "a list"}
         with self.assertRaises(ValueError):
             await self.service.initialize()
@@ -201,9 +179,9 @@ class SourceServiceTests(unittest.IsolatedAsyncioTestCase):
         self.bridge.sync_results["set_game_source"] = {"settings_revision": 6,
                                                        "source_id": "patchmoe", "subscribed": False}
         self.bridge.sync_results["list_sources"] = updated_list
-        await self.service.set_enabled("patchmoe", False)
+        sources = await self.service.set_enabled("patchmoe", False)
         self.assertEqual(self.service.settings_revision, 6)
-        self.assertFalse(self.service.list_sources()[0]["enabled"])
+        self.assertFalse(sources[0]["enabled"])
         self.assertIn(("set_source_enabled", {"source_id": "patchmoe", "enabled": False}),
                       self.bridge.sync_calls)
         self.bridge.sync_results["remove_source"] = {"settings_revision": 7, "source_id": "custom"}
@@ -216,15 +194,15 @@ class SourceServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(("set_game_source", {"appid": 42, "source_id": "patchmoe", "subscribed": False}),
                       self.bridge.sync_calls)
 
-    async def test_set_name_reloads_summary_and_preserves_snapshot_on_failure(self):
+    async def test_set_name_returns_core_snapshot_and_failed_write_does_not_reload(self):
         await self.service.initialize()
         self.bridge.sync_results["set_source_name"] = {
             "settings_revision": 7, "source_id": "patchmoe", "name": "自定义发行商"}
         self.bridge.sync_results["list_sources"] = [
             {**SUMMARIES[0], "name": "自定义发行商"}, SUMMARIES[1]]
-        await self.service.set_name("patchmoe", "自定义发行商")
+        sources = await self.service.set_name("patchmoe", "自定义发行商")
         self.assertEqual(self.service.settings_revision, 7)
-        self.assertEqual(self.service.list_sources()[0]["name"], "自定义发行商")
+        self.assertEqual(sources[0]["name"], "自定义发行商")
         self.assertIn(("set_source_name", {"source_id": "patchmoe", "name": "自定义发行商"}),
                       self.bridge.sync_calls)
         def reject(_params):
@@ -232,9 +210,9 @@ class SourceServiceTests(unittest.IsolatedAsyncioTestCase):
         self.bridge.sync_results["set_source_name"] = reject
         with self.assertRaisesRegex(ValueError, "invalid_source_name"):
             await self.service.set_name("patchmoe", " ")
-        self.assertEqual(self.service.list_sources()[0]["name"], "自定义发行商")
+        self.assertEqual(self.bridge.sync_calls[-1][0], "set_source_name")
 
-    async def test_update_interval_validates_generated_bounds_and_reloads(self):
+    async def test_update_interval_validates_generated_bounds_and_returns_receipt(self):
         await self.service.initialize()
         self.bridge.sync_results["set_source_update_interval"] = {
             "settings_revision": 7, "source_id": "patchmoe", "interval_hours": 6}
@@ -243,7 +221,7 @@ class SourceServiceTests(unittest.IsolatedAsyncioTestCase):
         result = await self.service.set_update_interval("patchmoe", 6)
         self.assertEqual(result["interval_hours"], 6)
         self.assertEqual(self.service.settings_revision, 7)
-        self.assertEqual(self.service.list_sources()[0]["interval_hours"], 6)
+        self.assertEqual(self.bridge.sync_calls[-1][0], "set_source_update_interval")
         self.assertIn(("set_source_update_interval",
                        {"source_id": "patchmoe", "interval_hours": 6}), self.bridge.sync_calls)
         for invalid in (-1, 1.5, "24", None, True):
@@ -253,7 +231,7 @@ class SourceServiceTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             await self.service.set_update_interval("", 6)
 
-    async def test_update_source_maps_progress_events_and_patches_status(self):
+    async def test_update_source_relays_progress_and_terminal_receipt(self):
         await self.service.initialize()
         self.bridge.stream_events["update_source"] = [
             {"event": "source_progress", "source_id": "patchmoe", "phase": "index",
@@ -274,10 +252,8 @@ class SourceServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(final["progress"]["phase"], "index")
         self.assertEqual(final["progress"]["completed"], 2)
         self.assertEqual(self.service.settings_revision, 6)
-        summary = self.service.list_sources()[0]
-        self.assertEqual((summary["status"], summary["entry_count"], summary["revision"], summary["complete"]),
-                         ("source_refreshed", 5, 3, True))
-        self.assertEqual(summary["checked_at"], 10)
+        self.assertEqual(final["result"]["status"]["checked_at"], 10)
+        self.assertEqual(final["result"]["revision"], 3)
         self.assertIn(("update_source", {"source_id": "patchmoe", "force": True}), self.bridge.stream_calls)
 
     async def test_same_source_is_deduplicated_while_different_sources_run_in_parallel(self):
@@ -298,7 +274,7 @@ class SourceServiceTests(unittest.IsolatedAsyncioTestCase):
         await self.settle(other["task_id"])
         self.assertEqual(len(self.bridge.stream_calls), 2)
 
-    async def test_match_games_records_progress_and_latest_match_updates(self):
+    async def test_match_games_relays_progress_and_match_events_in_order(self):
         await self.service.initialize()
         self.bridge.stream_events["match_games"] = [
             {"event": "match_progress", "phase": "inventory", "completed": 0, "total": 1,
@@ -316,7 +292,7 @@ class SourceServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((task["kind"], task["key"]), ("match_games", "match"))
         final = await self.settle(task["task_id"])
         self.assertEqual(final["state"], "completed")
-        self.assertEqual(final["matches"]["42"]["status"], "publisher_match")
+        self.assertEqual(final["match_updates"][0]["status"], "publisher_match")
         self.assertEqual(final["progress"]["phase"], "inventory")
         self.assertEqual(final["result"]["results"][0]["appid"], 42)
         self.assertEqual(self.bridge.stream_calls,
