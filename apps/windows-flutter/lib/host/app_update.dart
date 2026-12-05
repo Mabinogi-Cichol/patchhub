@@ -99,9 +99,10 @@ class AppUpdate extends ChangeNotifier {
   Future<Map<String, dynamic>> _query() async {
     final check = checkRelease;
     final response = check == null ? await _queryCore() : await check();
-    final retryAt = response.remove('retry_at');
-    if (retryAt != null) data['retry_at'] = retryAt;
-    return response;
+    final retryAt = response['retry_at'];
+    if (retryAt == null) return response;
+    data['retry_at'] = retryAt;
+    return {...response}..remove('retry_at');
   }
 
   Future<Map<String, dynamic>> _queryCore() async {

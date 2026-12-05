@@ -33,6 +33,7 @@ class PanelUpdate extends AppUpdate {
     result = {
       'state': state,
       if (state == 'available' || state == 'unavailable') 'tag': 'v0.4.0',
+      'newer': state == 'available' || state == 'unavailable',
       'notes': '版本说明\n' * 50,
       'error': error,
     };
@@ -123,7 +124,12 @@ void main() {
     'cancel, failed download, ready and explicit skip preserve reachable actions',
     (tester) async {
       final update = PanelUpdate()
-        ..result = {'state': 'available', 'tag': 'v0.4.0', 'notes': 'notes'};
+        ..result = {
+          'state': 'available',
+          'tag': 'v0.4.0',
+          'newer': true,
+          'notes': 'notes',
+        };
       await mount(tester, update);
       await tester.tap(find.text('查看更新').last);
       await tester.pumpAndSettle();
