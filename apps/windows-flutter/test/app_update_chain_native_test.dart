@@ -101,9 +101,26 @@ void main() {
         stateFile: File(
           '${Platform.environment['APPDATA']}/PatchHub/updates/state.json',
         ),
-        fetchRelease: () async =>
-            jsonDecode(await File('$path/release.json').readAsString())
-                as Map<String, dynamic>,
+        checkRelease: () async {
+          final release = jsonDecode(
+            await File('$path/release.json').readAsString(),
+          ) as Map<String, dynamic>;
+          final assets = (release['assets'] as List)
+              .cast<Map<String, dynamic>>();
+          return {
+            'state': 'available',
+            'current': '0.2.9',
+            'tag': release['tag_name'],
+            'release_id': release['id'],
+            'notes': release['body'] ?? '',
+            'asset': assets.singleWhere(
+              (item) => item['name'] == windowsUpdateAsset,
+            ),
+            'sums': assets.singleWhere(
+              (item) => item['name'] == 'SHA256SUMS.txt',
+            ),
+          };
+        },
       );
       final protocol = const WireProtocol();
       final tasks = AppTasks(

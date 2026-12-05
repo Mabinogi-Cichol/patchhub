@@ -101,6 +101,7 @@ pub fn success_result(method: Method) -> Value {
         Method::ListSources => {
             json!({"settings_revision":1,"sources":[source_summary()],"automatic_updates":{"on_open":[],"periodic":[]}})
         }
+        Method::SourceUpdateTargets => json!({"source_ids":["fixture"]}),
         Method::ListGameSources => {
             let mut v = source_summary();
             v["subscribed"] = json!(true);
@@ -153,6 +154,7 @@ pub fn request(method: Method) -> Value {
             p["cleanup_policy"] = json!("disabled");
         }
         Method::DiscardPlan => p["plan_id"] = json!("plan"),
+        Method::SourceUpdateTargets => p["active_source_ids"] = json!(["active"]),
         Method::ListGameSources => p["appid"] = json!(42),
         Method::SetSourceEnabled => {
             p["source_id"] = json!("fixture");

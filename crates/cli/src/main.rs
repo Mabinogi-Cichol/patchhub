@@ -256,6 +256,7 @@ fn stream_sources_task(
 const HELP: &str = "PatchHub Core\n\
 Usage: patchhub-core scan [--steam-root PATH]... [--platform windows|steamos]\n\
        patchhub-core preview --instance ID --selection ID [scan options]\n\
+       patchhub-core check_app_update windows|steamos VERSION\n\
        patchhub-core serve  (versioned JSON-lines on stdin/stdout)\n\
 Installation resolves a locally matched source selection. Close the game and pause Steam updates before installing.
 Methods: get_capabilities scan project_instances preview install_patch list_transactions recover discard_plan cleanup_cache cache_status game_cache_status cleanup_game_cache backup_status cleanup_backups.
@@ -293,6 +294,21 @@ fn run() -> Result<(), String> {
             return Err("serve_accepts_no_arguments".into());
         }
         return serve(&mut io::stdin().lock(), &mut io::stdout().lock()).map_err(|e| e.to_string());
+    }
+    if command == "check_app_update" {
+        let platform = match args.next().as_deref() {
+            Some("windows") => Platform::Windows,
+            Some("steamos") => Platform::Steamos,
+            _ => return Err("invalid_platform".into()),
+        };
+        let current = args.next().ok_or("current_version_required")?;
+        let debug_source = args.next();
+        if args.next().is_some() || (platform == Platform::Windows && debug_source.is_some()) {
+            return Err("unexpected_update_check_arguments".into());
+        }
+        let result = patchhub_core::app_update::check(&current, platform, debug_source.as_deref());
+        println!("{result}");
+        return Ok(());
     }
     let mut roots = Vec::new();
     let mut platform = None;
@@ -398,6 +414,12 @@ fn run() -> Result<(), String> {
         Method::BackupStatus => RequestParams::BackupStatus(HostParams { host }),
         Method::CleanupBackups => RequestParams::CleanupBackups(HostParams { host }),
         Method::ListSources => RequestParams::ListSources(HostParams { host }),
+        Method::SourceUpdateTargets => {
+            RequestParams::SourceUpdateTargets(SourceUpdateTargetsParams {
+                host,
+                active_source_ids: Vec::new(),
+            })
+        }
         Method::GetScriptSourcePrompt => RequestParams::GetScriptSourcePrompt(HostParams { host }),
         Method::SteamLibraryArtwork => {
             RequestParams::SteamLibraryArtwork(SteamLibraryArtworkParams {

@@ -36,6 +36,7 @@ class RemoteServerTests(unittest.IsolatedAsyncioTestCase):
         self.plugin = types.SimpleNamespace(
             sources=types.SimpleNamespace(settings_revision=9, task_status=Mock(return_value=[dict(TASK)])),
             list_sources=AsyncMock(return_value={"sources": [dict(SOURCE)], "settings_revision": 9}),
+            bridge=types.SimpleNamespace(call_sync=AsyncMock(return_value={"source_ids": ["custom"]})),
             import_script_source=AsyncMock(return_value={"rule": dict(SOURCE), "settings_revision": 9}),
             get_script_source=AsyncMock(return_value={"code": "return {}", "source_id": "custom"}),
             get_script_source_prompt=AsyncMock(return_value={"prompt": "完整 AI 提示词"}),
@@ -243,7 +244,7 @@ class RemoteServerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(status, 200)
         self.plugin.set_source_enabled.assert_awaited_once_with("custom", False, refresh=False)
         self.plugin.set_source_name.assert_awaited_once_with("custom", "新名称", refresh=False)
-        self.plugin.set_source_update_interval.assert_awaited_once_with("custom", 24, refresh=False)
+        self.plugin.set_source_update_interval.assert_awaited_once_with("custom", 24)
         status, data = await self.request("DELETE", "/api/sources/custom")
         self.assertEqual((status, data), (200, []))
         self.plugin.remove_source.assert_awaited_once_with("custom", refresh=False)
@@ -312,18 +313,36 @@ class RemoteServerTests(unittest.IsolatedAsyncioTestCase):
         _, data = await self.request("GET", "/api/tasks/remote-task")
         self.assertEqual(data["result"], {"settings_revision": 10})
 
-    async def test_update_all_filters_disabled_fallback_and_already_running_sources(self):
+    async def test_update_all_uses_core_targets_and_passes_active_sources(self):
         self.plugin.list_sources.return_value = {"settings_revision": 9, "sources": [SOURCE, {**SOURCE, "id": "disabled", "enabled": False},
                                                  {**SOURCE, "id": "fallback", "role": "fallback_indexer"},
                                                  {**SOURCE, "id": "active"}]}
-        self.plugin.source_task_status.return_value = [{**TASK, "key": "active"}]
+        self.plugin.source_task_status.return_value = [
+            {**TASK, "key": "active"}, {**TASK, "key": "done", "state": "completed"},
+            {**TASK, "key": "match", "kind": "match_games"}]
         status, data = await self.request("POST", "/api/updates")
         self.assertEqual(status, 200)
         self.assertEqual(data, {
             "task_ids": ["remote-task"],
             "tasks": [{"source_id": "custom", "task_id": "remote-task"}],
         })
+        self.plugin.list_sources.assert_awaited_once()
+        self.plugin.bridge.call_sync.assert_awaited_once_with(
+            "source_update_targets", {"active_source_ids": ["active"]})
         self.plugin.update_source.assert_awaited_once_with("custom", False)
+        self.plugin.bridge.call_sync.return_value = {"source_ids": []}
+        status, data = await self.request("POST", "/api/updates", body={"force": True})
+        self.assertEqual((status, data), (200, {"task_ids": [], "tasks": []}))
+        self.plugin.update_source.assert_awaited_once()
+
+    async def test_update_all_forwards_force_and_core_target_order(self):
+        self.plugin.source_task_status.return_value = []
+        self.plugin.bridge.call_sync.return_value = {"source_ids": ["first", "second"]}
+        status, data = await self.request("POST", "/api/updates", body={"force": True})
+        self.assertEqual(status, 200)
+        self.assertEqual([item["source_id"] for item in data["tasks"]], ["first", "second"])
+        self.assertEqual(self.plugin.update_source.await_args_list,
+                         [unittest.mock.call("first", True), unittest.mock.call("second", True)])
 
     async def test_stop_releases_port_and_restart_invalidates_old_key(self):
         original = self.status

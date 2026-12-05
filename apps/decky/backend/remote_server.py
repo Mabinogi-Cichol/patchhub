@@ -346,14 +346,14 @@ class RemoteServer:
             force = data.get("force", False)
             if type(force) is not bool:
                 raise ValueError("invalid_request")
-            sources = (await plugin.list_sources())["sources"]
-            active = {task["key"] for task in await plugin.source_task_status()
-                      if task["kind"] == "update_source" and task["state"] not in TERMINAL}
+            await plugin.list_sources()
+            active = [task["key"] for task in await plugin.source_task_status()
+                      if task["kind"] == "update_source" and task["state"] not in TERMINAL]
+            targets = await plugin.bridge.call_sync("source_update_targets", {"active_source_ids": active})
             tasks = []
-            for source in sources:
-                if source["enabled"] and source["role"] == "publisher" and source["id"] not in active:
-                    task_id = self._remember_task(await plugin.update_source(source["id"], force))
-                    tasks.append({"source_id": source["id"], "task_id": task_id})
+            for source_id in targets["source_ids"]:
+                task_id = self._remember_task(await plugin.update_source(source_id, force))
+                tasks.append({"source_id": source_id, "task_id": task_id})
             return {"task_ids": [task["task_id"] for task in tasks], "tasks": tasks}
         if len(parts) == 2 and parts[0] == "sources" and method == "DELETE":
             return await plugin.remove_source(parts[1], refresh=False)
@@ -372,7 +372,7 @@ class RemoteServer:
                         raise ValueError("invalid_request")
                     return await plugin.set_source_name(source_id, data["name"], refresh=False)
                 if operation == "interval" and set(data) == {"interval_hours"}:
-                    return await plugin.set_source_update_interval(source_id, data["interval_hours"], refresh=False)
+                    return await plugin.set_source_update_interval(source_id, data["interval_hours"])
             if operation == "updates" and method == "POST" and set(data) <= {"force"}:
                 return {"task_id": self._remember_task(await plugin.update_source(source_id, data.get("force", False)))}
         if len(parts) in (2, 3) and parts[0] == "tasks":

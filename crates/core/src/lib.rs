@@ -2,6 +2,7 @@
 //! transaction recovery, cache policy and source discovery. Writing entry points
 //! validate host identity, source selections and paths before mutating game files.
 pub mod actions;
+pub mod app_update;
 mod appinfo;
 pub mod catalog;
 pub mod clock;

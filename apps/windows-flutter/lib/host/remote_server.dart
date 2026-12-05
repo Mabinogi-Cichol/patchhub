@@ -271,6 +271,10 @@ class RemoteServer extends ChangeNotifier {
     if (source['role'] != 'publisher') {
       throw const _HttpError(422, 'invalid_source_role');
     }
+    return _startUpdate(id, force);
+  }
+
+  CoreTask _startUpdate(String id, bool force) {
     final task = model.startSource('update_source', {
       'source_id': id,
       'force': force,
@@ -619,20 +623,19 @@ class RemoteServer extends ChangeNotifier {
           final force = body.containsKey('force')
               ? _field<bool>(body, 'force')
               : false;
-          await model.loadSources();
+          final targets = await model.client.call('source_update_targets', {
+            'active_source_ids': [
+              for (final task in model.tasks.sources.values)
+                if (task.method == 'update_source' && task.running)
+                  task.arguments['source_id'],
+            ],
+          }) as Map<String, dynamic>;
           final tasks = [
-            for (final source in model.sources)
-              if (source['enabled'] == true &&
-                  source['role'] == 'publisher' &&
-                  model
-                          .tasks
-                          .sources['update_source:${source['id']}']
-                          ?.running !=
-                      true)
-                {
-                  'source_id': source['id'],
-                  'task_id': _update(source['id'] as String, force).requestId,
-                },
+            for (final id in targets['source_ids'] as List)
+              {
+                'source_id': id,
+                'task_id': _startUpdate(id as String, force).requestId,
+              },
           ];
           return {
             'task_ids': [for (final task in tasks) task['task_id']],

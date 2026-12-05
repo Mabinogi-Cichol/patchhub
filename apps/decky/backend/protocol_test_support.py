@@ -23,6 +23,7 @@ RESULT_TYPES = {
     'install_patch': '#/$defs/InstallerOutcome',
     'list_game_sources': '#/$defs/GameSources',
     'list_sources': '#/$defs/SourceListSnapshot',
+    'source_update_targets': '#/$defs/SourceUpdateTargetsResult',
     'list_transactions': '#/$defs/TransactionRecords',
     'match_games': '#/$defs/MatchGamesResult',
     'preview': '#/$defs/PreviewReport',

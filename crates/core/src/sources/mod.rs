@@ -25,6 +25,7 @@ pub mod store;
 #[cfg(test)]
 pub(crate) mod test_fixtures;
 pub mod update;
+pub mod update_targets;
 pub mod validate;
 
 pub use model::*;

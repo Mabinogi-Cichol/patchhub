@@ -25,6 +25,7 @@ const coreMethods = [
   'backup_status',
   'cleanup_backups',
   'list_sources',
+  'source_update_targets',
   'list_game_sources',
   'set_source_enabled',
   'set_source_name',

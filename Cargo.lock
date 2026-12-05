@@ -1146,6 +1146,7 @@ dependencies = [
  "rusqlite",
  "schemars",
  "scraper",
+ "semver",
  "serde",
  "serde_json",
  "sha2",

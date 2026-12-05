@@ -958,6 +958,25 @@
       "task_channel": false
     },
     {
+      "name": "source_update_targets-request",
+      "request": {
+        "method": "source_update_targets",
+        "params": {
+          "active_source_ids": [
+            "active"
+          ],
+          "host": {
+            "platform": "windows",
+            "roots": [],
+            "state_dir": null
+          }
+        },
+        "protocol_version": 5,
+        "request_id": "fixture"
+      },
+      "task_channel": false
+    },
+    {
       "name": "list_game_sources-request",
       "request": {
         "method": "list_game_sources",
@@ -2490,6 +2509,7 @@
             "backup_status",
             "cleanup_backups",
             "list_sources",
+            "source_update_targets",
             "list_game_sources",
             "set_source_enabled",
             "set_source_name",
@@ -2512,6 +2532,7 @@
             "match_schema_version": 1,
             "methods": [
               "list_sources",
+              "source_update_targets",
               "list_game_sources",
               "set_source_enabled",
               "set_source_name",
@@ -3154,6 +3175,33 @@
     {
       "method": "list_sources",
       "name": "list_sources-failure",
+      "response": {
+        "error": {
+          "code": "io_error",
+          "detail": "固定诊断"
+        },
+        "ok": false,
+        "protocol_version": 5,
+        "request_id": "fixture"
+      }
+    },
+    {
+      "method": "source_update_targets",
+      "name": "source_update_targets-success",
+      "response": {
+        "ok": true,
+        "protocol_version": 5,
+        "request_id": "fixture",
+        "result": {
+          "source_ids": [
+            "fixture"
+          ]
+        }
+      }
+    },
+    {
+      "method": "source_update_targets",
+      "name": "source_update_targets-failure",
       "response": {
         "error": {
           "code": "io_error",
@@ -3912,6 +3960,7 @@
             "backup_status",
             "cleanup_backups",
             "list_sources",
+            "source_update_targets",
             "list_game_sources",
             "set_source_enabled",
             "set_source_name",
@@ -3934,6 +3983,7 @@
             "match_schema_version": 1,
             "methods": [
               "list_sources",
+              "source_update_targets",
               "list_game_sources",
               "set_source_enabled",
               "set_source_name",
@@ -4011,6 +4061,7 @@
             "backup_status",
             "cleanup_backups",
             "list_sources",
+            "source_update_targets",
             "list_game_sources",
             "set_source_enabled",
             "set_source_name",
@@ -4033,6 +4084,7 @@
             "match_schema_version": 1,
             "methods": [
               "list_sources",
+              "source_update_targets",
               "list_game_sources",
               "set_source_enabled",
               "set_source_name",
@@ -5463,6 +5515,7 @@
             "backup_status",
             "cleanup_backups",
             "list_sources",
+            "source_update_targets",
             "list_game_sources",
             "set_source_enabled",
             "set_source_name",
@@ -5485,6 +5538,7 @@
             "match_schema_version": 1,
             "methods": [
               "list_sources",
+              "source_update_targets",
               "list_game_sources",
               "set_source_enabled",
               "set_source_name",
@@ -5555,6 +5609,7 @@
             "match_schema_version": 1,
             "methods": [
               "list_sources",
+              "source_update_targets",
               "list_game_sources",
               "set_source_enabled",
               "set_source_name",
@@ -5633,6 +5688,7 @@
             "backup_status",
             "cleanup_backups",
             "list_sources",
+            "source_update_targets",
             "list_game_sources",
             "set_source_enabled",
             "set_source_name",
@@ -5655,6 +5711,7 @@
             "match_schema_version": 1,
             "methods": [
               "list_sources",
+              "source_update_targets",
               "list_game_sources",
               "set_source_enabled",
               "set_source_name",
@@ -5733,6 +5790,7 @@
             "backup_status",
             "cleanup_backups",
             "list_sources",
+            "source_update_targets",
             "list_game_sources",
             "set_source_enabled",
             "set_source_name",
@@ -5755,6 +5813,7 @@
             "match_schema_version": 1,
             "methods": [
               "list_sources",
+              "source_update_targets",
               "list_game_sources",
               "set_source_enabled",
               "set_source_name",
@@ -5833,6 +5892,7 @@
             "backup_status",
             "cleanup_backups",
             "list_sources",
+            "source_update_targets",
             "list_game_sources",
             "set_source_enabled",
             "set_source_name",
@@ -5855,6 +5915,7 @@
             "match_schema_version": 1,
             "methods": [
               "list_sources",
+              "source_update_targets",
               "list_game_sources",
               "set_source_enabled",
               "set_source_name",
@@ -5933,6 +5994,7 @@
             "backup_status",
             "cleanup_backups",
             "list_sources",
+            "source_update_targets",
             "list_game_sources",
             "set_source_enabled",
             "set_source_name",
@@ -5955,13 +6017,13 @@
             "match_schema_version": 1,
             "methods": [
               "list_sources",
+              "source_update_targets",
               "list_game_sources",
               "set_source_enabled",
               "set_source_name",
               "set_game_source",
               "import_script_source",
-              "get_script_source",
-              "get_script_source_prompt"
+              "get_script_source"
             ],
             "parser_version": 2,
             "schedule_schema_version": 1,
@@ -6028,6 +6090,7 @@
             "backup_status",
             "cleanup_backups",
             "list_sources",
+            "source_update_targets",
             "list_game_sources",
             "set_source_enabled",
             "set_source_name",
@@ -6050,6 +6113,7 @@
             "match_schema_version": 1,
             "methods": [
               "list_sources",
+              "source_update_targets",
               "list_game_sources",
               "set_source_enabled",
               "set_source_name",
@@ -6125,6 +6189,7 @@
             "backup_status",
             "cleanup_backups",
             "list_sources",
+            "source_update_targets",
             "list_game_sources",
             "set_source_enabled",
             "set_source_name",
@@ -6147,6 +6212,7 @@
             "match_schema_version": 1,
             "methods": [
               "list_sources",
+              "source_update_targets",
               "list_game_sources",
               "set_source_enabled",
               "set_source_name",
@@ -6229,6 +6295,7 @@
             "backup_status",
             "cleanup_backups",
             "list_sources",
+            "source_update_targets",
             "list_game_sources",
             "set_source_enabled",
             "set_source_name",
@@ -6251,6 +6318,7 @@
             "match_schema_version": 1,
             "methods": [
               "list_sources",
+              "source_update_targets",
               "list_game_sources",
               "set_source_enabled",
               "set_source_name",

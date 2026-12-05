@@ -619,6 +619,15 @@ fn execute_source_method(
     let host = params.host();
     match params {
         ListSources(_) => value(open_sources(host)?.registry().list_snapshot()),
+        SourceUpdateTargets(params) => {
+            let handle = open_sources(host)?;
+            value(patchhub_protocol::SourceUpdateTargetsResult {
+                source_ids: sources::update_targets::source_update_targets(
+                    handle.registry().rules(),
+                    &params.active_source_ids,
+                ),
+            })
+        }
         ListGameSources(params) => {
             let game = game_from_target(params.instance_id.as_deref(), params.appid, report)?;
             value(open_sources(host)?.registry().list_game_sources(&game))
@@ -1131,7 +1140,7 @@ mod sources_tests {
             .iter()
             .map(|method| method.as_str().unwrap())
             .collect();
-        assert_eq!(methods.len(), 28);
+        assert_eq!(methods.len(), 29);
         assert!(methods.contains(&"match_games"));
         assert!(methods.contains(&"project_instances"));
         assert!(methods.contains(&"get_script_source_prompt"));
@@ -1588,6 +1597,44 @@ mod sources_tests {
             after_removal["installs"].as_array().unwrap().is_empty(),
             "a persisted match record must not re-add a removed game row"
         );
+    }
+
+    #[test]
+    fn source_update_targets_uses_persisted_enabled_rules_and_active_ids() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let roots = vec![fixture_root(temp.path())];
+        execute(
+            &RequestParams::SetSourceEnabled(SetSourceEnabledParams {
+                host: test_host(roots.clone(), Some(state.clone())),
+                source_id: "patchmoe".into(),
+                enabled: false,
+            }),
+            "test",
+        )
+        .unwrap();
+        let handle = sources::Sources::open(&state).unwrap();
+        let expected =
+            sources::update_targets::source_update_targets(handle.registry().rules(), &[]);
+        assert!(!expected.iter().any(|id| id == "patchmoe"));
+        let result = execute(
+            &RequestParams::SourceUpdateTargets(SourceUpdateTargetsParams {
+                host: test_host(roots.clone(), Some(state.clone())),
+                active_source_ids: Vec::new(),
+            }),
+            "test",
+        )
+        .unwrap();
+        assert_eq!(result, json!({"source_ids": expected}));
+        let active = execute(
+            &RequestParams::SourceUpdateTargets(SourceUpdateTargetsParams {
+                host: test_host(roots, Some(state)),
+                active_source_ids: expected,
+            }),
+            "test",
+        )
+        .unwrap();
+        assert_eq!(active, json!({"source_ids": []}));
     }
 
     #[test]

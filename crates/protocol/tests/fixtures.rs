@@ -142,3 +142,32 @@ fn strict_method_params_and_nullable_facts() {
         "installer_schema_unsupported"
     );
 }
+
+#[test]
+fn source_update_targets_requires_valid_active_source_ids() {
+    let mut request = fixtures::request(Method::SourceUpdateTargets);
+    for id in [
+        "".to_owned(),
+        "bad\nsource".to_owned(),
+        "x".repeat(MAX_ID_BYTES + 1),
+    ] {
+        request["params"]["active_source_ids"] = json!([id]);
+        assert_eq!(
+            validate_request(&request, false).unwrap_err().code,
+            "invalid_id"
+        );
+    }
+    request["params"]["active_source_ids"] = json!([42]);
+    assert_eq!(
+        validate_request(&request, false).unwrap_err().code,
+        "invalid_request"
+    );
+    request["params"]
+        .as_object_mut()
+        .unwrap()
+        .remove("active_source_ids");
+    assert_eq!(
+        validate_request(&request, false).unwrap_err().code,
+        "invalid_request"
+    );
+}

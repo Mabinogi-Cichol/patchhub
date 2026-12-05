@@ -38,6 +38,8 @@ class RemoteClient extends ProcessFixtureClient {
   int maxWrites = 0;
   final mutations = <String>[];
   final artworkRequests = <Object?>[];
+  final updateTargetRequests = <Object?>[];
+  List<String> updateTargets = ['publisher'];
   final sources = <Map<String, dynamic>>[
     {'id': 'publisher', 'role': 'publisher', 'enabled': true, 'name': '索引'},
     {
@@ -68,6 +70,10 @@ class RemoteClient extends ProcessFixtureClient {
           '42': {'mime': 'image/png', 'base64': 'AA=='},
         },
       };
+    }
+    if (method == 'source_update_targets') {
+      updateTargetRequests.add(args['active_source_ids']);
+      return {'source_ids': updateTargets};
     }
     if (method == 'list_transactions') return <Object>[];
     if (method == 'list_sources') {
@@ -501,9 +507,10 @@ void main() {
     },
   );
 
-  test('update-all filters disabled and fallback sources, and exposes host task progress', () async {
+  test('update-all uses Core targets and exposes host task progress', () async {
     final result = await request('POST', '/api/updates', body: {'force': true});
     expect(result.status, 200);
+    expect(client.updateTargetRequests, [<String>[]]);
     final ids = result.body['task_ids'] as List;
     expect(ids, hasLength(1));
     final task = model.tasks.sources['update_source:publisher']!;
@@ -527,6 +534,36 @@ void main() {
       422,
     );
   });
+
+  test(
+    'update-all sends active source IDs to Core and respects empty selection',
+    () async {
+      await remote.stop();
+      remote.dispose();
+      model.dispose();
+      client = RemoteClient('cancel_wait');
+      model = AppModel(client);
+      remote = RemoteServer(model);
+      await remote.start('127.0.0.1', port: 0);
+      final started = await request('POST', '/api/sources/publisher/updates');
+      expect(started.status, 200);
+      client.updateTargets = [];
+      final result = await request(
+        'POST',
+        '/api/updates',
+        body: {'force': true},
+      );
+      expect(result.status, 200);
+      expect(result.body, {'task_ids': [], 'tasks': []});
+      expect(client.updateTargetRequests, [
+        ['publisher'],
+      ]);
+      final task = model.tasks.sources['update_source:publisher']!;
+      expect(task.requestId, started.body['task_id']);
+      await task.cancel();
+      await task.done;
+    },
+  );
 
   test('cancellation uses actual task handle and task receipt', () async {
     await remote.stop();

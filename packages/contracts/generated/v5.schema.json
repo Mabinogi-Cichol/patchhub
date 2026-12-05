@@ -1901,6 +1901,7 @@
         "backup_status",
         "cleanup_backups",
         "list_sources",
+        "source_update_targets",
         "list_game_sources",
         "set_source_enabled",
         "set_source_name",
@@ -1965,6 +1966,9 @@
         },
         {
           "$ref": "#/$defs/SourceListSnapshot"
+        },
+        {
+          "$ref": "#/$defs/SourceUpdateTargetsResult"
         },
         {
           "items": {
@@ -2835,6 +2839,30 @@
             },
             "params": {
               "$ref": "#/$defs/HostParams"
+            },
+            "protocol_version": {
+              "const": 5
+            },
+            "request_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "protocol_version",
+            "request_id",
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "method": {
+              "const": "source_update_targets"
+            },
+            "params": {
+              "$ref": "#/$defs/SourceUpdateTargetsParams"
             },
             "protocol_version": {
               "const": 5
@@ -4245,6 +4273,40 @@
         "revision",
         "complete",
         "affected_appids"
+      ],
+      "type": "object"
+    },
+    "SourceUpdateTargetsParams": {
+      "additionalProperties": false,
+      "properties": {
+        "active_source_ids": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "host": {
+          "$ref": "#/$defs/HostInputs"
+        }
+      },
+      "required": [
+        "host",
+        "active_source_ids"
+      ],
+      "type": "object"
+    },
+    "SourceUpdateTargetsResult": {
+      "additionalProperties": false,
+      "properties": {
+        "source_ids": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "source_ids"
       ],
       "type": "object"
     },

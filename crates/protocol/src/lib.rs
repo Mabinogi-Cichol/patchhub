@@ -83,6 +83,7 @@ pub enum Method {
     BackupStatus,
     CleanupBackups,
     ListSources,
+    SourceUpdateTargets,
     ListGameSources,
     SetSourceEnabled,
     SetSourceName,
@@ -96,7 +97,7 @@ pub enum Method {
     RematchGame,
     RemoveSource,
 }
-pub const ALL_METHODS: [Method; 28] = [
+pub const ALL_METHODS: [Method; 29] = [
     Method::GetCapabilities,
     Method::Scan,
     Method::SteamLibraryArtwork,
@@ -113,6 +114,7 @@ pub const ALL_METHODS: [Method; 28] = [
     Method::BackupStatus,
     Method::CleanupBackups,
     Method::ListSources,
+    Method::SourceUpdateTargets,
     Method::ListGameSources,
     Method::SetSourceEnabled,
     Method::SetSourceName,
@@ -126,7 +128,7 @@ pub const ALL_METHODS: [Method; 28] = [
     Method::RematchGame,
     Method::RemoveSource,
 ];
-pub const METHODS: [&str; 28] = [
+pub const METHODS: [&str; 29] = [
     "get_capabilities",
     "scan",
     "steam_library_artwork",
@@ -143,6 +145,7 @@ pub const METHODS: [&str; 28] = [
     "backup_status",
     "cleanup_backups",
     "list_sources",
+    "source_update_targets",
     "list_game_sources",
     "set_source_enabled",
     "set_source_name",
@@ -156,8 +159,9 @@ pub const METHODS: [&str; 28] = [
     "rematch_game",
     "remove_source",
 ];
-pub const SOURCE_METHODS: [&str; 13] = [
+pub const SOURCE_METHODS: [&str; 14] = [
     "list_sources",
+    "source_update_targets",
     "list_game_sources",
     "set_source_enabled",
     "set_source_name",
@@ -196,6 +200,7 @@ params!(ProjectInstancesParams{pub instance_ids:Vec<String>,});
 params!(PreviewParams{pub instance_id:String,#[ts(optional = nullable)]pub selection_id:Option<String>,});
 params!(InstallPatchParams{pub instance_id:String,#[ts(optional = nullable)]pub selection_id:Option<String>,#[ts(optional = nullable)]pub manual_download:Option<ManualDownloadInput>,#[ts(optional = nullable)]pub local_archive:Option<LocalArchiveInput>,pub operation:InstallOperation,pub cleanup_policy:CleanupPolicy,});
 params!(DiscardPlanParams{pub plan_id:String,});
+params!(SourceUpdateTargetsParams{pub active_source_ids:Vec<String>,});
 params!(ListGameSourcesParams{#[ts(optional = nullable)]pub instance_id:Option<String>,#[ts(optional = nullable)]pub appid:Option<u32>,});
 params!(SetSourceEnabledParams{pub source_id:String,pub enabled:bool,});
 params!(SetSourceNameParams{pub source_id:String,pub name:String,});
@@ -229,6 +234,7 @@ pub enum RequestParams {
     BackupStatus(HostParams),
     CleanupBackups(HostParams),
     ListSources(HostParams),
+    SourceUpdateTargets(SourceUpdateTargetsParams),
     ListGameSources(ListGameSourcesParams),
     SetSourceEnabled(SetSourceEnabledParams),
     SetSourceName(SetSourceNameParams),
@@ -262,6 +268,7 @@ impl RequestParams {
             Self::Preview(p) => &p.host,
             Self::InstallPatch(p) => &p.host,
             Self::DiscardPlan(p) => &p.host,
+            Self::SourceUpdateTargets(p) => &p.host,
             Self::ListGameSources(p) => &p.host,
             Self::SetSourceEnabled(p) => &p.host,
             Self::SetSourceName(p) => &p.host,
@@ -444,6 +451,15 @@ pub fn validate_request(
             && p.get("appid").and_then(Value::as_u64).is_none()
         {
             return Err(ProtocolError::code("instance_required"));
+        }
+        if let RequestParams::SourceUpdateTargets(params) = &params {
+            if params
+                .active_source_ids
+                .iter()
+                .any(|id| !validate_id(id, MAX_ID_BYTES))
+            {
+                return Err(ProtocolError::code("invalid_id"));
+            }
         }
         for key in ["instance_ids", "instances"] {
             let Some(values) = p.get(key).and_then(Value::as_array) else {
@@ -649,6 +665,11 @@ pub struct SourceRemovedResult {
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
 #[serde(deny_unknown_fields)]
+pub struct SourceUpdateTargetsResult {
+    pub source_ids: Vec<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(deny_unknown_fields)]
 pub struct SourceUpdateResult {
     pub source_id: String,
     #[ts(type = "number")]
@@ -712,6 +733,7 @@ pub enum MethodResult {
     BackupCleanup(BackupCleanupResult),
     Cleanup(CleanupResult),
     Sources(SourceListSnapshot),
+    SourceUpdateTargets(SourceUpdateTargetsResult),
     GameSources(Vec<GameSourceSummary>),
     Enabled(SourceEnabledResult),
     Named(SourceNameResult),
@@ -884,6 +906,9 @@ pub fn validate_response(
         }
         Some(Method::ListSources) => {
             check!(SourceListSnapshot);
+        }
+        Some(Method::SourceUpdateTargets) => {
+            check!(SourceUpdateTargetsResult);
         }
         Some(Method::ListGameSources) => {
             check!(Vec<GameSourceSummary>);
@@ -1462,6 +1487,7 @@ pub fn schema() -> Value {
             Method::InstallPatch => "InstallPatchParams",
             Method::DiscardPlan => "DiscardPlanParams",
             Method::ProjectInstances => "ProjectInstancesParams",
+            Method::SourceUpdateTargets => "SourceUpdateTargetsParams",
             Method::ListGameSources => "ListGameSourcesParams",
             Method::SetSourceEnabled => "SetSourceEnabledParams",
             Method::SetSourceName => "SetSourceNameParams",
@@ -1633,6 +1659,7 @@ pub fn result_schema_name(method: Method) -> &'static str {
         Method::BackupStatus => "BackupInventory",
         Method::CleanupBackups => "BackupCleanupResult",
         Method::ListSources => "SourceListSnapshot",
+        Method::SourceUpdateTargets => "SourceUpdateTargetsResult",
         Method::ListGameSources => "GameSources",
         Method::SetSourceEnabled => "SourceEnabledResult",
         Method::SetSourceName => "SourceNameResult",

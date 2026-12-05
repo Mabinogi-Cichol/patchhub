@@ -1,53 +1,18 @@
-"""Application release checks belong to the host, independent of patch Core."""
+"""Decky application update state and installer handoff."""
 import asyncio
 import json
 import re
 import time
-import urllib.error
-import urllib.request
 import os
 import shutil
 import subprocess
 import signal
-import ssl
 import urllib.parse
 from pathlib import Path
 
 from plugin_settings import _write_json
 
-REPOSITORY = "Mabinogi-Cichol/patchhub"
-API = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
-ASSET = "patchhub-decky.zip"
 INTERVAL = 24 * 60 * 60
-
-
-def version(value):
-    match = re.fullmatch(r"v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?", value)
-    if not match:
-        raise ValueError("无法识别版本")
-    if '+' in value and any(not part for part in value.split('+', 1)[1].split('.')):
-        raise ValueError('无法识别版本')
-    pre = match[4]
-    if pre and any(not part or (part.isdigit() and len(part) > 1 and part[0] == '0') for part in pre.split('.')):
-        raise ValueError("无法识别版本")
-    return tuple(int(match[i]) for i in (1, 2, 3)), pre
-
-
-def newer(remote, local):
-    r, rp = version(remote)
-    l, lp = version(local)
-    if r != l:
-        return r > l
-    if rp is None or lp is None:
-        return rp is None and lp is not None
-    for a, b in zip(rp.split('.'), lp.split('.')):
-        if a != b:
-            if a.isdigit() and b.isdigit():
-                return int(a) > int(b)
-            if a.isdigit() != b.isdigit():
-                return not a.isdigit()
-            return a > b
-    return len(rp.split('.')) > len(lp.split('.'))
 
 
 def debug_source(root):
@@ -65,61 +30,13 @@ def debug_source(root):
     return base
 
 
-def candidate(release, current, asset=ASSET, source=None):
-    version(current)
-    tag = release['tag_name']
-    version(tag)
-    if release.get('draft') or release.get('prerelease') or version(tag)[1] is not None:
-        raise ValueError("Release 不是正式版")
-    result = {'current': current, 'tag': tag, 'release_id': release['id'],
-              'notes': release.get('body') or '', 'published_at': release.get('published_at'),
-              'page': f"https://github.com/{REPOSITORY}/releases/tag/{tag}",
-              'state': 'up_to_date'}
-    if not newer(tag, current):
-        return result
-    selected = {}
-    for name in (asset, 'SHA256SUMS.txt'):
-        matches = [a for a in release.get('assets', []) if a.get('name') == name]
-        if len(matches) != 1:
-            return {**result, 'state': 'unavailable', 'error': '新版已发布，当前平台更新包尚不可用'}
-        item = matches[0]
-        expected = (f"{source}/download/{tag}/{name}" if source else
-                    f"https://github.com/{REPOSITORY}/releases/download/{tag}/{name}")
-        if item.get('browser_download_url') != expected:
-            raise ValueError('附件不属于官方冻结版本')
-        selected[name] = item
-    return {**result, 'state': 'available', 'asset': selected[asset], 'sums': selected['SHA256SUMS.txt']}
-
-
-class RateLimited(Exception):
-    def __init__(self, until):
-        self.until = until
-        super().__init__('GitHub 请求受限，请稍后重试')
-
-
-def fetch_release(source=None):
-    request = urllib.request.Request(source + "/latest" if source else API, headers={'User-Agent': 'patchhub',
-        'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28'})
-    try:
-        # Loader's frozen interpreter resolves its bundled CA location incorrectly on
-        # SteamOS; use the OS trust bundle, retaining full TLS verification.
-        with urllib.request.urlopen(request, timeout=30, context=ssl.create_default_context(cafile='/etc/ssl/cert.pem')) as response:
-            return json.load(response)
-    except urllib.error.HTTPError as error:
-        if error.code in (403, 429) and (error.headers.get('Retry-After') or error.headers.get('X-RateLimit-Remaining') == '0'):
-            until = (time.time() + int(error.headers['Retry-After']) if error.headers.get('Retry-After')
-                     else int(error.headers['X-RateLimit-Reset']))
-            raise RateLimited(until) from error
-        raise
-
-
 class AppUpdate:
-    def __init__(self, root, state_dir, fetch=fetch_release, clock=time.time):
+    def __init__(self, root, state_dir, query=None, clock=time.time):
         self.root = Path(root)
         self.source = debug_source(self.root)
         self.path = Path(state_dir) / 'host-v3' / ('app-update-debug.json' if self.source else 'app-update.json')
         self.current = json.loads((self.root / 'package.json').read_text(encoding='utf-8'))['version']
-        self.fetch = (lambda: fetch_release(self.source)) if self.source and fetch is fetch_release else fetch
+        self.query = query or self._query
         self.clock = clock
         self.data = {}
         load_error = None
@@ -136,6 +53,15 @@ class AppUpdate:
             self.result = {'state': 'failed', 'current': self.current, 'error': load_error}
         self.pending = None
         self.worker_dir = Path.home() / '.cache' / ('patchhub-app-update-debug' if self.source else 'patchhub-app-update')
+
+    def _query(self):
+        command = [str(self.root / 'bin/patchhub-core'), 'check_app_update', 'steamos', self.current]
+        if self.source:
+            command.append(self.source)
+        process = subprocess.run(command, capture_output=True, encoding='utf-8')
+        if process.returncode:
+            raise RuntimeError(f'更新检查失败：{process.stderr.strip()}')
+        return json.loads(process.stdout)
 
     def snapshot(self):
         worker = self.worker_dir / 'result.json'
@@ -230,13 +156,13 @@ class AppUpdate:
         self.data['last_attempt_at'] = now
         self.result = {'state': 'checking', 'current': self.current}
         try:
-            version(self.current)
-            self.result = candidate(await asyncio.to_thread(self.fetch), self.current, source=self.source)
-            self.data['last_success_at'] = now
-            self.data.pop('retry_at', None)
-        except RateLimited as error:
-            self.data['retry_at'] = error.until
-            self.result = {'state': 'failed', 'current': self.current, 'error': str(error)}
+            self.result = await asyncio.to_thread(self.query)
+            retry_at = self.result.pop('retry_at', None)
+            if retry_at is not None:
+                self.data['retry_at'] = retry_at
+            if self.result['state'] != 'failed':
+                self.data['last_success_at'] = now
+                self.data.pop('retry_at', None)
         except Exception as error:
             self.result = {'state': 'failed', 'current': self.current, 'error': str(error)}
         self.data['candidate'] = self.result

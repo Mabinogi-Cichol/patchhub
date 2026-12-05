@@ -8,14 +8,11 @@ import importlib.util
 import sys
 import types
 
-from app_update import AppUpdate, ASSET, REPOSITORY, candidate, newer, version, RateLimited
+from app_update import AppUpdate
 
 
-def release():
-    tag = 'v0.4.0'
-    return {'id': 8, 'tag_name': tag, 'assets': [{'id': i, 'name': name,
-        'browser_download_url': f'https://github.com/{REPOSITORY}/releases/download/{tag}/{name}'}
-        for i, name in enumerate((ASSET, 'SHA256SUMS.txt'))]}
+def available(current='0.3.0'):
+    return {'current': current, 'tag': 'v0.4.0', 'state': 'available'}
 
 
 class RestartRetryTests(unittest.TestCase):
@@ -43,26 +40,6 @@ class RestartRetryTests(unittest.TestCase):
             service.snapshot = Mock(return_value={'execution': {'state': 'applying', 'stage': 'restarting'}})
             with self.assertRaises(RuntimeError):
                 service.start(restart_only=True)
-
-
-class VersionTests(unittest.TestCase):
-    def test_shared_contract(self):
-        fixtures = json.loads((Path(__file__).parents[3] / 'scripts/fixtures/app-update.json').read_text())
-        for case in fixtures['versions']:
-            self.assertEqual(newer(case['remote'], case['local']), case['newer'])
-        for value in fixtures['invalid']:
-            with self.assertRaises(ValueError):
-                version(value)
-
-    def test_missing_duplicate_and_foreign_assets(self):
-        data = release()
-        self.assertEqual(candidate(data, '0.3.0')['state'], 'available')
-        data['assets'].append(data['assets'][0])
-        self.assertEqual(candidate(data, '0.3.0')['state'], 'unavailable')
-        data['assets'] = release()['assets']
-        data['assets'][0]['browser_download_url'] = 'https://example.com/program.zip'
-        with self.assertRaises(ValueError):
-            candidate(data, '0.3.0')
 
 
 class MaintenanceTests(unittest.IsolatedAsyncioTestCase):
@@ -194,8 +171,8 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
             calls = []
             def fetch():
                 calls.append(1)
-                return release()
-            service = AppUpdate(root, root, fetch=fetch, clock=lambda: 100000)
+                return available()
+            service = AppUpdate(root, root, query=fetch, clock=lambda: 100000)
             self.assertEqual((await service.check())['state'], 'available')
             self.assertEqual(service.claim_notice()['tag'], 'v0.4.0')
             self.assertIsNone(service.claim_notice())
@@ -205,10 +182,11 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
             await service.check(manual=True)
             self.assertEqual(len(calls), 2)
             def limited():
-                raise RateLimited(200000)
-            service.fetch = limited
+                return {'state': 'failed', 'current': '0.3.0', 'retry_at': 200000,
+                        'error': 'GitHub 请求受限，请稍后重试'}
+            service.query = limited
             self.assertEqual((await service.check(manual=True))['state'], 'failed')
-            service.fetch = fetch
+            service.query = fetch
             await service.check(manual=True)
             self.assertEqual(len(calls), 2)
 
@@ -219,8 +197,9 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
             state = root / 'host-v3'
             state.mkdir()
             (state / 'app-update.json').write_text(json.dumps({'last_attempt_at':100000,
-                'candidate':candidate(release(), '0.3.0')}))
-            service = AppUpdate(root, root, fetch=release, clock=lambda:100001)
+                'candidate':available()}))
+            service = AppUpdate(root, root, query=lambda: {'current': '0.4.0', 'tag': 'v0.4.0', 'state': 'up_to_date'},
+                                clock=lambda:100001)
             self.assertEqual((await service.check())['state'], 'up_to_date')
 
     async def test_checks_are_coalesced(self):
@@ -230,14 +209,14 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
             calls = []
             def fetch():
                 calls.append(1)
-                return release()
-            service = AppUpdate(root, root, fetch=fetch, clock=lambda: 100000)
+                return available()
+            service = AppUpdate(root, root, query=fetch, clock=lambda: 100000)
             await asyncio.gather(service.check(True), service.check(True))
             self.assertEqual(len(calls), 1)
 
 
 class DebugSourceTests(unittest.IsolatedAsyncioTestCase):
-    async def test_debug_state_is_isolated_and_production_rejects_local_assets(self):
+    async def test_debug_state_is_isolated_and_uses_trusted_loopback_source(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / 'package.json').write_text('{"version":"0.3.0"}')
@@ -248,17 +227,16 @@ class DebugSourceTests(unittest.IsolatedAsyncioTestCase):
             before = production.read_bytes()
             source = 'http://127.0.0.1:43210/session'
             (root / 'debug-update-source.json').write_text(json.dumps({'base_url': source}))
-            data = release()
-            for item in data['assets']:
-                item['browser_download_url'] = f"{source}/download/v0.4.0/{item['name']}"
-            service = AppUpdate(root, root, fetch=lambda: data)
-            self.assertEqual((await service.check(manual=True))['state'], 'available')
+            service = AppUpdate(root, root)
+            response = Mock(returncode=0, stdout=json.dumps(available()))
+            with patch('app_update.subprocess.run', return_value=response) as run:
+                self.assertEqual((await service.check(manual=True))['state'], 'available')
+            self.assertEqual(run.call_args.args[0], [str(root / 'bin/patchhub-core'),
+                                                    'check_app_update', 'steamos', '0.3.0', source])
             self.assertIsNotNone(service.claim_notice())
             self.assertIsNone(service.claim_notice())
             self.assertEqual(production.read_bytes(), before)
             self.assertEqual(service.worker_dir.name, 'patchhub-app-update-debug')
-            with self.assertRaises(ValueError):
-                candidate(data, '0.3.0')
 
     async def test_marker_rejects_non_loopback_or_unscoped_sources(self):
         from app_update import debug_source

@@ -23,6 +23,7 @@ class SchemaContract {
     'backup_status': 'BackupInventory',
     'cleanup_backups': 'BackupCleanupResult',
     'list_sources': 'SourceListSnapshot',
+    'source_update_targets': 'SourceUpdateTargetsResult',
     'list_game_sources': 'GameSources',
     'set_source_enabled': 'SourceEnabledResult',
     'set_source_name': 'SourceNameResult',

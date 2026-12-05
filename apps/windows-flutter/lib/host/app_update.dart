@@ -4,6 +4,8 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import 'core_paths.dart';
+
 const updateRepository = 'Mabinogi-Cichol/patchhub';
 const windowsUpdateAsset = 'patchhub-windows-portable.zip';
 
@@ -18,99 +20,17 @@ String appUpdateErrorText(Object? error) {
   return detail;
 }
 
-class AppVersion implements Comparable<AppVersion> {
-  AppVersion(String value) {
-    final match = RegExp(
-      r'^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$',
-    ).firstMatch(value);
-    if (match == null) throw const FormatException('无法识别版本');
-    if (value.contains('+') &&
-        value.split('+').last.split('.').any((part) => part.isEmpty)) {
-      throw const FormatException('无法识别版本');
-    }
-    numbers = [for (var i = 1; i <= 3; i++) int.parse(match[i]!)];
-    pre = match[4]?.split('.');
-    if (pre?.any(
-          (s) =>
-              s.isEmpty ||
-              (int.tryParse(s) != null && s.length > 1 && s.startsWith('0')),
-        ) ==
-        true) {
-      throw const FormatException('无法识别版本');
-    }
-  }
-  late final List<int> numbers;
-  late final List<String>? pre;
-  @override
-  int compareTo(AppVersion other) {
-    for (var i = 0; i < 3; i++) {
-      final difference = numbers[i].compareTo(other.numbers[i]);
-      if (difference != 0) return difference;
-    }
-    if (pre == null) return other.pre == null ? 0 : 1;
-    if (other.pre == null) return -1;
-    for (var i = 0; i < pre!.length && i < other.pre!.length; i++) {
-      final a = pre![i], b = other.pre![i];
-      if (a == b) continue;
-      final an = int.tryParse(a), bn = int.tryParse(b);
-      if (an != null && bn != null) return an.compareTo(bn);
-      if ((an == null) != (bn == null)) return an == null ? 1 : -1;
-      return a.compareTo(b);
-    }
-    return pre!.length.compareTo(other.pre!.length);
-  }
-}
-
-Map<String, dynamic> updateCandidate(
-  Map<String, dynamic> release,
-  String current,
-) {
-  final local = AppVersion(current),
-      remote = AppVersion(release['tag_name'] as String);
-  if (release['draft'] == true ||
-      release['prerelease'] == true ||
-      remote.pre != null) {
-    throw const FormatException('Release 不是正式版');
-  }
-  final tag = release['tag_name'] as String;
-  final result = <String, dynamic>{
-    'current': current,
-    'tag': tag,
-    'release_id': release['id'],
-    'notes': release['body'] ?? '',
-    'published_at': release['published_at'],
-    'page': 'https://github.com/$updateRepository/releases/tag/$tag',
-    'state': 'up_to_date',
-  };
-  if (remote.compareTo(local) <= 0) return result;
-  for (final name in [windowsUpdateAsset, 'SHA256SUMS.txt']) {
-    final matches = (release['assets'] as List)
-        .cast<Map<String, dynamic>>()
-        .where((a) => a['name'] == name)
-        .toList();
-    if (matches.length != 1) {
-      return {...result, 'state': 'unavailable', 'error': '新版已发布，当前平台更新包尚不可用'};
-    }
-    if (matches.single['browser_download_url'] !=
-        'https://github.com/$updateRepository/releases/download/$tag/$name') {
-      throw const FormatException('附件不属于官方冻结版本');
-    }
-    result[name == windowsUpdateAsset ? 'asset' : 'sums'] = matches.single;
-  }
-  return {...result, 'state': 'available'};
-}
-
 class AppUpdate extends ChangeNotifier {
   AppUpdate({
     required this.directory,
     required this.current,
     required this.stateFile,
-    this.fetchRelease,
+    this.checkRelease,
   });
   final Directory directory;
   final String current;
   final File stateFile;
-  final Future<Map<String, dynamic>> Function()? fetchRelease;
+  final Future<Map<String, dynamic>> Function()? checkRelease;
   Map<String, dynamic> data = {}, result = {'state': 'idle'};
   Future<void>? _pending;
   Timer? _timer;
@@ -123,7 +43,15 @@ class AppUpdate extends ChangeNotifier {
   bool get skipped => data['skipped_tag'] == result['tag'];
   bool get hasUpdate =>
       result['tag'] != null &&
-      AppVersion(result['tag'] as String).compareTo(AppVersion(current)) > 0;
+      (result['newer'] == true ||
+          [
+            'available',
+            'unavailable',
+            'ready',
+            'downloading',
+            'applying',
+          ].contains(result['state']) ||
+          result['asset'] != null);
   File? package;
   Map<String, dynamic>? outcome;
   Future<void>? _initialization;
@@ -168,34 +96,25 @@ class AppUpdate extends ChangeNotifier {
     await temp.rename(stateFile.path);
   }
 
-  Future<Map<String, dynamic>> _fetch() async {
-    final http = HttpClient();
-    try {
-      final request = await http.getUrl(
-        Uri.parse(
-          'https://api.github.com/repos/$updateRepository/releases/latest',
-        ),
-      );
-      request.headers.set('User-Agent', 'patchhub');
-      request.headers.set('Accept', 'application/vnd.github+json');
-      request.headers.set('X-GitHub-Api-Version', '2022-11-28');
-      final response = await request.close();
-      if ((response.statusCode == 403 || response.statusCode == 429) &&
-          (response.headers.value('retry-after') != null ||
-              response.headers.value('x-ratelimit-remaining') == '0')) {
-        final retry = int.tryParse(response.headers.value('retry-after') ?? '');
-        data['retry_at'] = retry != null
-            ? DateTime.now().millisecondsSinceEpoch ~/ 1000 + retry
-            : int.parse(response.headers.value('x-ratelimit-reset')!);
-      }
-      if (response.statusCode != 200) {
-        throw HttpException('GitHub HTTP ${response.statusCode}');
-      }
-      return jsonDecode(await response.transform(utf8.decoder).join())
-          as Map<String, dynamic>;
-    } finally {
-      http.close(force: true);
+  Future<Map<String, dynamic>> _query() async {
+    final check = checkRelease;
+    final response = check == null ? await _queryCore() : await check();
+    final retryAt = response.remove('retry_at');
+    if (retryAt != null) data['retry_at'] = retryAt;
+    return response;
+  }
+
+  Future<Map<String, dynamic>> _queryCore() async {
+    final process = await Process.run(
+      CorePaths.resolve().binary,
+      ['check_app_update', 'windows', current],
+      stdoutEncoding: utf8,
+      stderrEncoding: utf8,
+    );
+    if (process.exitCode != 0) {
+      throw StateError('更新检查失败：${process.stderr}');
     }
+    return jsonDecode(process.stdout as String) as Map<String, dynamic>;
   }
 
   Future<void> check({bool manual = false}) async {
@@ -219,16 +138,17 @@ class AppUpdate extends ChangeNotifier {
 
   Future<void> _check(int now) async {
     data['last_attempt_at'] = now;
-    result = {...result, 'state': 'checking'};
+    result = {...result, 'newer': hasUpdate, 'state': 'checking'};
     notifyListeners();
     try {
-      AppVersion(current);
-      result = updateCandidate(
-        await (fetchRelease?.call() ?? _fetch()),
-        current,
-      );
-      data['last_success_at'] = now;
-      data.remove('retry_at');
+      final fresh = await _query();
+      if (fresh['state'] == 'failed') {
+        result = {...result, ...fresh};
+      } else {
+        result = fresh;
+        data['last_success_at'] = now;
+        data.remove('retry_at');
+      }
     } catch (e) {
       result = {
         ...result,
@@ -338,10 +258,10 @@ class AppUpdate extends ChangeNotifier {
       sums = File('${work.path}/SHA256SUMS.txt');
       _download = HttpClient();
       // Freeze and revalidate asset identities before downloading executable content.
-      final refreshed = updateCandidate(
-        await (fetchRelease?.call() ?? _fetch()),
-        current,
-      );
+      final refreshed = await _query();
+      if (refreshed['state'] != 'available') {
+        throw StateError(refreshed['error'] ?? 'Release 已变化，请重新检查');
+      }
       for (final key in ['release_id', 'tag']) {
         if (candidate[key] != refreshed[key]) {
           throw StateError('Release 已变化，请重新检查');
