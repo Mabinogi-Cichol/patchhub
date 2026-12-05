@@ -412,8 +412,8 @@ class BridgeIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(failure.exception.code, expected_code)
             restarted = SourceService(bridge, Path(temporary) / "state")
             self.assertEqual((await restarted.get_script_source(source_id))["code"], updated_code)
-            await restarted.remove_source(source_id)
-            self.assertNotIn(source_id, [source["id"] for source in restarted.list_sources()])
+            sources = await restarted.remove_source(source_id)
+            self.assertNotIn(source_id, [source["id"] for source in sources])
             with self.assertRaises(CoreError) as missing:
                 await restarted.remove_source(source_id)
             self.assertEqual(missing.exception.code, "unknown_source")
