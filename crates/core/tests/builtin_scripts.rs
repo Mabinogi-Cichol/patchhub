@@ -318,7 +318,7 @@ fn empty_builtin_registry_recovers_all_five_sources_via_ordinary_import() {
     use sources::{
         http::{FakeFetcher, FetchResponse, RequestContext},
         matching::match_games,
-        model::{GameMatchStatus, GameQuery, Overrides, SourceRole},
+        model::{GameMatchStatus, GameQuery, MatchBasis, Overrides, SourceRole},
         update::update_source,
     };
     use std::sync::{atomic::AtomicBool, Arc};
@@ -456,13 +456,18 @@ fn empty_builtin_registry_recovers_all_five_sources_via_ordinary_import() {
     match_fake.push(FetchResponse {
         status: 200,
         final_url: "https://kagurafan.com/category/recovered/".into(),
-        body: br#"<html><body><h1>Recovered Category</h1><article><h2 class="entry-title"><a href="/article/recovered/">Recovered Game</a></h2></article></body></html>"#.to_vec(),
+        body: br#"<html><body><h1>Recovered Category</h1><article><h2 class="entry-title"><a href="/article/recovered/">Recovered</a></h2></article></body></html>"#.to_vec(),
         ..FetchResponse::default()
     });
     match_fake.push(FetchResponse {
         status: 200,
         final_url: "https://kagurafan.com/article/recovered/".into(),
-        body: br#"<html><body><article><h1 class="entry-title">Recovered Game</h1><div class="entry-content"><a href="https://store.steampowered.com/app/42/">Steam</a><a href="https://kaguraserver.com/r.zip">Mirror 1</a></div></article></body></html>"#.to_vec(),
+        body: r#"<html><body><article>
+            <h1 class="entry-title">Recovered</h1>
+            <div class="entry-content"><a href="https://kaguraserver.com/r.zip">Mirror 1</a></div>
+            <footer><a href="/category/recovered/" rel="category tag">Recovered Game – 补丁</a></footer>
+            </article><aside><a href="/category/other/" rel="category tag">Other Game</a></aside>
+            </body></html>"#.as_bytes().to_vec(),
         ..FetchResponse::default()
     });
     let mut match_ctx =
@@ -493,9 +498,12 @@ fn empty_builtin_registry_recovers_all_five_sources_via_ordinary_import() {
         .iter()
         .any(|c| c.source_id == "patch-moe"
             && c.mirrors[0].url == "https://download.patch.moe/recovered.zip"));
-    assert!(matches[0]
+    let kagura = matches[0]
         .candidates
         .iter()
-        .any(|c| c.source_id == "kagurafan-com"
-            && c.mirrors[0].url == "https://kaguraserver.com/r.zip"));
+        .find(|c| c.source_id == "kagurafan-com")
+        .unwrap();
+    assert_eq!(kagura.mirrors[0].url, "https://kaguraserver.com/r.zip");
+    assert_eq!(kagura.match_basis, MatchBasis::OfficialTitle);
+    assert_eq!(kagura.aliases, ["Recovered", "Recovered Game"]);
 }

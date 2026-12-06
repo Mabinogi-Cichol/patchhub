@@ -119,19 +119,30 @@ local function parse_detail(ctx, u, root, page, fallback)
         local ok, url = pcall(ctx.url_join, page, href)
         if ok then body_links[#body_links + 1] = url end
     end
-    local published
+    local published, aliases = nil, ctx.array()
     local article = u.ancestor(body, function(node) return node:tag() == "article" end)
     if article then
         local time = u.first(article, function(node)
             return node:tag() == "time" and (u.has(node, "published") or u.has(node, "entry-date"))
         end)
         if time then published = ctx.date(time:attr("datetime") or "") end
+        local name = ctx.game_title(title)
+        local seen = {[name] = true}
+        for _, link in ipairs(article:select("a[href][rel~=category]")) do
+            local url = u.url(page, link:attr("href"))
+            local alias = ctx.game_title(link:text())
+            if url and u.internal(url) and alias ~= "" and not seen[alias] then
+                if #aliases == 0 then aliases[1] = name end
+                aliases[#aliases + 1] = alias
+                seen[alias] = true
+            end
+        end
     end
     return {
         title = title,
         page = ctx.canonical_url(page),
         steam_ids = ctx.steam_ids(u.link_urls(body)),
-        aliases = ctx.array(),
+        aliases = aliases,
         mirrors = u.mirrors(body, page),
         text = body:text(),
         published_at = published,
@@ -192,6 +203,7 @@ return {
         pages = {"https://kagurafan.com/"},
         page_hosts = {"kagurafan.com"},
         download_hosts = {"kaguraserver.com", "kaguragamespatch.com"},
+        official_title_match = true,
         priority = 10,
     },
     collect_index = function(ctx, rule, previous)
