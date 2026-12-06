@@ -29,13 +29,16 @@ Future<void> main(List<String> args) async {
   }
   if (scenario == 'missing') exit(0);
   if (scenario == 'browser_stream') {
-    for (final verb in ['GET', 'POST']) {
+    for (final verb in method == 'update_source'
+        ? ['GET', 'POST']
+        : ['GET', 'CLICK']) {
       stdout.writeln(
         jsonEncode({
           'browser_request': {
             'method': verb,
             'url': 'https://example.com/',
             'page_hosts': ['example.com'],
+            if (verb == 'CLICK') 'body': 'form button[type=submit]',
           },
         }),
       );
@@ -44,7 +47,7 @@ Future<void> main(List<String> args) async {
       final reply = jsonDecode(input.current)['browser_response'];
       if (reply['text'] != verb) exit(2);
     }
-    stdout.writeln(jsonEncode(response('update_source-success')));
+    stdout.writeln(jsonEncode(response('$method-success')));
     await stdout.flush();
     exit(0);
   }

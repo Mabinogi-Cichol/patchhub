@@ -53,6 +53,19 @@ class BrowserNavigationTest(unittest.IsolatedAsyncioTestCase):
         })):
             self.assertEqual((await session._get(url, ['example.com']))['status'], 403)
 
+    async def test_click_request_uses_the_current_source_page(self):
+        url = 'https://example.com/patch/'
+        session, _ = self.session([])
+        request = {'url': url, 'method': 'CLICK',
+                   'body': 'form button[type=submit]', 'page_hosts': ['example.com']}
+        with patch('source_browser._evaluate', new=AsyncMock(return_value={
+            'response_url': url, 'status': 200, 'text': '<html>updated</html>',
+        })) as evaluate:
+            result = await session._request(request)
+        self.assertEqual(result['method'], 'CLICK')
+        self.assertEqual(result['body'], request['body'])
+        self.assertIn('target.click()', evaluate.await_args.args[2])
+
     async def test_redirect_outside_source_hosts_is_rejected_before_resume(self):
         session, socket = self.session([{'method': 'Fetch.requestPaused', 'params': {
             'requestId': 'redirect', 'request': {'url': 'https://outside.example/'},

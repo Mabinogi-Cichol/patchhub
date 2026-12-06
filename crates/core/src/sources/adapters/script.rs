@@ -750,6 +750,16 @@ fn execute<T: DeserializeOwned>(
                 })?,
             )?;
             host.set(
+                "browser_click",
+                scope.create_function(|lua, (url, selector): (String, String)| {
+                    let fetched = network
+                        .borrow()
+                        .click_browser(&url, &rule.page_hosts, &selector)
+                        .map_err(mlua::Error::external)?;
+                    response(lua, fetched)
+                })?,
+            )?;
+            host.set(
                 "browser_form",
                 scope.create_function(|lua, (url, fields): (String, Value)| {
                     let fields: Vec<(String, String)> = from_value(lua, fields)?;

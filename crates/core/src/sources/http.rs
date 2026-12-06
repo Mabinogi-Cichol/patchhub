@@ -25,7 +25,7 @@ const MAX_REDIRECTS: usize = 5;
 #[derive(Debug, Clone)]
 pub struct FetchRequest {
     pub url: String,
-    /// HTTP method; `"GET"` or `"POST"`.
+    /// HTTP or browser method.
     pub method: String,
     pub headers: Vec<(String, String)>,
     /// Request body for a body-bearing method, already encoded by the caller.
@@ -299,6 +299,21 @@ impl RequestContext {
         // Avoid spinning while a browser document is still updating itself.
         sleep_interruptible(Duration::from_millis(250))?;
         self.browser_exchange(url, hosts, "SNAPSHOT", None, None)
+    }
+
+    pub fn click_browser(
+        &self,
+        url: &str,
+        hosts: &[String],
+        selector: &str,
+    ) -> Result<FetchResponse> {
+        self.browser_exchange(
+            url,
+            hosts,
+            "CLICK",
+            None,
+            Some(selector.as_bytes().to_vec()),
+        )
     }
 
     fn browser_exchange(

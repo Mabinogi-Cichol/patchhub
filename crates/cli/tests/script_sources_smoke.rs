@@ -296,6 +296,8 @@ fn update_task_roundtrips_browser_requests_without_restarting() {
     use std::io::{BufRead, BufReader};
 
     let state = tempfile::tempdir().unwrap();
+    let steam_root = state.path().join("steam");
+    fs::create_dir_all(&steam_root).unwrap();
     let code = r#"return {
         meta = {
             name = '浏览器示例',
@@ -306,6 +308,7 @@ fn update_task_roundtrips_browser_requests_without_restarting() {
         collect_index = function(ctx, rule)
             local page = rule.pages[1]
             local token = ctx.browser_get(page).text
+            assert(ctx.browser_click(page, 'form button[type=submit]').text == 'clicked')
             local response = ctx.browser_post(page, 'application/x-www-form-urlencoded', 'token=' .. token)
             assert(response.text == 'done')
             return {entries = ctx.array(), complete = true}
@@ -333,7 +336,7 @@ fn update_task_roundtrips_browser_requests_without_restarting() {
         "{}",
         json!({
             "protocol_version":5, "request_id":"browser-smoke", "method":"update_source",
-            "params":{"source_id":source_id,"host":{"roots":[],"state_dir":state.path(),
+            "params":{"source_id":source_id,"host":{"roots":[steam_root],"state_dir":state.path(),
               "platform":if cfg!(windows) {"windows"} else {"steamos"}}}
         })
     )
@@ -348,6 +351,9 @@ fn update_task_roundtrips_browser_requests_without_restarting() {
             let text = if method == "GET" {
                 assert!(request["body"].is_null());
                 "live"
+            } else if method == "CLICK" {
+                assert_eq!(request["body"], "form button[type=submit]");
+                "clicked"
             } else {
                 assert_eq!(request["body"], "token=live");
                 "done"
@@ -368,5 +374,5 @@ fn update_task_roundtrips_browser_requests_without_restarting() {
         }
     }
     assert!(child.wait().unwrap().success());
-    assert_eq!(methods, ["GET", "POST"]);
+    assert_eq!(methods, ["GET", "CLICK", "POST"]);
 }

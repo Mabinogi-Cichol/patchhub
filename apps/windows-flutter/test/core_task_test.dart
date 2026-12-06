@@ -52,6 +52,17 @@ void main() {
       expect(client.closed, isTrue);
     },
   );
+  for (final method in ['match_games', 'rematch_game']) {
+    test('$method can complete a Lua browser click', () async {
+      final client = StreamingBrowserClient();
+      final task = CoreTask.start(client, method, const {});
+      await task.done;
+      expect(task.error, isNull);
+      expect(client.methods, ['GET', 'CLICK']);
+      expect(client.sessions, 1);
+      expect(client.closed, isTrue);
+    });
+  }
 
   for (final scenario in ['domain_error', 'domain_error_detail']) {
     test('real child error receipt seals task: $scenario', () async {

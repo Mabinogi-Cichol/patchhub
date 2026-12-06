@@ -245,7 +245,7 @@ class CoreBridge:
                 if not isinstance(row, dict):
                     raise RuntimeError("contract_mismatch")
                 if "browser_request" in row:
-                    if not controlled or method != "update_source" or browser_request is None:
+                    if not controlled or method not in ("update_source", "match_games", "rematch_game") or browser_request is None:
                         raise RuntimeError("contract_mismatch")
                     try:
                         reply = {"browser_response": await browser_request(row["browser_request"])}

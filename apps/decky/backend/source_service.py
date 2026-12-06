@@ -248,7 +248,7 @@ class SourceService:
             task["match_updates"].append(event)
 
     async def _run(self, task, method, params):
-        browser = SourceBrowserSession(task["cancel"]) if method == "update_source" else None
+        browser = SourceBrowserSession(task["cancel"]) if method in ("update_source", "match_games", "rematch_game") else None
         browser_options = {"browser_request": browser.request} if browser else {}
         try:
             result = await self.bridge._call(method, params,

@@ -137,7 +137,7 @@ class CoreTask {
   }
 
   Future<void> _handleBrowserRequest(Map<String, dynamic> request) async {
-    if (method != 'update_source') {
+    if (!['update_source', 'match_games', 'rematch_game'].contains(method)) {
       throw const CoreError('invalid_core_response');
     }
     Map<String, dynamic> reply;

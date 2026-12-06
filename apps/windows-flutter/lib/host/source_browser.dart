@@ -147,6 +147,18 @@ class WebViewSourceBrowser implements SourceBrowserSession {
           })()
         '''),
         );
+      } else if (method == 'CLICK') {
+        unawaited(
+          execute('''
+          (() => {
+            if (location.href !== ${jsonEncode(parsed.toString())}) throw Error('origin');
+            const target = document.querySelector(${jsonEncode(request['body'])});
+            if (!(target instanceof HTMLElement)) throw Error('target');
+            target.click();
+            return $snapshot;
+          })()
+        '''),
+        );
       } else {
         throw const CoreError('invalid_browser_request');
       }

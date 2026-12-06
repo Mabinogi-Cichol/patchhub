@@ -151,6 +151,21 @@ class SourceBrowserSession:
               });
               return {response_url: response.url, status: response.status, text: await response.text()};
             })(REQUEST)'''.replace('REQUEST', json.dumps(request)))
+        elif method == 'CLICK':
+            result = await _evaluate(self.client, self.target, '''(request => {
+              if (location.href !== request.url) throw Error('origin');
+              const target = document.querySelector(request.body);
+              if (!(target instanceof HTMLElement)) throw Error('target');
+              target.click();
+              const snapshot = document.documentElement.cloneNode(true);
+              const live = document.querySelectorAll('input');
+              snapshot.querySelectorAll('input').forEach((input, index) => {
+                input.setAttribute('value', live[index].value);
+              });
+              const navigation = performance.getEntriesByType('navigation')[0];
+              return {response_url: location.href, status: navigation?.responseStatus,
+                      text: snapshot.outerHTML};
+            })(REQUEST)'''.replace('REQUEST', json.dumps(request)))
         else:
             raise ValueError('invalid_browser_request')
         _source_url(result['response_url'], hosts)

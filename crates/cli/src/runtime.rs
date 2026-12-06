@@ -734,8 +734,8 @@ pub(crate) fn execute_streaming_with_browser(
 ) -> Result<Value, DomainError> {
     match params {
         RequestParams::UpdateSource(p) => update_source_impl(p, &[], cancel, browser, emit),
-        RequestParams::MatchGames(p) => match_games_impl(p, cancel, emit),
-        RequestParams::RematchGame(p) => rematch_game_impl(p, cancel, emit),
+        RequestParams::MatchGames(p) => match_games_impl(p, cancel, browser, emit),
+        RequestParams::RematchGame(p) => rematch_game_impl(p, cancel, browser, emit),
         _ => unreachable!("only source tasks use streaming dispatch"),
     }
 }
@@ -849,6 +849,7 @@ pub(crate) fn update_source_impl(
 fn match_games_impl(
     params: &patchhub_protocol::MatchGamesParams,
     cancel: &Arc<AtomicBool>,
+    browser: Option<crate::BrowserReplies>,
     emit: &mut dyn FnMut(Value),
 ) -> Result<Value, DomainError> {
     let state = state(&params.host)?;
@@ -864,6 +865,16 @@ fn match_games_impl(
     let store = handle.store();
     validate_match_query(&games, &params.name_hints)?;
     let mut ctx = source_http_context()?;
+    if let Some(replies) = browser {
+        let hosts = rules
+            .iter()
+            .flat_map(|rule| rule.page_hosts.iter().cloned())
+            .collect();
+        ctx.set_browser_transport(Box::new(crate::TaskBrowser {
+            replies: std::sync::Mutex::new(replies),
+            hosts,
+        }));
+    }
     let total = games.len();
     emit(match_progress_value("inventory", 0, total, true, revision));
     let sink = std::cell::RefCell::new(emit);
@@ -903,6 +914,7 @@ fn match_games_impl(
 fn rematch_game_impl(
     params: &patchhub_protocol::RematchGameParams,
     cancel: &Arc<AtomicBool>,
+    browser: Option<crate::BrowserReplies>,
     emit: &mut dyn FnMut(Value),
 ) -> Result<Value, DomainError> {
     let state = state(&params.host)?;
@@ -918,6 +930,16 @@ fn rematch_game_impl(
     let store = handle.store();
     validate_match_query(std::slice::from_ref(&game), &params.name_hints)?;
     let mut ctx = source_http_context()?;
+    if let Some(replies) = browser {
+        let hosts = rules
+            .iter()
+            .flat_map(|rule| rule.page_hosts.iter().cloned())
+            .collect();
+        ctx.set_browser_transport(Box::new(crate::TaskBrowser {
+            replies: std::sync::Mutex::new(replies),
+            hosts,
+        }));
+    }
     emit(match_progress_value("inventory", 0, 1, true, revision));
     let sink = std::cell::RefCell::new(emit);
     let result = sources::matching::rematch_game(
