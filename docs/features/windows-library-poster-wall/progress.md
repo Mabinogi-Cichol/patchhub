@@ -50,3 +50,10 @@
 
 - `flutter test --no-pub integration_test/modern_visual_test.dart -d windows --reporter expanded --dart-define=PATCHHUB_VISUAL_OUTPUT=<仓库>/.artifacts/windows-library-poster-wall/native-ui` 通过，使用真实 Windows 窗口，覆盖请求尺寸 1440×900、1382×1169、1180×760、850×560 与深浅主题。1180×760 对应客户区 1164×751，六列和双向封面过渡通过。850×560 对应客户区 834×551，四列、1.5 倍文字和无封面落点的双向过渡通过。现有标签、操作区、设置、原生窗口控制一并通过。
 - 本机原生运行 DPI 为 100%。Steam 注册表读取失败，本轮使用仓库示例封面和扫描夹具验证窗口与动效。真实 Steam 图片和安装、以及更高原生 DPI 的窗口行为未验收。日志和 46 张截图位于 `.artifacts/windows-library-poster-wall/`。
+
+## 2026-12-06 · 海报墙与侧栏分类统一
+
+- 按用户调整，首次打开默认「有补丁」。海报墙沿用侧栏的「有补丁」「已安装补丁」「全部游戏」「需处理」顺序和图标。本条更新初版设计和原型中默认「全部游戏」的约定。
+- 分类顺序、标签、图标和分类条件由 `GameFilter` 定义。海报墙和侧栏消费同一次搜索计算得到的筛选结果与计数，并共享当前分类与搜索词。新增往返回归用例。
+- 实现提交 `8cb1e72`。`flutter test --no-pub --reporter expanded test/library_page_test.dart test/library_presentation_test.dart test/error_layout_test.dart test/scaled_layout_test.dart test/settings_page_test.dart test/patch_management_flow_test.dart test/modern_layout_test.dart test/detail_expansion_test.dart test/game_path_layout_test.dart test/patch_selection_test.dart test/installation_state_test.dart` 通过 93 项，覆盖默认分类、图标和顺序、搜索计数以及从海报墙到侧栏再返回的分类同步。最终单独复跑 `test/library_page_test.dart` 通过 12 项。
+- `flutter analyze --no-pub`、Dart 格式检查、`git diff --cached --check` 通过。`flutter test --no-pub integration_test/modern_visual_test.dart -d windows --reporter expanded --dart-define=PATCHHUB_VISUAL_OUTPUT=<仓库>/.artifacts/windows-library-poster-wall/filters-native-ui` 通过，使用示例封面覆盖深浅主题、四种窗口尺寸以及 850×560 下的 1.5 倍文字。定向日志和原生截图位于 `.artifacts/windows-library-poster-wall/`。
