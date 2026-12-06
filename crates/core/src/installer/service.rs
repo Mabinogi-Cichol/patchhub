@@ -1401,6 +1401,57 @@ mod local_archive_tests {
         );
     }
     #[test]
+    fn local_archive_zip_overwrites_wrapped_pac_files_in_game_root() {
+        use std::io::Write;
+
+        let (temp, game, _) = fixtures::setup();
+        let state = temp.path().join("state");
+        let host = host(&state, &game);
+        let pac = game.install_path.join("pac");
+        fs::create_dir(&pac).unwrap();
+        fs::write(pac.join("bn.ypf"), b"YPF\0old").unwrap();
+
+        let wrapper = "sacrifice_villains_fullpatch";
+        let files: [(&str, &[u8]); 3] = [
+            ("bn.ypf", b"YPF\0patched"),
+            ("update1.ypf", b"YPF\0new"),
+            (
+                "op.ypf",
+                b"\x30\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9\x00\xaa\x00\x62\xce\x6c",
+            ),
+        ];
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, data) in files {
+            zip.start_file(
+                format!("{wrapper}/pac/{name}"),
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            zip.write_all(data).unwrap();
+        }
+        let bytes = zip.finish().unwrap().into_inner();
+        let (input, _) = upload(&state, LocalArchiveFormat::Zip, &bytes);
+
+        let result = run(
+            &host,
+            &game.instance_id,
+            input,
+            "local-wrapped-pac",
+            None,
+            Arc::new(AtomicBool::new(false)),
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(
+            result.disposition,
+            super::super::outcome::Disposition::Completed
+        );
+        for (name, data) in files {
+            assert_eq!(fs::read(pac.join(name)).unwrap(), data);
+        }
+        assert!(!game.install_path.join(wrapper).exists());
+    }
+    #[test]
     fn local_archive_rejects_stale_instance_bad_format_and_non_regular_input() {
         let (temp, game, bytes) = fixtures::setup();
         let state = temp.path().join("state");

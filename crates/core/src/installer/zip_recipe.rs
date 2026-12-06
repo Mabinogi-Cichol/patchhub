@@ -1,4 +1,4 @@
-//! Read ZIP members in container order and retain their relative structure.
+//! Read ZIP members in container order and resolve their game-relative paths.
 use super::{invalid, Result};
 use crate::operation;
 use std::{
@@ -384,7 +384,35 @@ pub fn plan(zip: &mut Archive, root: &Path, cancel: &AtomicBool) -> Result<Vec<M
     if members.is_empty() {
         return Err(invalid("empty_recipe"));
     }
+    strip_wrapped_pac(&mut members, root);
     Ok(members)
+}
+
+fn strip_wrapped_pac(members: &mut [Member], root: &Path) {
+    let wrapper = members[0].destination.split_inclusive('/').next().unwrap();
+    let mut replaces_existing = false;
+    for member in members.iter() {
+        let Some(path) = member.destination.strip_prefix(wrapper) else {
+            return;
+        };
+        let Some(name) = path.strip_prefix("pac/") else {
+            return;
+        };
+        if name.contains('/')
+            || !Path::new(name)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("ypf"))
+        {
+            return;
+        }
+        replaces_existing = replaces_existing || root.join(path).is_file();
+    }
+    if replaces_existing {
+        let wrapper_len = wrapper.len();
+        for member in members {
+            member.destination.replace_range(..wrapper_len, "");
+        }
+    }
 }
 
 /// `no_links` port: true when neither `path` nor any ancestor is a symlink /
@@ -418,6 +446,36 @@ mod tests {
     use super::*;
     use std::io::Write;
     use zip::{write::SimpleFileOptions, ZipWriter};
+
+    #[test]
+    fn preserves_wrapped_pac_without_an_overwrite_or_with_other_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("game");
+        fs::create_dir_all(root.join("pac")).unwrap();
+        fs::write(root.join("pac/base.ypf"), b"YPF\0old").unwrap();
+        for names in [
+            &["wrapper/pac/new.ypf"][..],
+            &["wrapper/pac/base.ypf", "wrapper/readme.txt"],
+            &["wrapper/pac/base.ypf", "other/pac/new.ypf"],
+            &["pac/base.ypf", "pac/new.ypf"],
+        ] {
+            let path = temp.path().join("input.zip");
+            let mut writer = ZipWriter::new(File::create(&path).unwrap());
+            for name in names {
+                writer
+                    .start_file(*name, SimpleFileOptions::default())
+                    .unwrap();
+                writer.write_all(b"YPF\0new").unwrap();
+            }
+            writer.finish().unwrap();
+            let members = plan(&mut open(&path).unwrap(), &root, &AtomicBool::new(false)).unwrap();
+            assert!(members
+                .iter()
+                .map(|m| m.destination.as_str())
+                .eq(names.iter().copied()));
+        }
+    }
+
     #[test]
     fn preserves_wrappers_extras_case_and_unicode() {
         let temp = tempfile::tempdir().unwrap();
