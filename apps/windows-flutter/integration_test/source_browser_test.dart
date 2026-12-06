@@ -180,4 +180,121 @@ void main() {
     },
     skip: root.isEmpty || evidence.isEmpty,
   );
+
+  testWidgets(
+    'kagura overseas refresh and one game match resolve details in the real background browser',
+    (tester) async {
+      const appid = 9012345;
+      final library = Directory('$evidence/kagura/library');
+      await Directory(
+        '${library.path}/steamapps/common/ImperialKnights',
+      ).create(recursive: true);
+      await File(
+        '${library.path}/steamapps/appmanifest_$appid.acf',
+      ).writeAsString(
+        '"AppState" { "appid" "$appid" "name" "Imperial Knights" "installdir" "ImperialKnights" "StateFlags" "4" }',
+      );
+      final state = '$evidence/kagura/state';
+      final paths = SourcePaths(root, state, library.path);
+      final client = ObservedClient(paths, const WireProtocol());
+      final model = AppModel(client);
+      try {
+        await tester.runAsync(model.loadSources);
+        await tester.pumpWidget(
+          PatchHubApp(
+            home: Scaffold(body: GlobalSourcesPage(model: model)),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final card = find.text('Kagura Games 海外');
+        await tester.ensureVisible(card);
+        await tester.tap(card);
+        await tester.pumpAndSettle();
+        final button = find.text('更新来源索引').first;
+        await tester.ensureVisible(button);
+        await tester.tap(button);
+        final update = model.tasks.sources['update_source:kagura-en']!;
+        await tester.runAsync(() async {
+          await update.done;
+          await client.waitForIdle();
+        });
+        expect(
+          update.error,
+          isNull,
+          reason: '${update.error}\n${update.diagnostics}',
+        );
+        expect(
+          update.result['complete'],
+          true,
+          reason:
+              'browser sessions: ${client.browserCalls}; result: ${update.result}',
+        );
+        final index =
+            jsonDecode(
+                  await File('$state/sources/rust-v1/index/kagura-en.json')
+                      .readAsString(),
+                )
+                as Map;
+        final entries = (index['entries'] as List).cast<Map>();
+        expect(entries, isNotEmpty);
+        expect(
+          entries.map((entry) => entry['title']),
+          contains('Imperial Knights Patch'),
+        );
+        expect(client.browserCalls, greaterThan(0));
+
+        final scan =
+            await tester.runAsync(() => client.call('scan'))
+                as Map<String, dynamic>;
+        final row = (scan['installs'] as List).firstWhere(
+          (install) => install['game']['appid'] == appid,
+        );
+        final instance = row['game']['instance_id'] as String;
+        final match = model.startSource('rematch_game', {
+          'instance_id': instance,
+        });
+        await tester.runAsync(() async {
+          await match.done;
+          await client.waitForIdle();
+        });
+        expect(
+          match.error,
+          isNull,
+          reason: '${match.error}\n${match.diagnostics}',
+        );
+        final record =
+            jsonDecode(
+                  await File('$state/sources/rust-v1/matches/$appid.json')
+                      .readAsString(),
+                )
+                as Map;
+        final kagura = (record['sources'] as Map)['kagura-en'] as Map;
+        expect(
+          (kagura['detail_pages'] as List),
+          isNotEmpty,
+          reason: 'record: $record',
+        );
+        final failed = (kagura['diagnostics'] as List).where(
+          (diagnostic) =>
+              '${diagnostic['code']}'.startsWith('source_browser') ||
+              '${diagnostic['code']}'.startsWith('source_http'),
+        );
+        expect(failed, isEmpty, reason: 'record: $record');
+        await File('$evidence/kagura/result.json').writeAsString(
+          jsonEncode({
+            'update_complete': update.result['complete'],
+            'browser_calls': client.browserCalls,
+            'entries': entries.length,
+            'detail_pages': kagura['detail_pages'],
+            'status': kagura['status'],
+            'diagnostics': kagura['diagnostics'],
+          }),
+        );
+      } finally {
+        await tester.runAsync(model.tasks.shutdown);
+        model.dispose();
+      }
+    },
+    skip: root.isEmpty || evidence.isEmpty,
+  );
 }
