@@ -15,6 +15,7 @@ import 'package:patchhub_windows/host/steam_artwork.dart';
 import 'package:patchhub_windows/models/library.dart';
 import 'package:patchhub_windows/pages/library_page.dart';
 import 'package:patchhub_windows/presentation/game_artwork.dart';
+import 'package:patchhub_windows/presentation/library_presentation.dart';
 
 class FixtureClient extends CoreClient {
   FixtureClient()
@@ -125,6 +126,75 @@ void main() {
     model.dispose();
   });
 
+  testWidgets('wall and sidebar share filter order, icons and selection', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1180, 760);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final model = _WallFixtureModel(filler: 1);
+    await tester.pumpWidget(PatchHubApp(home: LibraryPage(model: model)));
+    await tester.pumpAndSettle();
+    const filters = {
+      GameFilter.matched: Icons.science_outlined,
+      GameFilter.installed: Icons.task_alt,
+      GameFilter.all: Icons.grid_view_rounded,
+      GameFilter.attention: Icons.error_outline,
+    };
+    Finder category(GameFilter filter) => find.byKey(ValueKey(filter));
+    bool wallSelected(GameFilter filter) =>
+        tester.widget<ChoiceChip>(category(filter)).selected;
+    final wallOrder = [
+      for (final chip in tester.widgetList<ChoiceChip>(find.byType(ChoiceChip)))
+        (chip.key as ValueKey<GameFilter>).value,
+    ];
+    expect(wallOrder, filters.keys);
+    expect(wallSelected(GameFilter.matched), isTrue);
+    expect(_poster('extra-0'), findsNothing);
+    for (final entry in filters.entries) {
+      expect(
+        (tester.widget<ChoiceChip>(category(entry.key)).avatar! as Icon).icon,
+        entry.value,
+      );
+    }
+
+    await tester.tap(category(GameFilter.all));
+    await tester.pumpAndSettle();
+    await tester.tap(_poster('a'));
+    await tester.pumpAndSettle();
+    final all = category(GameFilter.all);
+    expect(
+      tester.widget<Material>(all).color,
+      Theme.of(tester.element(all)).colorScheme.primaryContainer,
+    );
+    expect(find.text('其他游戏 0'), findsOneWidget);
+    double previousTop = 0;
+    for (final entry in filters.entries) {
+      final item = category(entry.key);
+      final top = tester.getTopLeft(item).dy;
+      expect(top, greaterThan(previousTop));
+      previousTop = top;
+      expect(
+        find.descendant(of: item, matching: find.byIcon(entry.value)),
+        findsOneWidget,
+      );
+    }
+    await tester.enterText(find.byType(TextField).first, '42');
+    await tester.pumpAndSettle();
+    expect(find.descendant(of: all, matching: find.text('2')), findsOneWidget);
+    await tester.tap(category(GameFilter.installed));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('返回游戏库'));
+    await tester.pumpAndSettle();
+    expect(wallSelected(GameFilter.installed), isTrue);
+    expect(find.text('全部游戏  2'), findsOneWidget);
+    expect(find.text('42'), findsOneWidget);
+    expect(_poster('a'), findsOneWidget);
+    expect(_poster('b'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    model.dispose();
+  });
+
   testWidgets('restores the entry offset and focus after settings and Escape', (
     tester,
   ) async {
@@ -133,6 +203,8 @@ void main() {
     addTearDown(tester.view.reset);
     final model = _WallFixtureModel(filler: 25);
     await tester.pumpWidget(PatchHubApp(home: LibraryPage(model: model)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('全部游戏  27'));
     await tester.pumpAndSettle();
     final grid = tester.widget<GridView>(find.byType(GridView));
     expect(
@@ -369,6 +441,8 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await tester.tap(find.text('全部游戏  8'));
+      await tester.pumpAndSettle();
       await precacheImage(
         tester.widget<Image>(posterImage).image,
         tester.element(posterImage),
@@ -438,6 +512,8 @@ void main() {
       await tester.runAsync(model.initialize);
       await tester.pumpWidget(PatchHubApp(home: LibraryPage(model: model)));
       await tester.pumpAndSettle();
+      await tester.tap(find.text('查看全部游戏'));
+      await tester.pumpAndSettle();
       final explicitMode = systemBrightness == Brightness.dark
           ? ThemeMode.dark
           : ThemeMode.light;
@@ -487,7 +563,7 @@ void main() {
       model.dispose();
     });
   }
-  testWidgets('default all filter and cached posters survive refresh failure', (
+  testWidgets('preserves the chosen filter after a failed refresh', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(850, 560);
@@ -498,6 +574,9 @@ void main() {
     final model = AppModel(client);
     await tester.runAsync(model.initialize);
     await tester.pumpWidget(PatchHubApp(home: LibraryPage(model: model)));
+    await tester.pumpAndSettle();
+    expect(find.text('未匹配游戏'), findsNothing);
+    await tester.tap(find.text('查看全部游戏'));
     await tester.pumpAndSettle();
     expect(find.text('未匹配游戏'), findsOneWidget);
     client.fail = true;
@@ -529,6 +608,8 @@ void main() {
           child: PatchHubApp(home: LibraryPage(model: model)),
         ),
       );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('查看全部游戏'));
       await tester.pumpAndSettle();
       Brightness brightness() =>
           Theme.of(tester.element(find.byType(LibraryPage))).brightness;

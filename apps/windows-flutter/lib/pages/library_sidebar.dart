@@ -7,6 +7,7 @@ class _LibrarySidebar extends StatelessWidget {
     required this.rows,
     required this.visible,
     required this.filter,
+    required this.filterCounts,
     required this.search,
     required this.backFocus,
     required this.selectedId,
@@ -22,6 +23,7 @@ class _LibrarySidebar extends StatelessWidget {
   final List<GameRow> rows;
   final List<GameRow> visible;
   final GameFilter filter;
+  final Map<GameFilter, int> filterCounts;
   final TextEditingController search;
   final FocusNode backFocus;
   final String selectedId;
@@ -77,15 +79,11 @@ class _LibrarySidebar extends StatelessWidget {
                           onChanged: onQueryChanged,
                         ),
                       ),
-                      for (final value in [
-                        GameFilter.matched,
-                        GameFilter.installed,
-                        GameFilter.all,
-                        GameFilter.attention,
-                      ])
+                      for (final value in GameFilter.values)
                         Padding(
                           padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
                           child: Material(
+                            key: ValueKey(value),
                             color: filter == value
                                 ? scheme.primaryContainer
                                 : Colors.transparent,
@@ -101,15 +99,7 @@ class _LibrarySidebar extends StatelessWidget {
                                 child: Row(
                                   children: [
                                     Icon(
-                                      switch (value) {
-                                        GameFilter.matched =>
-                                          Icons.science_outlined,
-                                        GameFilter.installed => Icons.task_alt,
-                                        GameFilter.all =>
-                                          Icons.grid_view_rounded,
-                                        GameFilter.attention =>
-                                          Icons.error_outline,
-                                      },
+                                      value.icon,
                                       size: 18,
                                       color: filter == value
                                           ? scheme.onPrimaryContainer
@@ -129,7 +119,7 @@ class _LibrarySidebar extends StatelessWidget {
                                     ),
                                     const SizedBox(width: 4),
                                     Text(
-                                      '${filterGames(rows, value, search.text).length}',
+                                      '${filterCounts[value]!}',
                                       style: TextStyle(
                                         fontSize: 12,
                                         color: scheme.onSurfaceVariant,

@@ -1,3 +1,5 @@
+import 'package:flutter/material.dart';
+
 import '../models/library.dart';
 import 'patch_status_tone.dart';
 
@@ -13,13 +15,21 @@ String displayGamePath(String path) {
 }
 
 enum GameFilter {
-  matched('有补丁'),
-  all('全部游戏'),
-  installed('已安装补丁'),
-  attention('需处理');
+  matched('有补丁', Icons.science_outlined),
+  installed('已安装补丁', Icons.task_alt),
+  all('全部游戏', Icons.grid_view_rounded),
+  attention('需处理', Icons.error_outline);
 
-  const GameFilter(this.label);
+  const GameFilter(this.label, this.icon);
   final String label;
+  final IconData icon;
+
+  bool includes(GameRow row) => switch (this) {
+    GameFilter.matched => row.matched,
+    GameFilter.installed => row.patchInstalled,
+    GameFilter.all => true,
+    GameFilter.attention => needsAttention(row),
+  };
 }
 
 bool needsAttention(GameRow row) =>
@@ -35,12 +45,7 @@ List<GameRow> filterGames(List<GameRow> rows, GameFilter filter, String query) {
             .contains(search)) {
       return false;
     }
-    return switch (filter) {
-      GameFilter.all => true,
-      GameFilter.matched => row.matched,
-      GameFilter.installed => row.patchInstalled,
-      GameFilter.attention => needsAttention(row),
-    };
+    return filter.includes(row);
   }).toList();
 }
 

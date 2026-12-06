@@ -35,6 +35,8 @@ void main() {
       await tester.runAsync(model.initialize);
       await tester.pumpWidget(PatchHubApp(home: LibraryPage(model: model)));
       await tester.pumpAndSettle();
+      await tester.tap(find.text('查看全部游戏'));
+      await tester.pumpAndSettle();
       client.fail = true;
       await tester.tap(find.text('重新扫描游戏库'));
       await tester.pumpAndSettle();

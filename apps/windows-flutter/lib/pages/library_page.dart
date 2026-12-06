@@ -63,7 +63,7 @@ class LibraryPage extends StatefulWidget {
 
 class _LibraryPageState extends State<LibraryPage>
     with SingleTickerProviderStateMixin {
-  GameFilter filter = GameFilter.all;
+  GameFilter filter = GameFilter.matched;
   GameRow? selectedRow;
   String? selectedKey;
   String? mirror;
@@ -391,7 +391,18 @@ class _LibraryPageState extends State<LibraryPage>
       if (model.error case final failure?) ('游戏库读取失败', failure),
     ];
     final rows = model.snapshot?.rows ?? <GameRow>[];
-    final visible = filterGames(rows, filter, query);
+    final searched = filterGames(rows, GameFilter.all, query);
+    final visible = filter == GameFilter.all
+        ? searched
+        : searched.where(filter.includes).toList();
+    final filterCounts = {
+      for (final value in GameFilter.values)
+        value: switch (value) {
+          _ when value == filter => visible.length,
+          GameFilter.all => searched.length,
+          _ => searched.where(value.includes).length,
+        },
+    };
     final current = ModalRoute.isCurrentOf(context) == true;
     final selected = selectedRow;
     if (current &&
@@ -466,7 +477,7 @@ class _LibraryPageState extends State<LibraryPage>
                 children: [
                   ExcludeFocus(
                     excluding: settingsOpen,
-                    child: _libraryScene(width, rows, visible),
+                    child: _libraryScene(width, rows, visible, filterCounts),
                   ),
                   ExcludeFocus(
                     excluding: !settingsOpen,

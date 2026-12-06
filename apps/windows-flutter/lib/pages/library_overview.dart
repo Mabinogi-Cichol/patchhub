@@ -7,6 +7,7 @@ class _LibraryOverview extends StatefulWidget {
     required this.rows,
     required this.visible,
     required this.filter,
+    required this.filterCounts,
     required this.search,
     required this.scroll,
     required this.artwork,
@@ -20,6 +21,7 @@ class _LibraryOverview extends StatefulWidget {
   final List<GameRow> rows;
   final List<GameRow> visible;
   final GameFilter filter;
+  final Map<GameFilter, int> filterCounts;
   final TextEditingController search;
   final ScrollController scroll;
   final SteamArtworkStore artwork;
@@ -88,10 +90,6 @@ class _LibraryOverviewState extends State<_LibraryOverview> {
       final appId = row.game['appid'] as int;
       appCounts.update(appId, (count) => count + 1, ifAbsent: () => 1);
     }
-    final countByFilter = {
-      for (final filter in GameFilter.values)
-        filter: filterGames(widget.rows, filter, widget.search.text).length,
-    };
     final scanButton = OutlinedButton.icon(
       onPressed: scanning ? null : widget.model.refresh,
       icon: scanning
@@ -165,17 +163,28 @@ class _LibraryOverviewState extends State<_LibraryOverview> {
                       spacing: 8,
                       runSpacing: 8,
                       children: [
-                        for (final filter in const [
-                          GameFilter.all,
-                          GameFilter.matched,
-                          GameFilter.installed,
-                          GameFilter.attention,
-                        ])
+                        for (final filter in GameFilter.values)
                           ChoiceChip(
+                            key: ValueKey(filter),
                             selected: widget.filter == filter,
                             showCheckmark: false,
+                            avatarBoxConstraints: const BoxConstraints.tightFor(
+                              width: 18,
+                              height: 18,
+                            ),
+                            labelPadding: const EdgeInsets.only(
+                              left: 6,
+                              right: 4,
+                            ),
+                            avatar: Icon(
+                              filter.icon,
+                              size: 18,
+                              color: widget.filter == filter
+                                  ? scheme.onPrimaryContainer
+                                  : scheme.onSurfaceVariant,
+                            ),
                             label: Text(
-                              '${filter.label}  ${countByFilter[filter]}',
+                              '${filter.label}  ${widget.filterCounts[filter]!}',
                             ),
                             onSelected: (_) => widget.onFilterChanged(filter),
                             side: BorderSide(

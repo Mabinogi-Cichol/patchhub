@@ -72,6 +72,7 @@ extension _LibraryScene on _LibraryPageState {
     double width,
     List<GameRow> rows,
     List<GameRow> visible,
+    Map<GameFilter, int> filterCounts,
   ) {
     final row = selectedRow ?? _outgoingRow;
     final wallActive = selectedRow == null;
@@ -109,6 +110,7 @@ extension _LibraryScene on _LibraryPageState {
                     rows: rows,
                     visible: visible,
                     filter: filter,
+                    filterCounts: filterCounts,
                     search: _search,
                     scroll: _wallScroll,
                     artwork: artwork,
@@ -150,6 +152,7 @@ extension _LibraryScene on _LibraryPageState {
                             rows: rows,
                             visible: visible,
                             filter: filter,
+                            filterCounts: filterCounts,
                             search: _search,
                             backFocus: _backFocus,
                             selectedId: row.id,
