@@ -17,8 +17,8 @@ use super::http::RequestContext;
 use super::identity;
 use super::model::{
     Diagnostic, FallbackMatchStatus, GameMatch, GameMatchRecord, GameMatchStatus, GameQuery,
-    Overrides, QueryContext, SourceCandidate, SourceIndex, SourceIndexEntry, SourceMatchRecord,
-    SourceMatchStatus, SourceRole, SourceRule, Variant,
+    Overrides, QueryContext, SettingsFile, SourceCandidate, SourceIndex, SourceIndexEntry,
+    SourceMatchRecord, SourceMatchStatus, SourceRole, SourceRule, Variant,
 };
 use super::r#match::{candidate_is_credible, derive_game_status, input_key};
 use super::store::SourceStore;
@@ -72,14 +72,7 @@ pub fn match_games(
 ) -> Result<Vec<GameMatch>> {
     crate::operation::with_cancel(Arc::clone(cancel), || {
         let settings = store.load_settings()?;
-        if rules
-            .iter()
-            .any(|rule| rule.script.is_some() && super::script::rule_changed(rule, &settings))
-            || settings
-                .added
-                .iter()
-                .any(|added| !rules.iter().any(|rule| rule.id == added.id))
-        {
+        if source_rules_changed(rules, &overrides.added, &settings) {
             return Err(invalid("source_rule_changed"));
         }
         let games = dedupe_games(games);
@@ -188,11 +181,9 @@ pub fn rematch_game(
     })
 }
 
-/// Re-matches only `source_id` after that source's index changed.
-///
-/// Other sources' records are preserved, the target source's hit details are
-/// refreshed, and an existing terminal HGamer result is reused (only a source
-/// without any result yet is queried). No source index is written here.
+/// Refreshes `source_id` first after its index changed and reuses the other
+/// sources' current results. If none confirmed a patch, checks the remaining
+/// sources before deciding whether to query HGamer. No source index is written.
 #[allow(clippy::too_many_arguments)]
 pub fn rematch_source(
     store: &SourceStore,
@@ -362,18 +353,9 @@ fn match_one(
     // The host writes settings from another process; `load_settings` reads the
     // persisted revision so a mid-task disable/unsubscribe is detected below.
     let settings = store.load_settings()?;
-    if rules
-        .iter()
-        .any(|rule| rule.script.is_some() && super::script::rule_changed(rule, &settings))
-        || settings
-            .added
-            .iter()
-            .any(|added| !rules.iter().any(|rule| rule.id == added.id))
-    {
+    if source_rules_changed(rules, &overrides.added, &settings) {
         return Err(invalid("source_rule_changed"));
     }
-    let settings_revision = settings.revision;
-
     let mut indexes: BTreeMap<String, Option<SourceIndex>> = BTreeMap::new();
     for rule in &publishers {
         indexes.insert(
@@ -411,35 +393,39 @@ fn match_one(
         }
     }
 
-    let mut sources: BTreeMap<String, SourceMatchRecord> = BTreeMap::new();
-    let mut targets: Vec<&SourceRule> = Vec::new();
-    match options.only_source {
-        Some(target) => {
-            let target_rule = publishers
+    let target = options
+        .only_source
+        .map(|target| {
+            publishers
                 .iter()
                 .find(|rule| rule.id == target)
                 .copied()
-                .ok_or_else(|| invalid("unknown_source"))?;
-            targets.push(target_rule);
-            // Preserve the other sources' records (only active sources survive
-            // a disabled/unsubscribed source).
-            if let Some(previous) = previous {
-                for (source_id, record) in &previous.sources {
-                    if source_id != target && publishers.iter().any(|rule| rule.id == *source_id) {
-                        sources.insert(source_id.clone(), record.clone());
-                    }
-                }
+                .ok_or_else(|| invalid("unknown_source"))
+        })
+        .transpose()?;
+    let mut sources = BTreeMap::new();
+    if let (Some(target), Some(previous)) = (target, previous.filter(|r| r.input_key == key)) {
+        for rule in publishers.iter().filter(|rule| rule.id != target.id) {
+            if let Some(source) = previous.sources.get(&rule.id) {
+                sources.insert(rule.id.clone(), source.clone());
             }
         }
-        None => targets.extend(publishers.iter().copied()),
     }
 
+    let force_details = |rule: &SourceRule| {
+        options.force_details && target.is_none_or(|target| target.id == rule.id)
+    };
     on_phase("details");
-    for rule in targets {
+    let match_source = |rule: &SourceRule,
+                        sources: &mut BTreeMap<String, SourceMatchRecord>,
+                        known: &mut Vec<SourceCandidate>,
+                        ctx: &mut RequestContext| {
         if cancelled(cancel) {
             return Err(cancelled_error());
         }
-        let previous_source = previous.and_then(|record| record.sources.get(&rule.id));
+        let previous_source = sources
+            .get(&rule.id)
+            .or_else(|| previous.and_then(|record| record.sources.get(&rule.id)));
         let source = match_publisher_source(
             store,
             rule,
@@ -448,28 +434,55 @@ fn match_one(
             game,
             &query,
             previous_source,
-            options.force_details,
+            force_details(rule),
             ctx,
             cancel,
             now,
-            &mut known,
+            known,
         )?;
         known.extend(source.candidates.iter().cloned());
         sources.insert(rule.id.clone(), source);
+        Ok(())
+    };
+    if let Some(target) = target {
+        match_source(target, &mut sources, &mut known, ctx)?;
+    }
+    if !has_publisher_match(&sources) {
+        for rule in &publishers {
+            if !sources.contains_key(&rule.id) {
+                match_source(rule, &mut sources, &mut known, ctx)?;
+            }
+        }
     }
 
-    let publisher_matched = sources
-        .values()
-        .any(|source| source.status == SourceMatchStatus::Matched);
-    let coverage_complete = !publishers.is_empty()
-        && publishers.iter().all(|rule| {
-            indexes
-                .get(&rule.id)
-                .and_then(Option::as_ref)
-                .is_some_and(|index| index.complete)
-        });
+    let discarded_attempt = || -> Result<Option<GameMatchRecord>> {
+        if cancelled(cancel) {
+            return Err(cancelled_error());
+        }
+        let Some((latest_rules, latest_overrides)) =
+            changed_match_settings(store, &settings, &key, game, name_hints, rules)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(
+            previous
+                .map(|record| {
+                    current_record(record.clone(), &latest_rules, &latest_overrides, |rule| {
+                        store.load_index(&rule.id).ok().flatten()
+                    })
+                })
+                .unwrap_or_else(|| pending_record(game, key.clone(), now)),
+        ))
+    };
+
+    let publisher_matched = has_publisher_match(&sources);
 
     on_phase("fallback");
+    if !publisher_matched && !publishers.is_empty() && !fallback_rules.is_empty() {
+        if let Some(record) = discarded_attempt()? {
+            return Ok(record);
+        }
+    }
     let known_before_fallback = known.len();
     let fallback = decide_fallback(
         &query,
@@ -478,7 +491,6 @@ fn match_one(
         &fallback_rules,
         &settings.script_sources,
         !publishers.is_empty(),
-        coverage_complete,
         publisher_matched,
         options.force_fallback,
         ctx,
@@ -493,9 +505,6 @@ fn match_one(
             if fallback.status == FallbackMatchStatus::Matched {
                 known.extend(fallback.candidates.iter().cloned());
                 for rule in &publishers {
-                    if options.only_source.is_some_and(|target| target != rule.id) {
-                        continue;
-                    }
                     let index = indexes.get(&rule.id).and_then(Option::as_ref);
                     if !index.is_some_and(|index| {
                         index.entries.iter().any(|entry| {
@@ -512,87 +521,87 @@ fn match_one(
                     }) {
                         continue;
                     }
-                    let source = match_publisher_source(
-                        store,
-                        rule,
-                        settings.script_sources.get(&rule.id).map(String::as_str),
-                        index,
-                        game,
-                        &query,
-                        sources.get(&rule.id),
-                        options.force_details,
-                        ctx,
-                        cancel,
-                        now,
-                        &mut known,
-                    )?;
-                    sources.insert(rule.id.clone(), source);
+                    if let Some(record) = discarded_attempt()? {
+                        return Ok(record);
+                    }
+                    match_source(rule, &mut sources, &mut known, ctx)?;
                 }
             }
         }
     }
 
-    let mut record = GameMatchRecord {
+    // Settings can change while details or fallback are being fetched.
+    if let Some(record) = discarded_attempt()? {
+        return Ok(record);
+    }
+    let source_count = sources.len();
+    let record = GameMatchRecord {
         schema_version: GAME_MATCH_SCHEMA_VERSION,
         appid: game.appid,
         name: game.name.clone(),
         localized_name: game.localized_name.clone(),
-        input_key: key.clone(),
+        input_key: key,
         status: GameMatchStatus::Pending,
         sources,
         fallback,
         updated_at: now,
     };
-    record.status = derive_game_status(&record);
-    // Commit-time binding (design §4.3, p1-contract §7.2): if the persisted
-    // matching inputs changed while details/fallback were being fetched, do not
-    // write this attempt and keep the previous record for the next pass.
-    if settings_binding_changed(store, settings_revision, &key, game, name_hints, rules)? {
-        let latest = store.load_settings()?;
-        let latest_rules = merged_rules(rules, &latest.added);
-        let latest_overrides = Overrides {
-            enabled: latest.enabled,
-            added: latest.added,
-            games: latest.games,
-        };
-        return Ok(previous
-            .map(|record| {
-                current_record(record.clone(), &latest_rules, &latest_overrides, |rule| {
-                    store.load_index(&rule.id).ok().flatten()
-                })
-            })
-            .unwrap_or_else(|| pending_record(game, key, now)));
-    }
+    let record = current_record(record, rules, overrides, |rule| {
+        store.load_index(&rule.id).ok().flatten()
+    });
     if cancelled(cancel) {
         return Err(cancelled_error());
     }
-    store.save_match(&record)?;
+    // If an index advanced during this attempt, leave persistence to its backfill.
+    if record.sources.len() == source_count {
+        store.save_match(&record)?;
+    }
     Ok(record)
 }
 
-/// True when the persisted settings revision changed during the task and the
-/// game's matching-input digest (subscriptions/enabled/name inputs) changed with
-/// it. Unrelated settings changes (for example another source's interval) keep
-/// `false`, so they never discard a completed match.
-fn settings_binding_changed(
+fn has_publisher_match(sources: &BTreeMap<String, SourceMatchRecord>) -> bool {
+    sources
+        .values()
+        .any(|source| source.status == SourceMatchStatus::Matched)
+}
+
+fn source_rules_changed(
+    rules: &[SourceRule],
+    captured_added: &[SourceRule],
+    settings: &SettingsFile,
+) -> bool {
+    rules
+        .iter()
+        .any(|rule| rule.script.is_some() && super::script::rule_changed(rule, settings))
+        || settings
+            .added
+            .iter()
+            .any(|added| !rules.iter().any(|rule| rule.id == added.id))
+        || captured_added
+            .iter()
+            .any(|added| !settings.added.iter().any(|current| current.id == added.id))
+}
+
+/// Returns updated rules and overrides when the task's binding changed.
+fn changed_match_settings(
     store: &SourceStore,
-    captured_revision: u64,
+    captured: &SettingsFile,
     key: &str,
     game: &GameQuery,
     name_hints: &[String],
     rules: &[SourceRule],
-) -> Result<bool> {
+) -> Result<Option<(Vec<SourceRule>, Overrides)>> {
     let settings = store.load_settings()?;
-    if settings.revision == captured_revision {
-        return Ok(false);
+    if settings.revision == captured.revision {
+        return Ok(None);
     }
-    if rules
-        .iter()
-        .any(|rule| super::script::rule_changed(rule, &settings))
-    {
-        return Ok(true);
-    }
-    let effective_rules = merged_rules(rules, &settings.added);
+    let removed = |rule: &SourceRule| {
+        captured.added.iter().any(|added| added.id == rule.id)
+            && !settings.added.iter().any(|added| added.id == rule.id)
+    };
+    let parser_changed = source_rules_changed(rules, &captured.added, &settings);
+    let mut effective_rules = merged_rules(rules, &settings.added);
+    effective_rules.retain(|rule| !removed(rule));
     let overrides = Overrides {
         enabled: settings.enabled,
         added: settings.added,
@@ -600,7 +609,10 @@ fn settings_binding_changed(
     };
     let hints = merged_hints(game, name_hints);
     let subscriptions = subscriptions_snapshot(&effective_rules, &overrides, game.appid);
-    Ok(game_input_key(game, &hints, &subscriptions) != key)
+    Ok(
+        (parser_changed || game_input_key(game, &hints, &subscriptions) != key)
+            .then_some((effective_rules, overrides)),
+    )
 }
 
 /// Record returned when a first match attempt is discarded by the commit-time
@@ -665,19 +677,7 @@ fn record_reusable(
         }
     }
     let fallback_rules = active_fallbacks(rules, overrides, game.appid);
-    let coverage_complete = !publishers.is_empty()
-        && publishers.iter().all(|rule| {
-            store
-                .load_index(&rule.id)
-                .map(|index| {
-                    index.is_some_and(|index| index::compatible(&index, rule) && index.complete)
-                })
-                .unwrap_or(false)
-        });
-    let publisher_matched = record
-        .sources
-        .values()
-        .any(|source| source.status == SourceMatchStatus::Matched);
+    let publisher_matched = has_publisher_match(&record.sources);
     let fallback_terminal = match &record.fallback {
         None => false,
         Some(fallback) => match fallback.status {
@@ -688,7 +688,7 @@ fn record_reusable(
             }
             FallbackMatchStatus::Disabled => fallback_rules.is_empty() && !publishers.is_empty(),
             FallbackMatchStatus::NotNeeded => publisher_matched,
-            FallbackMatchStatus::NotQueried => !coverage_complete,
+            FallbackMatchStatus::NotQueried => publishers.is_empty(),
             FallbackMatchStatus::Incomplete | FallbackMatchStatus::Failed => false,
         },
     };
@@ -710,7 +710,7 @@ fn merged_rules(builtins: &[SourceRule], added: &[SourceRule]) -> Vec<SourceRule
         .collect()
 }
 
-/// Remove retired parser/source-set results before reads or reuse.
+/// Remove retired parser/source-set results and refresh the game status.
 /// Legacy Rust publisher caches keep their established revision semantics.
 pub(crate) fn current_record(
     mut record: GameMatchRecord,
@@ -737,14 +737,20 @@ pub(crate) fn current_record(
             stale |= !keep;
             return keep;
         };
-        let index = index(rule);
+        let index = index(rule).filter(|index| index::compatible(index, rule));
+        if rule.role == SourceRole::Publisher
+            && source.status == SourceMatchStatus::NoIndex
+            && source.index_revision == 0
+            && source.candidates.is_empty()
+        {
+            return index.is_none();
+        }
         let parser_current = rule.role == SourceRole::Publisher
             && index.as_ref().is_some_and(|index| {
-                index::compatible(index, rule)
-                    && source
-                        .candidates
-                        .iter()
-                        .all(|candidate| candidate.parser_fingerprint == index.parser_fingerprint)
+                source
+                    .candidates
+                    .iter()
+                    .all(|candidate| candidate.parser_fingerprint == index.parser_fingerprint)
             });
         // A routine publisher refresh retires its own result, not an unchanged
         // fallback query. Parser changes still invalidate dependent evidence.
@@ -761,39 +767,14 @@ pub(crate) fn current_record(
     }
     if stale {
         record.fallback = None;
-        record.status = derive_game_status(&record);
     }
+    record.status = derive_game_status(&record);
     record
 }
 
 pub(crate) fn summary_from_record(record: &GameMatchRecord) -> GameMatch {
-    let credible: Vec<SourceCandidate> = record
-        .sources
-        .values()
-        .flat_map(|source| source.candidates.iter())
-        .filter(|candidate| candidate_is_credible(candidate))
-        .cloned()
-        .collect();
-    let candidates = if !credible.is_empty() {
-        credible
-    } else {
-        // No confirmed publisher match: publisher leads stay visible and a
-        // positive fallback result is appended.
-        let mut combined: Vec<SourceCandidate> = record
-            .sources
-            .values()
-            .flat_map(|source| source.candidates.iter().cloned())
-            .collect();
-        if let Some(fallback) = &record.fallback {
-            if matches!(
-                fallback.status,
-                FallbackMatchStatus::Matched | FallbackMatchStatus::Incomplete
-            ) {
-                combined.extend(fallback.candidates.iter().cloned());
-            }
-        }
-        dedupe_candidates(combined)
-    };
+    let status = derive_game_status(record);
+    let candidates = projected_candidates(record, status);
     let mut diagnostics: Vec<Diagnostic> = record
         .sources
         .values()
@@ -805,7 +786,7 @@ pub(crate) fn summary_from_record(record: &GameMatchRecord) -> GameMatch {
     GameMatch {
         appid: record.appid,
         instance_id: None,
-        status: derive_game_status(record),
+        status,
         candidates,
         diagnostics,
         source_revisions: record
@@ -813,6 +794,36 @@ pub(crate) fn summary_from_record(record: &GameMatchRecord) -> GameMatch {
             .iter()
             .map(|(source_id, source)| (source_id.clone(), source.index_revision))
             .collect(),
+    }
+}
+
+pub(crate) fn projected_candidates(
+    record: &GameMatchRecord,
+    status: GameMatchStatus,
+) -> Vec<SourceCandidate> {
+    match (status, record.fallback.as_ref()) {
+        (GameMatchStatus::PublisherMatch, _) => record
+            .sources
+            .values()
+            .filter(|source| source.status == SourceMatchStatus::Matched)
+            .flat_map(|source| source.candidates.iter())
+            .filter(|candidate| candidate_is_credible(candidate))
+            .cloned()
+            .collect(),
+        (GameMatchStatus::FallbackMatch, Some(fallback)) => fallback
+            .candidates
+            .iter()
+            .filter(|candidate| candidate_is_credible(candidate))
+            .cloned()
+            .collect(),
+        (GameMatchStatus::NoMatch, _) => Vec::new(),
+        _ => dedupe_candidates(
+            record
+                .sources
+                .values()
+                .flat_map(|source| source.candidates.iter().cloned())
+                .collect(),
+        ),
     }
 }
 

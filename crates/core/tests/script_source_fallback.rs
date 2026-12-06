@@ -191,7 +191,7 @@ fn multiple_scripts_are_all_queried_keep_source_identity_and_reuse_after_restart
 }
 
 #[test]
-fn mixed_success_failure_partial_and_complete_empty_have_distinct_outcomes() {
+fn finished_fallback_attempts_project_only_confirmed_matches() {
     let (_temp, mut s) = setup();
     add(&mut s, "a", DISCOVER_FN);
     add(
@@ -221,18 +221,17 @@ fn mixed_success_failure_partial_and_complete_empty_have_distinct_outcomes() {
             .unwrap()
             .matched
     );
-    // One successful empty response plus one failure is incomplete, never no-match.
+    // Empty and partial responses finish the game without a confirmed patch.
     replace_script(&mut s, "a", &format!("{DISCOVER_FN}\n-- empty attempt")).unwrap();
     assert_eq!(
         run(&s, &fake(&[empty()]))[0].status,
-        GameMatchStatus::Incomplete
+        GameMatchStatus::NoMatch
     );
     replace_script(&mut s, "b", DISCOVER_FN).unwrap();
     assert_eq!(
         run(&s, &fake(&[empty(), empty()]))[0].status,
         GameMatchStatus::NoMatch
     );
-    // Partial success with no facts remains incomplete; a title lead stays visible.
     replace_script(&mut s, "a", &format!("{DISCOVER_FN}\n-- partial attempt")).unwrap();
     assert_eq!(
         run(
@@ -240,18 +239,18 @@ fn mixed_success_failure_partial_and_complete_empty_have_distinct_outcomes() {
             &fake(&[json!({"details":[],"complete":false}), empty()])
         )[0]
         .status,
-        GameMatchStatus::Incomplete
+        GameMatchStatus::NoMatch
     );
     let mut lead = found("a");
     lead["details"][0]["steam_ids"] = json!([]);
     let result = run(&s, &fake(&[lead, empty()]));
-    assert_eq!(result[0].status, GameMatchStatus::Incomplete);
-    assert!(!result[0].candidates.is_empty());
-    assert!(!s.registry().cached_candidates(&game()).is_empty());
+    assert_eq!(result[0].status, GameMatchStatus::NoMatch);
+    assert!(result[0].candidates.is_empty());
+    assert!(s.registry().cached_candidates(&game()).is_empty());
     for prefix in ["a", "b"] {
         replace_script(&mut s, prefix, "discover=function() error('failure') end").unwrap();
     }
-    assert_eq!(run(&s, &fake(&[]))[0].status, GameMatchStatus::Incomplete);
+    assert_eq!(run(&s, &fake(&[]))[0].status, GameMatchStatus::NoMatch);
     assert_eq!(
         s.store()
             .load_match(42)
@@ -365,9 +364,9 @@ fn hgamer_alone_and_hgamer_plus_script_are_queried_without_indexing_fallbacks() 
 }
 
 #[test]
-fn publisher_hit_skips_all_fallbacks_and_incomplete_coverage_never_confirms_no_patch() {
+fn publisher_hit_skips_fallback_but_an_incomplete_index_allows_it() {
     let (_temp, mut s) = setup();
-    add(&mut s, "a", "discover=function() while true do end end");
+    add(&mut s, "a", DISCOVER_FN);
     let mut index = s.store().load_index(PUBLISHER_ID).unwrap().unwrap();
     index.entries.push(SourceIndexEntry {
         title: "Game".into(),
@@ -392,7 +391,7 @@ fn publisher_hit_skips_all_fallbacks_and_incomplete_coverage_never_confirms_no_p
         }],
     });
     s.store().save_index(&index).unwrap();
-    let network = fake(&[]);
+    let network = fake(&[empty()]);
     assert_eq!(run(&s, &network)[0].status, GameMatchStatus::PublisherMatch);
     assert_eq!(network.call_count(), 0);
     index.revision += 1;
@@ -400,8 +399,8 @@ fn publisher_hit_skips_all_fallbacks_and_incomplete_coverage_never_confirms_no_p
     index.complete = false;
     s.store().save_index(&index).unwrap();
     let result = run(&s, &network);
-    assert_eq!(result[0].status, GameMatchStatus::Incomplete);
-    assert_eq!(network.call_count(), 0);
+    assert_eq!(result[0].status, GameMatchStatus::NoMatch);
+    assert_eq!(network.call_count(), 1);
 }
 
 #[test]
@@ -461,17 +460,29 @@ fn cancellation_in_later_source_does_not_commit_an_aggregate_success() {
     assert_eq!(fs::read(s.store().paths().matches(42)).unwrap(), before);
 }
 
-struct ReplaceDuringQuery {
-    add_source: bool,
+enum SourceChange {
+    Add,
+    Replace,
+    Remove,
+}
+
+struct ChangeDuringQuery {
+    change: SourceChange,
     state: std::path::PathBuf,
 }
-impl Fetcher for ReplaceDuringQuery {
+impl Fetcher for ChangeDuringQuery {
     fn fetch(&self, _: &FetchRequest) -> sources::Result<FetchResponse> {
         let mut s = open(&self.state);
-        if self.add_source {
-            s.import_script_source(None, 1, &fallback_code("b", DISCOVER_FN))?;
-        } else {
-            replace_script(&mut s, "a", "discover=function() while true do end end")?;
+        match self.change {
+            SourceChange::Add => {
+                s.import_script_source(None, 1, &fallback_code("b", DISCOVER_FN))?;
+            }
+            SourceChange::Replace => {
+                replace_script(&mut s, "a", "discover=function() while true do end end")?;
+            }
+            SourceChange::Remove => {
+                s.registry_mut().remove_source(ID_A)?;
+            }
         }
         Ok(FetchResponse {
             status: 200,
@@ -481,15 +492,19 @@ impl Fetcher for ReplaceDuringQuery {
     }
 }
 #[test]
-fn mid_query_replacement_preserves_disk_but_does_not_return_old_positive() {
-    for add_source in [false, true] {
+fn mid_query_source_changes_retire_the_attempt_and_preserve_the_persisted_record() {
+    for change in [
+        SourceChange::Add,
+        SourceChange::Replace,
+        SourceChange::Remove,
+    ] {
         let (temp, mut s) = setup();
         add(&mut s, "a", DISCOVER_FN);
         run(&s, &fake(&[found("a")]));
         let before = fs::read(s.store().paths().matches(42)).unwrap();
         let mut network = RequestContext::with_settings(
-            Box::new(ReplaceDuringQuery {
-                add_source,
+            Box::new(ChangeDuringQuery {
+                change,
                 state: temp.path().into(),
             }),
             Duration::ZERO,

@@ -756,6 +756,78 @@ fn publisher_match_does_not_query_fallback() {
 }
 
 #[test]
+fn source_backfill_finishes_publisher_queries_before_deciding_fallback() {
+    let target_page = "https://kagurafan.com/game-updated/";
+    let other_page = "https://kagurafan.com/game-other/";
+    let search = "https://hgamer.tw/zh-CN/search?q=Game";
+    for (article_appid, status) in [
+        (42, GameMatchStatus::PublisherMatch),
+        (99, GameMatchStatus::NoMatch),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let store = SourceStore::open(temp.path()).unwrap();
+        let mut target = kagura_rule();
+        target.id = "updated-publisher".to_string();
+        target.priority += 1;
+        let mut target_index = index(
+            "kagura-cn",
+            2,
+            true,
+            vec![entry("Game", target_page, "article")],
+        );
+        target_index.source_id.clone_from(&target.id);
+        target_index.parser_fingerprint =
+            patchhub_core::sources::index::parser_fingerprint(&target);
+        store.save_index(&target_index).unwrap();
+        store
+            .save_index(&index(
+                "kagura-cn",
+                1,
+                true,
+                vec![entry("Game", other_page, "article")],
+            ))
+            .unwrap();
+        let rules = [kagura_rule(), target, hgamer_rule()];
+        let fake = Arc::new(FakeFetcher::new());
+        fake.push_error("discovery_network_error");
+        fake.push_error("discovery_network_error");
+        fake.push(response(
+            200,
+            &article("Game", &[article_appid]),
+            other_page,
+        ));
+        fake.push(response(200, &hgamer_search("Game", 0, &[]), search));
+        let result = rematch_source(
+            &store,
+            &rules,
+            &Overrides::default(),
+            &[game(42, "Game")],
+            &rules[1].id,
+            &[],
+            &mut context(&fake),
+            &Arc::new(AtomicBool::new(false)),
+            200,
+            |_| {},
+        )
+        .unwrap();
+
+        let calls = fake.calls();
+        let urls: Vec<_> = calls.iter().map(|call| call.url.as_str()).collect();
+        let mut expected = vec![target_page, target_page, other_page];
+        if status == GameMatchStatus::NoMatch {
+            expected.push(search);
+            assert!(result[0].candidates.is_empty());
+        }
+        assert_eq!(urls, expected);
+        assert_eq!(result[0].status, status);
+        assert!(result[0]
+            .diagnostics
+            .iter()
+            .any(|d| d.source_id.as_deref() == Some(&rules[1].id)));
+    }
+}
+
+#[test]
 fn fallback_match_and_complete_no_match() {
     // HGamer hit when publisher coverage is complete and has no match.
     let temp = tempfile::tempdir().unwrap();
@@ -829,7 +901,7 @@ fn fallback_match_and_complete_no_match() {
 }
 
 #[test]
-fn incomplete_publisher_coverage_never_confirms_no_patch() {
+fn incomplete_publisher_index_still_allows_fallback() {
     let temp = tempfile::tempdir().unwrap();
     let store = SourceStore::open(temp.path()).unwrap();
     let rules = [kagura_rule(), hgamer_rule()];
@@ -846,6 +918,11 @@ fn incomplete_publisher_coverage_never_confirms_no_patch() {
         ))
         .unwrap();
     let fake = Arc::new(FakeFetcher::new());
+    fake.push(response(
+        200,
+        &hgamer_search("Game", 0, &[]),
+        "https://hgamer.tw/zh-CN/search?q=Game",
+    ));
     let results = run(
         &store,
         &rules,
@@ -856,15 +933,11 @@ fn incomplete_publisher_coverage_never_confirms_no_patch() {
         200,
     )
     .unwrap();
-    assert_eq!(
-        fake.call_count(),
-        0,
-        "no fallback network for partial coverage"
-    );
-    assert_eq!(results[0].status, GameMatchStatus::Incomplete);
+    assert_eq!(fake.call_count(), 1);
+    assert_eq!(results[0].status, GameMatchStatus::NoMatch);
     assert_eq!(
         record(&store, 42).fallback.unwrap().status,
-        FallbackMatchStatus::NotQueried
+        FallbackMatchStatus::NoMatch
     );
     assert_eq!(
         record(&store, 42).sources["kagura-cn"].status,
@@ -934,11 +1007,13 @@ fn disabled_fallback_reports_disabled_not_confirmed_no_match() {
 }
 
 #[test]
-fn missing_publisher_index_is_incomplete_and_skips_fallback_network() {
+fn missing_publisher_index_preserves_fallback_cache_until_the_index_is_published() {
     let temp = tempfile::tempdir().unwrap();
     let store = SourceStore::open(temp.path()).unwrap();
     let rules = [kagura_rule(), hgamer_rule()];
     let fake = Arc::new(FakeFetcher::new());
+    let search = "https://hgamer.tw/zh-CN/search?q=Game";
+    fake.push(response(200, &hgamer_search("Game", 0, &[]), search));
     let results = run(
         &store,
         &rules,
@@ -949,18 +1024,77 @@ fn missing_publisher_index_is_incomplete_and_skips_fallback_network() {
         200,
     )
     .unwrap();
-    assert_eq!(fake.call_count(), 0, "no index means no fallback network");
-    assert_eq!(results[0].status, GameMatchStatus::Incomplete);
-    let saved = record(&store, 42);
+    assert_eq!(fake.calls()[0].url, search);
+    assert_eq!(fake.call_count(), 1);
+    assert_eq!(results[0].status, GameMatchStatus::NoMatch);
+    assert_eq!(
+        game_match_summary(&store, 42).status,
+        GameMatchStatus::NoMatch
+    );
+    let mut saved = record(&store, 42);
     assert_eq!(
         saved.sources["kagura-cn"].status,
         SourceMatchStatus::NoIndex
     );
     assert_eq!(saved.sources["kagura-cn"].index_revision, 0);
     assert_eq!(
-        saved.fallback.unwrap().status,
-        FallbackMatchStatus::NotQueried
+        saved.fallback.as_ref().unwrap().status,
+        FallbackMatchStatus::NoMatch
     );
+
+    let offline = Arc::new(FakeFetcher::new());
+    let games = [game(42, "Game")];
+    run(
+        &store,
+        &rules,
+        &Overrides::default(),
+        &games,
+        &offline,
+        false,
+        300,
+    )
+    .unwrap();
+    assert_eq!(offline.call_count(), 0);
+    assert_eq!(record(&store, 42), saved);
+
+    saved.status = GameMatchStatus::Incomplete;
+    saved.fallback.as_mut().unwrap().status = FallbackMatchStatus::NotQueried;
+    store.save_match(&saved).unwrap();
+    let retry = Arc::new(FakeFetcher::new());
+    retry.push(response(200, &hgamer_search("Game", 0, &[]), search));
+    run(
+        &store,
+        &rules,
+        &Overrides::default(),
+        &games,
+        &retry,
+        false,
+        400,
+    )
+    .unwrap();
+    assert_eq!(retry.call_count(), 1);
+    let cached_fallback = record(&store, 42).fallback;
+    assert_eq!(
+        cached_fallback.as_ref().unwrap().status,
+        FallbackMatchStatus::NoMatch
+    );
+
+    store
+        .save_index(&index("kagura-cn", 1, true, vec![]))
+        .unwrap();
+    let refreshed = run(
+        &store,
+        &rules,
+        &Overrides::default(),
+        &games,
+        &offline,
+        false,
+        500,
+    )
+    .unwrap();
+    assert_eq!(offline.call_count(), 0);
+    assert_eq!(refreshed[0].source_revisions["kagura-cn"], 1);
+    assert_eq!(record(&store, 42).fallback, cached_fallback);
 }
 
 #[test]
@@ -2196,26 +2330,26 @@ fn vbf_upstream_does_not_fetch_unindexed_or_foreign_appid_pages() {
             ))
             .unwrap();
         seed_vbf_fallback(&store, appid, upstream);
-        // With incomplete coverage no new HGamer request is made.
-        let mut incomplete = store.load_index("kagura-cn").unwrap().unwrap();
-        incomplete.complete = false;
-        store.save_index(&incomplete).unwrap();
         let fake = Arc::new(FakeFetcher::new());
+        let name = "VenusBlood FRONTIER International";
+        let search = "https://hgamer.tw/zh-CN/search?q=VenusBlood+FRONTIER+International";
+        fake.push(response(200, &hgamer_search(name, 0, &[]), search));
         let results = run(
             &store,
             &rules,
             &Overrides::default(),
-            &[game(1189440, "VenusBlood FRONTIER International")],
+            &[game(1189440, name)],
             &fake,
             false,
             200,
         )
         .unwrap();
-        assert_ne!(results[0].status, GameMatchStatus::PublisherMatch);
+        assert_eq!(results[0].status, GameMatchStatus::NoMatch);
         assert!(record(&store, 1189440).sources["kagura-cn"]
             .candidates
             .is_empty());
-        assert_eq!(fake.call_count(), 0);
+        assert_eq!(fake.call_count(), 1);
+        assert_eq!(fake.calls()[0].url, search);
     }
 }
 #[test]

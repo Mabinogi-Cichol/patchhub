@@ -491,7 +491,7 @@ fn schedule_boundaries_match_the_p1_contract() {
 // ---- 7. top-level status derivation (design §3.2) ------------------------
 
 #[test]
-fn game_status_derivation_covers_the_five_rules() {
+fn game_status_derivation_uses_the_fallback_result_after_publishers() {
     assert_eq!(
         derive_game_status(&game(
             &[("patchmoe", SourceMatchStatus::Matched)],
@@ -518,7 +518,7 @@ fn game_status_derivation_covers_the_five_rules() {
             &[("patchmoe", SourceMatchStatus::NoIndex)],
             Some(FallbackMatchStatus::Matched)
         )),
-        GameMatchStatus::Incomplete
+        GameMatchStatus::FallbackMatch
     );
     assert_eq!(
         derive_game_status(&game(
@@ -532,7 +532,7 @@ fn game_status_derivation_covers_the_five_rules() {
             &[("kagura-cn", SourceMatchStatus::DetailFailed)],
             Some(FallbackMatchStatus::Failed)
         )),
-        GameMatchStatus::Failed
+        GameMatchStatus::NoMatch
     );
     assert_eq!(
         derive_game_status(&game(&[], Some(FallbackMatchStatus::Disabled))),

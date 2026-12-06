@@ -51,15 +51,8 @@ pub fn candidate_is_credible(candidate: &SourceCandidate) -> bool {
     )
 }
 
-/// Derives the persisted top-level status from the per-source and fallback
-/// results (p1-contract §7.1, design §3.2):
-///
-/// 1. a credible publisher match wins and hides the fallback;
-/// 2. complete publisher coverage + fallback match → fallback match;
-/// 3. complete publisher coverage, no match + fallback no-match/disabled → no match;
-/// 4. any uninitialized/incomplete/failed publisher coverage or an unfinished
-///    fallback query → incomplete (a positive result may still be displayed);
-/// 5. only when every attempt failed → failed.
+/// A confirmed publisher match wins. Once the fallback attempt finishes, its
+/// confirmed result decides the status and source failures remain diagnostics.
 pub fn derive_game_status(record: &GameMatchRecord) -> GameMatchStatus {
     if record
         .sources
@@ -72,46 +65,27 @@ pub fn derive_game_status(record: &GameMatchRecord) -> GameMatchStatus {
         return GameMatchStatus::Pending;
     }
 
-    let sources_incomplete = record.sources.values().any(|source| {
-        matches!(
-            source.status,
-            SourceMatchStatus::NoIndex
-                | SourceMatchStatus::IndexIncomplete
-                | SourceMatchStatus::DetailIncomplete
-                | SourceMatchStatus::DetailFailed
-        )
-    });
-    let all_sources_failed = !record.sources.is_empty()
-        && record
-            .sources
-            .values()
-            .all(|source| source.status == SourceMatchStatus::DetailFailed);
-    let fallback = record.fallback.as_ref().map(|fallback| fallback.status);
-
-    if sources_incomplete || fallback == Some(FallbackMatchStatus::Failed) {
-        let failed = fallback == Some(FallbackMatchStatus::Failed)
-            && (record.sources.is_empty() || all_sources_failed);
-        return if failed {
-            GameMatchStatus::Failed
-        } else {
-            GameMatchStatus::Incomplete
-        };
-    }
-
-    match fallback {
+    match record.fallback.as_ref().map(|fallback| fallback.status) {
         Some(FallbackMatchStatus::Matched) => GameMatchStatus::FallbackMatch,
-        Some(FallbackMatchStatus::NoMatch) | Some(FallbackMatchStatus::Disabled) => {
-            GameMatchStatus::NoMatch
-        }
-        // `not_needed` is only legitimate when a publisher source matched (rule 1);
-        // reaching here means the fallback was never actually covered.
         Some(
-            FallbackMatchStatus::NotQueried
+            FallbackMatchStatus::NoMatch
             | FallbackMatchStatus::Incomplete
-            | FallbackMatchStatus::NotNeeded,
-        )
-        | None => GameMatchStatus::Incomplete,
-        Some(FallbackMatchStatus::Failed) => GameMatchStatus::Failed,
+            | FallbackMatchStatus::Failed,
+        ) => GameMatchStatus::NoMatch,
+        Some(FallbackMatchStatus::Disabled) => {
+            if record
+                .sources
+                .values()
+                .all(|source| source.status == SourceMatchStatus::NoCandidate)
+            {
+                GameMatchStatus::NoMatch
+            } else {
+                GameMatchStatus::Incomplete
+            }
+        }
+        Some(FallbackMatchStatus::NotQueried | FallbackMatchStatus::NotNeeded) | None => {
+            GameMatchStatus::Incomplete
+        }
     }
 }
 
@@ -233,14 +207,13 @@ mod tests {
     }
 
     #[test]
-    fn incomplete_coverage_or_query_is_incomplete() {
-        // Publisher source never initialized.
+    fn fallback_projection_can_finish_with_incomplete_publishers() {
         assert_eq!(
             derive_game_status(&record(
                 &[("patchmoe", SourceMatchStatus::NoIndex)],
                 Some(FallbackMatchStatus::Matched)
             )),
-            GameMatchStatus::Incomplete
+            GameMatchStatus::FallbackMatch
         );
         // Index incomplete.
         assert_eq!(
@@ -250,13 +223,13 @@ mod tests {
             )),
             GameMatchStatus::Incomplete
         );
-        // Detail work not finished.
+        // The failed detail keeps its own status.
         assert_eq!(
             derive_game_status(&record(
                 &[("kagura-cn", SourceMatchStatus::DetailIncomplete)],
                 Some(FallbackMatchStatus::NoMatch)
             )),
-            GameMatchStatus::Incomplete
+            GameMatchStatus::NoMatch
         );
         // Fallback never queried despite complete publisher coverage.
         assert_eq!(
@@ -272,22 +245,26 @@ mod tests {
                 &[("kagura-cn", SourceMatchStatus::NoCandidate)],
                 Some(FallbackMatchStatus::Failed)
             )),
-            GameMatchStatus::Incomplete
+            GameMatchStatus::NoMatch
         );
     }
 
     #[test]
-    fn all_failed_is_failed() {
+    fn fallback_attempts_without_a_confirmed_candidate_are_no_match() {
         assert_eq!(
             derive_game_status(&record(
                 &[("kagura-cn", SourceMatchStatus::DetailFailed)],
                 Some(FallbackMatchStatus::Failed)
             )),
-            GameMatchStatus::Failed
+            GameMatchStatus::NoMatch
         );
         assert_eq!(
             derive_game_status(&record(&[], Some(FallbackMatchStatus::Failed))),
-            GameMatchStatus::Failed
+            GameMatchStatus::NoMatch
+        );
+        assert_eq!(
+            derive_game_status(&record(&[], Some(FallbackMatchStatus::Incomplete))),
+            GameMatchStatus::NoMatch
         );
     }
 

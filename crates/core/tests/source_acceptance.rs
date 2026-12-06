@@ -12,11 +12,11 @@
 //!   matrix1_*  design §7.1  one source update shared by 1/10/any games
 //!   matrix2_*  design §7.2  one shared detail page requested once
 //!   matrix3_*  design §7.3  incremental/restart and duplicate AppID instances
-//!   matrix4_*  design §7.4  six states and publisher-match hiding the fallback
+//!   matrix4_*  design §7.4  publisher and fallback results and precedence
 //!   matrix5_*  design §7.5  rematch hit/no-match games, source-scoped rematch
 //!   matrix6_*  design §7.6  source update is list-only; match fetches details
 //!   matrix7_*  design §7.7  failure/cancel/removal and cache age
-//!   matrix8_*  design §7.8  commit-time settings binding
+//!   matrix8_*  design §7.8  commit-time settings and index binding
 //!   matrix9_*  design §7.9  warm/offline reads and request counts
 
 use std::collections::{BTreeMap, VecDeque};
@@ -906,9 +906,7 @@ fn matrix3_new_game_matches_itself_and_duplicate_appids_query_fallback_once() {
 // ---- matrix 4: six states + fallback hidden by publisher match ----------
 
 #[test]
-fn matrix4_six_states_and_disabled_or_incomplete_semantics() {
-    println!("\nM4 six states");
-
+fn matrix4_publisher_and_fallback_statuses() {
     // pending: no record yet.
     let temp = tempfile::tempdir().unwrap();
     let store = SourceStore::open(temp.path()).unwrap();
@@ -1006,7 +1004,7 @@ fn matrix4_six_states_and_disabled_or_incomplete_semantics() {
         FallbackMatchStatus::NoMatch
     );
 
-    // incomplete: partial publisher coverage never queries fallback.
+    // Partial index coverage still allows a confirmed fallback result.
     let temp = tempfile::tempdir().unwrap();
     let store = SourceStore::open(temp.path()).unwrap();
     store
@@ -1018,6 +1016,14 @@ fn matrix4_six_states_and_disabled_or_incomplete_semantics() {
         ))
         .unwrap();
     let fake = Arc::new(FakeFetcher::new());
+    let search = "https://hgamer.tw/zh-CN/search?q=Game";
+    let patch = "https://hgamer.tw/zh-CN/patches/game";
+    fake.push(response(
+        200,
+        &hgamer_search("Game", 1, &[("Game patch", "/zh-CN/patches/game")]),
+        search,
+    ));
+    fake.push(response(200, &hgamer_patch("Game patch", 42), patch));
     let result = run_match(
         &store,
         &rules,
@@ -1028,15 +1034,16 @@ fn matrix4_six_states_and_disabled_or_incomplete_semantics() {
         200,
     )
     .unwrap();
-    assert_eq!(result[0].status, GameMatchStatus::Incomplete);
-    assert_eq!(fake.call_count(), 0);
+    assert_eq!(result[0].status, GameMatchStatus::FallbackMatch);
+    assert_eq!(result[0].candidates[0].source_id, "hgamer");
+    assert_eq!(request_urls(&fake), [search, patch]);
     assert_eq!(
         record(&store, 42).sources["kagura-cn"].status,
         SourceMatchStatus::IndexIncomplete
     );
     assert_eq!(
         record(&store, 42).fallback.unwrap().status,
-        FallbackMatchStatus::NotQueried
+        FallbackMatchStatus::Matched
     );
 
     // disabled fallback: "not found among enabled sources", not HGamer-confirmed.
@@ -1072,9 +1079,7 @@ fn matrix4_six_states_and_disabled_or_incomplete_semantics() {
         FallbackMatchStatus::Disabled
     );
 
-    // network failure path: publisher detail + fallback both fail. The current
-    // engine reports `incomplete` with diagnostics (recorded as a P6 deviation:
-    // `failed` is only produced by migrated records, see p6-acceptance.md).
+    // Failed requests keep diagnostics and project to no match.
     let temp = tempfile::tempdir().unwrap();
     let store = SourceStore::open(temp.path()).unwrap();
     store
@@ -1111,8 +1116,14 @@ fn matrix4_six_states_and_disabled_or_incomplete_semantics() {
         result[0].status,
         result[0].diagnostics.len()
     );
-    assert_eq!(result[0].status, GameMatchStatus::Incomplete);
-    assert!(!result[0].diagnostics.is_empty());
+    assert_eq!(result[0].status, GameMatchStatus::NoMatch);
+    assert!(result[0].candidates.is_empty());
+    for source in ["kagura-cn", "hgamer"] {
+        assert!(result[0]
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.source_id.as_deref() == Some(source)));
+    }
     assert_eq!(
         record(&store, 42).sources["kagura-cn"].status,
         SourceMatchStatus::DetailIncomplete
@@ -1122,7 +1133,7 @@ fn matrix4_six_states_and_disabled_or_incomplete_semantics() {
         FallbackMatchStatus::Failed
     );
 
-    // failed: a current source set whose publisher and fallback attempts failed.
+    // A persisted failed fallback also projects to no match.
     let temp = tempfile::tempdir().unwrap();
     let store = SourceStore::open(temp.path()).unwrap();
     let sources = patchhub_core::sources::Sources::open(temp.path()).unwrap();
@@ -1177,7 +1188,7 @@ fn matrix4_six_states_and_disabled_or_incomplete_semantics() {
         .unwrap();
     assert_eq!(
         game_match_summary(&store, 99).status,
-        GameMatchStatus::Failed
+        GameMatchStatus::NoMatch
     );
 }
 
@@ -1994,6 +2005,96 @@ fn matrix8_match_discards_a_result_when_settings_changed_mid_task() {
     );
     assert_eq!(results[0].status, GameMatchStatus::PublisherMatch);
     assert!(store.load_match(42).unwrap().is_some());
+}
+
+#[test]
+fn matrix8_cancel_or_unsubscribe_during_publisher_query_stops_fallback() {
+    let page = "https://kagurafan.com/article/game/";
+    for cancel_task in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Arc::new(SourceStore::open(temp.path()).unwrap());
+        store
+            .save_index(&index(
+                "kagura-cn",
+                1,
+                true,
+                vec![entry("Game", page, "article")],
+            ))
+            .unwrap();
+        let hooked = HookedFetcher::new();
+        hooked.push(response(200, &article("Game", &[99]), page));
+        let hook_store = Arc::clone(&store);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let hook_cancel = Arc::clone(&cancel);
+        hooked.fire_on_call(0, move || {
+            if cancel_task {
+                hook_cancel.store(true, Ordering::Relaxed);
+            } else {
+                unsubscribe_game(&hook_store, 42, "hgamer");
+            }
+        });
+        let result = match_games(
+            &store,
+            &[kagura_rule(), hgamer_rule()],
+            &Overrides::default(),
+            &[game(42, "Game")],
+            &[],
+            false,
+            &mut hooked_context(&hooked),
+            &cancel,
+            200,
+            |_| {},
+            |_| {},
+        );
+
+        if cancel_task {
+            assert_eq!(result.unwrap_err().to_string(), "task_cancelled");
+        } else {
+            assert_eq!(result.unwrap()[0].status, GameMatchStatus::Pending);
+        }
+        assert_eq!(hooked.call_count(), 1);
+        assert!(store.load_match(42).unwrap().is_none());
+    }
+}
+
+#[test]
+fn matrix8_an_index_published_during_a_detail_query_retires_the_old_result() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Arc::new(SourceStore::open(temp.path()).unwrap());
+    let page = "https://kagurafan.com/article/game/";
+    store
+        .save_index(&index(
+            "kagura-cn",
+            1,
+            true,
+            vec![entry("Game", page, "article")],
+        ))
+        .unwrap();
+    let hooked = HookedFetcher::new();
+    hooked.push(response(200, &article("Game", &[42]), page));
+    let hook_store = Arc::clone(&store);
+    hooked.fire_on_call(0, move || {
+        hook_store
+            .save_index(&index("kagura-cn", 2, true, vec![]))
+            .unwrap();
+    });
+    let result = rematch_game(
+        &store,
+        &[kagura_rule(), hgamer_rule()],
+        &Overrides::default(),
+        &game(42, "Game"),
+        &[],
+        &mut hooked_context(&hooked),
+        &Arc::new(AtomicBool::new(false)),
+        200,
+        |_| {},
+    )
+    .unwrap();
+
+    assert_ne!(result.status, GameMatchStatus::PublisherMatch);
+    assert!(result.candidates.is_empty());
+    assert_eq!(hooked.call_count(), 1);
+    assert!(store.load_match(42).unwrap().is_none());
 }
 
 // ---- matrix 9: warm/offline reads and request counts --------------------

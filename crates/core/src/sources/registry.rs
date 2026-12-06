@@ -681,46 +681,32 @@ impl SourceRegistry {
         self.reload()
     }
 
-    /// Candidates persisted by the last match task: publisher source candidates
-    /// first; when no publisher source confirmed a match, the positive fallback
-    /// (HGamer) result is appended.
+    /// Current match candidates used by the patch and selection projections.
     pub fn cached_candidates(&self, game: &GameQuery) -> Vec<SourceCandidate> {
         let Some(record) = self.match_record(game.appid) else {
             return Vec::new();
         };
-        let mut candidates = Vec::new();
-        let mut publisher_matched = false;
-        for (source_id, source) in &record.sources {
-            let Some(rule) = self.rules.iter().find(|rule| rule.id == *source_id) else {
-                continue;
-            };
-            if !rule.enabled || !self.game_subscribed(game.appid, &rule.id) {
-                continue;
-            }
-            if source.status == SourceMatchStatus::Matched {
-                publisher_matched = true;
-            }
-            candidates.extend(source.candidates.iter().cloned());
-        }
-        if !publisher_matched {
-            if let Some(fallback) = &record.fallback {
-                let fallback_active = self.rules.iter().any(|rule| {
-                    rule.role == SourceRole::FallbackIndexer
-                        && rule.enabled
-                        && self.game_subscribed(game.appid, &rule.id)
-                });
-                if matches!(
-                    fallback.status,
-                    FallbackMatchStatus::Matched | FallbackMatchStatus::Incomplete
-                ) && fallback_active
-                {
-                    candidates.extend(fallback.candidates.iter().cloned());
-                }
-            }
-        }
+        // Manual selection also uses the other variants of a matched publisher.
+        let candidates = if record.status == GameMatchStatus::PublisherMatch {
+            record
+                .sources
+                .values()
+                .filter(|source| source.status == SourceMatchStatus::Matched)
+                .flat_map(|source| source.candidates.iter().cloned())
+                .collect()
+        } else {
+            matching::projected_candidates(&record, record.status)
+        };
         let mut seen = HashSet::new();
         candidates
             .into_iter()
+            .filter(|candidate| {
+                self.rules.iter().any(|rule| {
+                    rule.id == candidate.source_id
+                        && rule.enabled
+                        && self.game_subscribed(game.appid, &rule.id)
+                })
+            })
             .filter(|candidate| seen.insert(candidate.candidate_id.clone()))
             .collect()
     }

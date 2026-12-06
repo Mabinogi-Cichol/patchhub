@@ -25,7 +25,6 @@ pub(super) fn decide_fallback(
     fallback_rules: &[&SourceRule],
     script_sources: &BTreeMap<String, String>,
     has_publisher_sources: bool,
-    coverage_complete: bool,
     publisher_matched: bool,
     force: bool,
     ctx: &mut RequestContext,
@@ -80,16 +79,6 @@ pub(super) fn decide_fallback(
         }) {
             return Ok(Some(existing.clone()));
         }
-    }
-    if !coverage_complete {
-        if let Some(existing) = existing.filter(|existing| is_terminal(existing.status)) {
-            return Ok(Some(existing.clone()));
-        }
-        return Ok(record(
-            FallbackMatchStatus::NotQueried,
-            Vec::new(),
-            Vec::new(),
-        ));
     }
     let mut candidates = Vec::new();
     let mut diagnostics = Vec::new();

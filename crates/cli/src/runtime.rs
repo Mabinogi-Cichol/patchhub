@@ -1329,7 +1329,15 @@ mod sources_tests {
     fn scan_reads_the_persisted_match_summary() {
         let temp = tempfile::tempdir().unwrap();
         let state = temp.path().join("state");
-        save_match_record(&state, 42, Some(sources::FallbackMatchStatus::NoMatch));
+        save_match_record(&state, 42, Some(sources::FallbackMatchStatus::Failed));
+        let store = sources::store::SourceStore::open(&state).unwrap();
+        let mut record = store.load_match(42).unwrap().unwrap();
+        record.fallback.as_mut().unwrap().diagnostics = vec![sources::model::Diagnostic {
+            source_id: Some("hgamer".into()),
+            code: "discovery_network_error".into(),
+            detail: None,
+        }];
+        store.save_match(&record).unwrap();
         let params = HostParams {
             host: test_host(vec![fixture_root(temp.path())], Some(state)),
         };
@@ -1348,7 +1356,15 @@ mod sources_tests {
         assert_eq!(focused["settings_revision"], result["settings_revision"]);
         assert_eq!(result["pending_match_instances"], json!([]));
         assert_eq!(result["installs"][0]["discovery"]["status"], "no_match");
-        assert!(result["installs"][0]["discovery"]["candidates"].is_array());
+        assert_eq!(instance["discovery"]["candidates"], json!([]));
+        assert_eq!(
+            instance["discovery"]["diagnostics"][0]["source_id"],
+            "hgamer"
+        );
+        assert_eq!(
+            instance["discovery"]["diagnostics"][0]["code"],
+            "discovery_network_error"
+        );
         assert_eq!(
             result["sources"].as_array().unwrap().len(),
             bundled_rules().sources.len()
