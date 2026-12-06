@@ -859,3 +859,33 @@ P7 保持施工中：Windows 原生桌面界面的实际导入/取消/重启，D
   - `npm run typecheck` 与 `npm test -w apps/decky`：**112 passed**（含 `discovery.test.ts` 新增用例）。
   - `flutter test --no-pub test/library_presentation_test.dart`：**10 passed**（含 `candidateConditions` 名称与已安装/未检测到安装用例）。
   - 实机与真实 Steam 库界面展示：待验收。
+# 2026-12-06：Kagura 海外年龄确认自动化
+
+- 用户要求 Kagura 海外来源在无感更新和单游戏查询中由 Lua 自动完成年龄确认。本轮沿用既有来源任务浏览器通道，Lua 指定 Yes 按钮并等待确认页结束；Windows WebView 与 Decky BrowserView 提供通用 `CLICK` 请求，整库与单游戏匹配任务也可接收浏览器请求。现有 `fix-plan.md` 已同步用户修订。
+- 已在公开站点的页面中确认 Age Gate 表单为 `form.age-gate__form`，Yes 按钮为 `button.age-gate__submit--yes`。官方 Age Gate 3.7.3 代码显示按钮点击会触发站点 JavaScript 请求并在浏览器内保存确认结果，因此 Lua 调用通用点击请求并在同一会话继续读取页面。
+- Rust `browser_source_update` 7 项通过，包含来源目录和单游戏详情的年龄确认链路；Decky 浏览器、来源任务与桥接 43 项通过；Windows `core_task_test.dart` 21 项通过；相关 Dart 静态分析通过。Windows 原生集成探针两次在 Flutter 调试连接建立前退出，真实站点的新版自动确认链路尚未验收。
+- 代码待最终复核与提交，现有本地分支为 `fix/kagura-age-gate`。
+- 范围复核：`patchmoe.lua` 的 Lua 表单提交用于语言切换；其年龄页分支只报告 `source_age_verification_required`，没有提交年龄确认。Kagura 站点年龄确认由页面 JavaScript 写入浏览器 Cookie，因此现有 `browser_form` 无法替代浏览器中的按钮提交。保留 Lua 发起的通用 `CLICK` 和匹配任务浏览器传输；未增加站点专用宿主处理。
+- 复核后 `./scripts/cargo.ps1 fmt --all -- --check`、Core/CLI Clippy `-D warnings`、Core 浏览器来源测试 7 项、CLI 浏览器往返 1 项、Decky 后端 43 项均通过。Windows `core_task_test.dart` 新增的两个匹配任务测试通过；全文件 20 项通过、1 项既有 `terminal_nonzero` 测试在本轮运行中收到子进程退出码 `-1073741816` 而非预期 `7`，需另行确认环境原因。
+
+## 2026-12-06：先提交通用能力，再接入两个来源
+
+- 通用浏览器点击和匹配任务浏览器通道已独立提交为 `aaf608b`。提交前重跑 CLI 浏览器往返通过。
+- Patchmoe 公开入口在新会话返回年龄页，正向选择是 `.agecheck a[href="?flag=1"]`。使用隔离 Cookie 请求确认链接得到 302 回首页，同一会话的首页随后返回语言表单。
+- 精简审阅与调整：Patchmoe 确认控件为普通链接，已移除对 `ctx.browser_click` 的依赖，改为识别 `.agecheck a[href="?flag=1"]` 后直接调用既有 `ctx.browser_get` 导航确认（仅尝试一次，避免重复提交死循环），随后沿用原有三语言查询；Kagura 海外保留通用 `CLICK` 路径。`./scripts/cargo.ps1 test --locked -p patchhub-core --test browser_source_update` 8 项全部通过。
+- Kagura 海外核实：直接 `curl` 与内置浏览器访问 `https://www.kaguragames.com/patch/` 均返回 HTTP 403 / Cloudflare 安全验证（已按规范停止，未绕过），印证匹配任务开放浏览器通道确有必要；结合 Age Gate 3.7.3 JavaScript 模式（拦截提交并通过 REST/JS 写入 Cookie、原地撤除遮罩），保留通用 `CLICK` 仍比在 Lua 硬拼内部接口更稳妥，真实站点实机链路待在用户环境验收。
+
+# 2026-12-06：Kagura 年龄确认识别修正与真实链路验收
+
+- 真实站点观察（Edge 158 + CDP，系统中文环境；只观察站点既有行为，不绕过任何验证）：
+  - 直连 `https://www.kaguragames.com/patch/` 返回 `HTTP 403` + `Cf-Mitigated: challenge`，页面为 `<title>请稍候…</title>` 与「正在进行安全验证」；真实 Chromium 前台约 5 秒自动通过安全检查，无需人工点击。
+  - 通过后标题为 `Age Verification - Kagura Games`，服务端渲染 `form.age-gate__form`（`method=post`、无 `action`），隐藏字段为 `age_gate[age]`（加密值）、`age_gate[nonce]`、`_wp_http_referer`、`age_gate[lang]`、`age_gate[confirm]`，另勾选 `age_gate[remember]=1`；Yes 为 `<button type="submit" class="age-gate__submit age-gate__submit--yes">`。站点加载 `age-gate` 3.7.3 的 `all.js`/`age-gate.js`，与插件源码一致。
+  - 点击 Yes：插件 JS 先 `preventDefault`，再向 `https://www.kaguragames.com/wp-json/age-gate/v3/check?...` 发 XHR **GET**，响应 `200` 后写入 `age_gate=18` Cookie 并**原地撤除遮罩**；URL 不变、无整页导航或表单提交，遮罩约 0.65 秒后消失，点击瞬间的同步快照仍是含遮罩的旧 DOM。
+  - 页面始终在 `<template id="tmpl-age-gate">` 内保留同一套遮罩与按钮标记；确认后 DOM 只剩模板副本。
+  - Patchmoe 复核：新会话访问 `https://www.patch.moe/` 返回 `.agecheck` 年龄页（`<a href="?flag=1">YES</a>`），导航到 `?flag=1` 直接得到首页与三语言表单（`action="/"`、`method=post`、隐藏 `lang`）；浏览器内 POST `lang=en|cn|tw` 均返回 `200` 与对应语言列表，无 Cloudflare 挑战、无重定向。
+- 修正 `kagura-en.lua` 识别缺陷：原判断是「年龄文案 + 任意 `form.age-gate__form`」，而 Rust 侧 `scraper` 会遍历 `<template>` 内部节点，因此确认成功后和已确认的详情页都会被继续判成年龄页。实测后果是更新在 `CLICK` 后无限快照不结束、单游戏匹配对无遮罩详情页发起点击并因目标不存在失败。现改为只认页面实际渲染的遮罩 `body > .age-gate__wrapper`（模板副本不计），并补上中文挑战页 `<title>请稍候`；Cloudflare 分支仍只在不需要人工操作时继续等待。
+- 判断可用性用真实快照验证：受限页（`body > .age-gate__wrapper` = 1）判为受限；点击后的确认快照与已确认详情页（仅模板副本，`body > .age-gate__wrapper` = 0）不再受限；旧判断对后两者仍返回受限。
+- 回归测试：`browser_source_update.rs` 的 Kagura 夹具改为真实结构（`body > .age-gate__wrapper` 遮罩 + `tmpl-age-gate` 模板副本）。把 Lua 临时回退为旧判断后 `kagura_overseas_submits_age_gate_before_reading_the_index` 与 `kagura_overseas_submits_age_gate_during_one_game_match` 失败；改回新判断后 8 项全部通过。
+- Windows 原生集成验收（`flutter test integration_test/source_browser_test.dart -d windows`，真实 WebView2 + 真实站点）：新增 Kagura 用例后两条用例通过。Kagura 实机顺序为 `GET /patch/ 403` → 多次 `SNAPSHOT`（Cloudflare 等待）→ `SNAPSHOT 200`（年龄页）→ `CLICK 200` → `SNAPSHOT 200`（遮罩撤除）→ 目录 12 页分页 → 单游戏 `rematch_game` 抓取 `/product/imperial-knights-patch/`。目录 `complete=true`、232 条；匹配记录 `detail_pages` 非空、无 `source_browser_*`/`source_http_*` 诊断，状态 `detail_incomplete` 属既有身份判定范围（该站产品页不含 Steam AppID 链接）。
+- 其他验证：`./scripts/cargo.ps1 fmt --all -- --check` 通过；`clippy -p patchhub-core -p patchhub-cli --all-targets -D warnings` 通过；`browser_source_update` 8 项通过；`script_sources_smoke` 3 项通过。Decky 后端本轮未改 Python，未重跑（当前 Windows 与 WSL 环境均无 pytest）。
+- 待办：等用户确认后再按 Lua/测试/文档拆分本地提交；Decky 实机链路仍按原计划「WSL 已验证，待实机终验」。
