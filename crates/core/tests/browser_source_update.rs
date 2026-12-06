@@ -9,11 +9,17 @@ use patchhub_core::{
     },
 };
 use std::{
+    fs,
     sync::{atomic::AtomicBool, Arc},
     time::Duration,
 };
 
 const URL: &str = "https://www.patch.moe/?flag=1";
+const KAGURA_PATCH: &str = "https://www.kaguragames.com/patch/";
+const KAGURA_CATEGORY: &str = "https://www.kaguragames.com/product-category/patches/patch/";
+const KAGURA_PRODUCT: &str = r#"<article class="product type-product">
+    <a href="/product/game/"><h2 class="woocommerce-loop-product__title">Game</h2></a>
+</article>"#;
 const ROOT: &str = r#"<form name="form_en" method="post" action="/"><input name="lang" value="en"></form>
 <form name="form_zh_tw" method="post" action="/"><input name="lang" value="zh"></form>
 <form name="form_zh_cn" method="post" action="/"><input name="lang" value="cn"></form>"#;
@@ -45,11 +51,11 @@ fn browser_context(pages: Vec<BrowserResponse>) -> RequestContext {
     ctx.set_browser_transport(Box::new(BrowserFetcher::new(pages)));
     ctx
 }
-fn rule(s: &Sources) -> SourceRule {
+fn rule(s: &Sources, id: &str) -> SourceRule {
     s.registry()
         .rules()
         .iter()
-        .find(|r| r.id == "patchmoe")
+        .find(|r| r.id == id)
         .unwrap()
         .clone()
 }
@@ -68,7 +74,7 @@ fn captured_three_language_pages_use_real_lua_update_matching_and_zip_resolution
                 .unwrap()
                 .rule
         } else {
-            rule(&s)
+            rule(&s, "patchmoe")
         };
         let source_id = rule.id.clone();
         let mut pages = vec![
@@ -145,7 +151,7 @@ fn captured_three_language_pages_use_real_lua_update_matching_and_zip_resolution
 fn verification_and_age_pages_record_attempt_without_publishing_empty_index() {
     for (text,code) in [("<title>One moment, please...</title>Please wait while your request is being verified...","source_browser_verification_required"),
         ("<h1>Age Verification</h1>Are you 18 years or older?","source_age_verification_required")] {
-        let dir=tempfile::tempdir().unwrap();let s=Sources::open(dir.path()).unwrap();let rule=rule(&s);
+        let dir=tempfile::tempdir().unwrap();let s=Sources::open(dir.path()).unwrap();let rule=rule(&s, "patchmoe");
         let result=update::update_source(s.store(),&rule,true,&mut context(vec![response(URL,"GET",None,text)]),&cancel(),|_|{}).unwrap();
         assert!(!result.complete);assert_eq!(result.status.code,code);assert!(result.status.checked_at>0);
         assert!(s.store().load_index("patchmoe").unwrap().is_none());
@@ -159,7 +165,7 @@ fn verification_and_age_pages_record_attempt_without_publishing_empty_index() {
 fn browser_response_must_match_lua_request() {
     let dir = tempfile::tempdir().unwrap();
     let s = Sources::open(dir.path()).unwrap();
-    let rule = rule(&s);
+    let rule = rule(&s, "patchmoe");
     let pages = vec![
         response(URL, "GET", None, ROOT),
         response(
@@ -180,4 +186,76 @@ fn browser_response_must_match_lua_request() {
     .unwrap();
     assert!(!result.complete);
     assert!(s.store().load_index("patchmoe").unwrap().is_none());
+}
+
+#[test]
+fn kagura_overseas_resumes_index_in_same_browser_after_security_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Sources::open(dir.path()).unwrap();
+    let rule = rule(&s, "kagura-en");
+    let mut denied = response(KAGURA_PATCH, "GET", None, "error code: 1010");
+    denied.status = 403;
+    let mut ctx = context(vec![denied]);
+    ctx.set_browser_transport(Box::new(BrowserFetcher::new(vec![
+        response(KAGURA_PATCH, "GET", None, "正在进行安全验证"),
+        response(KAGURA_PATCH, "SNAPSHOT", None, KAGURA_PRODUCT),
+        response(KAGURA_CATEGORY, "GET", None, KAGURA_PRODUCT),
+    ])));
+
+    let result =
+        update::update_source(s.store(), &rule, true, &mut ctx, &cancel(), |_| {}).unwrap();
+    assert!(result.complete);
+    assert_eq!(result.status.code, "source_refreshed");
+    assert_eq!(result.status.entry_count, 1);
+}
+
+#[test]
+fn kagura_overseas_reports_verification_prompts_and_preserves_published_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Sources::open(dir.path()).unwrap();
+    let rule = rule(&s, "kagura-en");
+    let mut ctx = context(vec![
+        response(KAGURA_PATCH, "GET", None, KAGURA_PRODUCT),
+        response(KAGURA_CATEGORY, "GET", None, KAGURA_PRODUCT),
+    ]);
+    assert!(
+        update::update_source(s.store(), &rule, true, &mut ctx, &cancel(), |_| {})
+            .unwrap()
+            .complete
+    );
+    let published = fs::read(s.store().paths().index(&rule.id)).unwrap();
+
+    for (browser_page, expected) in [
+        (None, "source_browser_verification_required"),
+        (
+            Some("Are you over 18 years of age?"),
+            "source_age_verification_required",
+        ),
+        (
+            Some("Verify you are human by completing the action below"),
+            "source_browser_verification_required",
+        ),
+    ] {
+        let mut ctx = context(vec![response(
+            KAGURA_PATCH,
+            "GET",
+            None,
+            "<title>Just a moment...</title>",
+        )]);
+        if let Some(page) = browser_page {
+            ctx.set_browser_transport(Box::new(BrowserFetcher::new(vec![response(
+                KAGURA_PATCH,
+                "GET",
+                None,
+                page,
+            )])));
+        }
+        let result =
+            update::update_source(s.store(), &rule, true, &mut ctx, &cancel(), |_| {}).unwrap();
+        assert_eq!(result.status.code, expected);
+        assert_eq!(
+            fs::read(s.store().paths().index(&rule.id)).unwrap(),
+            published
+        );
+    }
 }

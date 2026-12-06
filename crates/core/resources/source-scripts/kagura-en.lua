@@ -1,6 +1,27 @@
+local BROWSER_VERIFICATION = "source_browser_verification_required"
+local AGE_VERIFICATION = "source_age_verification_required"
+
+local function verification(page)
+    local text = page:lower()
+    if text:find("are you over 18 years of age?", 1, true) then
+        return AGE_VERIFICATION, false
+    end
+    if text:find("verify you are human by completing the action below", 1, true)
+        or text:find("请完成以下操作以验证您是真人", 1, true) then
+        return BROWSER_VERIFICATION, false
+    end
+    if text:find("<title>just a moment", 1, true)
+        or text:find("performing security verification", 1, true)
+        or text:find("verifying you are human. this may take a few seconds", 1, true)
+        or text:find("正在进行安全验证", 1, true) then
+        return BROWSER_VERIFICATION, true
+    end
+end
+
 -- Shared text/DOM helpers. No site routing or host permissions live here.
 local function library(ctx, rule)
     local u = {}
+    local browser = false
     function u.walk(node)
         local nodes = {node}
         for _, child in ipairs(node:select("*")) do nodes[#nodes + 1] = child end
@@ -79,13 +100,27 @@ local function library(ctx, rule)
         end)
     end
     function u.fetch(url, validators)
-        local response = ctx.get(url, validators)
+        local response = browser and ctx.browser_get(url) or ctx.get(url, validators)
+        local reason, waiting = verification(response.text)
+        if not browser and ctx.browser_available and (reason or response.status == 403) then
+            browser = true
+            response = ctx.browser_get(url)
+            reason, waiting = verification(response.text)
+        end
+        while browser and waiting do
+            ctx.check_cancel()
+            response = ctx.browser_snapshot(response.url)
+            reason, waiting = verification(response.text)
+        end
+        if reason then error(reason, 0) end
         if response.status ~= 200 then error("source_http_" .. response.status, 0) end
         return ctx.html(response.text), response.url ~= "" and response.url or url, response
     end
     function u.diagnostic(failure)
         local detail = tostring(failure)
-        local code = detail:match("(source_http_%d+)") or "source_refresh_failed"
+        local code = detail == BROWSER_VERIFICATION and BROWSER_VERIFICATION
+            or detail == AGE_VERIFICATION and AGE_VERIFICATION
+            or detail:match("(source_http_%d+)") or "source_refresh_failed"
         return {code = code, detail = detail}
     end
     function u.failed_index(failure)
