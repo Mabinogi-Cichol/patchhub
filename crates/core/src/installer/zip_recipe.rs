@@ -2,6 +2,7 @@
 use super::{invalid, Result};
 use crate::operation;
 use std::{
+    collections::HashSet,
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom},
     path::Path,
@@ -384,35 +385,62 @@ pub fn plan(zip: &mut Archive, root: &Path, cancel: &AtomicBool) -> Result<Vec<M
     if members.is_empty() {
         return Err(invalid("empty_recipe"));
     }
-    strip_wrapped_pac(&mut members, root);
+    strip_wrapper(&mut members, root, cancel)?;
     Ok(members)
 }
 
-fn strip_wrapped_pac(members: &mut [Member], root: &Path) {
-    let wrapper = members[0].destination.split_inclusive('/').next().unwrap();
-    let mut replaces_existing = false;
-    for member in members.iter() {
-        let Some(path) = member.destination.strip_prefix(wrapper) else {
-            return;
-        };
-        let Some(name) = path.strip_prefix("pac/") else {
-            return;
-        };
-        if name.contains('/')
-            || !Path::new(name)
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("ypf"))
-        {
-            return;
-        }
-        replaces_existing = replaces_existing || root.join(path).is_file();
+fn strip_wrapper(members: &mut [Member], root: &Path, cancel: &AtomicBool) -> Result<()> {
+    let first = &members[0].destination;
+    let common_boundaries = first
+        .match_indices('/')
+        .map(|(index, _)| index + 1)
+        .take_while(|&offset| {
+            members
+                .iter()
+                .all(|member| member.destination.starts_with(&first[..offset]))
+        });
+    let mut offsets = common_boundaries.peekable();
+    if offsets.peek().is_none() {
+        return Ok(());
     }
-    if replaces_existing {
-        let wrapper_len = wrapper.len();
+
+    // Prefer the layout closest to the ZIP when multiple prefixes match the game.
+    let mut matched_offset = 0;
+    'offsets: for offset in std::iter::once(0).chain(offsets) {
+        let paths = members.iter().map(|member| &member.destination[offset..]);
+        if !paths.clone().all(|path| relative(path).is_ok()) {
+            continue;
+        }
+        let mut checked = HashSet::new();
+        for path in paths {
+            operation::check()?;
+            if cancel.load(Ordering::Relaxed) {
+                return Err(invalid("cancelled"));
+            }
+            let (name, directory) = path
+                .split_once('/')
+                .map_or((path, false), |(name, _)| (name, true));
+            if !checked.insert((name, directory)) {
+                continue;
+            }
+            let target = root.join(name);
+            if (if directory {
+                target.is_dir()
+            } else {
+                target.is_file()
+            }) && no_links(&target)
+            {
+                matched_offset = offset;
+                break 'offsets;
+            }
+        }
+    }
+    if matched_offset != 0 {
         for member in members {
-            member.destination.replace_range(..wrapper_len, "");
+            member.destination.replace_range(..matched_offset, "");
         }
     }
+    Ok(())
 }
 
 /// `no_links` port: true when neither `path` nor any ancestor is a symlink /
@@ -448,31 +476,60 @@ mod tests {
     use zip::{write::SimpleFileOptions, ZipWriter};
 
     #[test]
-    fn preserves_wrapped_pac_without_an_overwrite_or_with_other_files() {
+    fn unwraps_to_the_first_matching_game_directory_or_file() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("game");
-        fs::create_dir_all(root.join("pac")).unwrap();
-        fs::write(root.join("pac/base.ypf"), b"YPF\0old").unwrap();
-        for names in [
-            &["wrapper/pac/new.ypf"][..],
-            &["wrapper/pac/base.ypf", "wrapper/readme.txt"],
-            &["wrapper/pac/base.ypf", "other/pac/new.ypf"],
-            &["pac/base.ypf", "pac/new.ypf"],
-        ] {
+        fs::create_dir_all(root.join("assets/textures")).unwrap();
+        fs::write(root.join("assets/textures/base.bin"), b"old").unwrap();
+        fs::create_dir_all(root.join("mods/assets/textures")).unwrap();
+        fs::write(root.join("mods/assets/textures/base.bin"), b"mod").unwrap();
+        fs::write(root.join("settings.ini"), b"old").unwrap();
+
+        let cases: &[(&[&str], &[&str])] = &[
+            (
+                &[
+                    "outer/inner/assets/textures/new.bin",
+                    "outer/inner/data/new.dat",
+                    "outer/inner/readme.txt",
+                ],
+                &["assets/textures/new.bin", "data/new.dat", "readme.txt"],
+            ),
+            (
+                &["outer/inner/unmatched/new.bin"],
+                &["outer/inner/unmatched/new.bin"],
+            ),
+            (&["outer/inner/settings.ini"], &["settings.ini"]),
+            (
+                &["wrapper/assets/textures/base.bin", "other/assets/new.bin"],
+                &["wrapper/assets/textures/base.bin", "other/assets/new.bin"],
+            ),
+            (
+                &["assets/textures/base.bin", "assets/new.bin"],
+                &["assets/textures/base.bin", "assets/new.bin"],
+            ),
+            (
+                &["mods/assets/textures/base.bin", "mods/assets/new.bin"],
+                &["mods/assets/textures/base.bin", "mods/assets/new.bin"],
+            ),
+        ];
+        for &(names, expected) in cases {
             let path = temp.path().join("input.zip");
             let mut writer = ZipWriter::new(File::create(&path).unwrap());
             for name in names {
                 writer
                     .start_file(*name, SimpleFileOptions::default())
                     .unwrap();
-                writer.write_all(b"YPF\0new").unwrap();
+                writer.write_all(b"new").unwrap();
             }
             writer.finish().unwrap();
             let members = plan(&mut open(&path).unwrap(), &root, &AtomicBool::new(false)).unwrap();
-            assert!(members
-                .iter()
-                .map(|m| m.destination.as_str())
-                .eq(names.iter().copied()));
+            assert!(
+                members
+                    .iter()
+                    .map(|m| m.destination.as_str())
+                    .eq(expected.iter().copied()),
+                "{names:?}"
+            );
         }
     }
 
