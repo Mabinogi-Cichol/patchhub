@@ -1,20 +1,24 @@
 local BROWSER_VERIFICATION = "source_browser_verification_required"
 local AGE_VERIFICATION = "source_age_verification_required"
+-- The page keeps an inert copy of the dialog in a template; only a rendered overlay covers the page.
+local AGE_GATE = "body > .age-gate__wrapper"
+local AGE_CONFIRM = "form.age-gate__form button.age-gate__submit--yes"
 
-local function verification(page)
+local function verification(ctx, page)
     local text = page:lower()
-    if text:find("are you over 18 years of age?", 1, true) then
-        return AGE_VERIFICATION, false
-    end
     if text:find("verify you are human by completing the action below", 1, true)
         or text:find("请完成以下操作以验证您是真人", 1, true) then
         return BROWSER_VERIFICATION, false
     end
     if text:find("<title>just a moment", 1, true)
+        or text:find("<title>请稍候", 1, true)
         or text:find("performing security verification", 1, true)
         or text:find("verifying you are human. this may take a few seconds", 1, true)
         or text:find("正在进行安全验证", 1, true) then
         return BROWSER_VERIFICATION, true
+    end
+    if #ctx.html(page):select(AGE_GATE) > 0 then
+        return AGE_VERIFICATION, false
     end
 end
 
@@ -101,16 +105,31 @@ local function library(ctx, rule)
     end
     function u.fetch(url, validators)
         local response = browser and ctx.browser_get(url) or ctx.get(url, validators)
-        local reason, waiting = verification(response.text)
+        local reason, waiting = verification(ctx, response.text)
         if not browser and ctx.browser_available and (reason or response.status == 403) then
             browser = true
             response = ctx.browser_get(url)
-            reason, waiting = verification(response.text)
+            reason, waiting = verification(ctx, response.text)
         end
-        while browser and waiting do
+        local age_submitted = false
+        while browser and reason do
+            if reason == AGE_VERIFICATION then
+                local root = ctx.html(response.text)
+                if #root:select(AGE_CONFIRM) == 0 then break end
+                for _, errors in ipairs(root:select(".age-gate__errors")) do
+                    if errors:text() ~= "" then error(AGE_VERIFICATION, 0) end
+                end
+            elseif not waiting then
+                break
+            end
             ctx.check_cancel()
-            response = ctx.browser_snapshot(response.url)
-            reason, waiting = verification(response.text)
+            if reason == AGE_VERIFICATION and not age_submitted then
+                response = ctx.browser_click(response.url, AGE_CONFIRM)
+                age_submitted = true
+            else
+                response = ctx.browser_snapshot(response.url)
+            end
+            reason, waiting = verification(ctx, response.text)
         end
         if reason then error(reason, 0) end
         if response.status ~= 200 then error("source_http_" .. response.status, 0) end

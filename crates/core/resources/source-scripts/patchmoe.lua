@@ -162,14 +162,18 @@ local function library(ctx, rule)
     return u
 end
 
+local BROWSER_VERIFICATION = "source_browser_verification_required"
+local AGE_VERIFICATION = "source_age_verification_required"
+local AGE_CONFIRM = '.agecheck a[href="?flag=1"]'
+
 local function verification(page)
     local text = page:lower()
     if text:find("please wait while your request is being verified", 1, true)
         or text:find("正在验证您的请求", 1, true) then
-        return "source_browser_verification_required"
+        return BROWSER_VERIFICATION
     end
     if text:find("age verification", 1, true) and text:find("18 years", 1, true) then
-        return "source_age_verification_required"
+        return AGE_VERIFICATION
     end
 end
 
@@ -275,12 +279,26 @@ return {
     collect_index = function(ctx, rule, previous)
         local result = collect_index(ctx, rule, previous, ctx.get, ctx.form)
         local diagnostic = result.diagnostics and result.diagnostics[1]
-        if ctx.browser_available and diagnostic and diagnostic.code == "source_browser_verification_required" then
+        if ctx.browser_available and diagnostic
+            and (diagnostic.code == BROWSER_VERIFICATION or diagnostic.code == AGE_VERIFICATION) then
             local function browser_page(url)
                 local response = ctx.browser_get(url)
-                while verification(response.text) == "source_browser_verification_required" do
+                local age_submitted = false
+                local blocked = verification(response.text)
+                while blocked do
                     ctx.check_cancel()
-                    response = ctx.browser_snapshot(response.url)
+                    if blocked == AGE_VERIFICATION then
+                        if age_submitted then break end
+                        local confirm = ctx.html(response.text):select(AGE_CONFIRM)[1]
+                        local href = confirm and confirm:attr("href") or ""
+                        if href == "" then break end
+                        local base = response.url ~= "" and response.url or url
+                        response = ctx.browser_get(ctx.url_join(base, href))
+                        age_submitted = true
+                    else
+                        response = ctx.browser_snapshot(response.url)
+                    end
+                    blocked = verification(response.text)
                 end
                 return response
             end
