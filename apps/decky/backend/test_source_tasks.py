@@ -263,7 +263,9 @@ class SourceTasksRpcTests(unittest.IsolatedAsyncioTestCase):
                 raise AssertionError(method)
 
             async def _call(self, method, params, on_event=None, cancel=None,
-                            controlled=None, request_id=None):
+                            controlled=None, request_id=None, browser_request=None):
+                if not callable(browser_request):
+                    raise AssertionError("match tasks require a browser callback")
                 self.stream_calls.append((method, params))
                 while not self.gate.is_set():
                     if cancel is not None and cancel.is_set():
