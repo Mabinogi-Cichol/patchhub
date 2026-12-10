@@ -245,8 +245,8 @@ function rowAction(source: SourceSummary) {
       @after-enter="focusDrawer"
       @after-leave="restoreDrawerFocus"
     >
-      <section v-if="managed" class="source-panel">
-        <div class="panel-head">
+      <section v-if="managed" class="drawer-panel">
+        <div class="panel-head top">
           <div>
             <h3 id="source-drawer-title">{{ managed.name }}</h3>
             <p class="muted small">
@@ -309,7 +309,7 @@ function rowAction(source: SourceSummary) {
             {{ settingBusy ? '正在保存' : '保存设置' }}
           </button>
         </div>
-        <div class="stack drawer-actions">
+        <div class="stack">
           <div class="action-row">
             <button v-if="managed.script" ref="scriptButton" class="btn" :disabled="settingBusy" @click="script(managed, $event)">
               <RemoteIcon name="code" />{{ managed.origin === 'builtin' ? '查看脚本' : '编辑脚本' }}
@@ -328,8 +328,8 @@ function rowAction(source: SourceSummary) {
       </section>
     </NDrawer>
     <NModal v-model:show="deleting" :mask-closable="!settingBusy" :close-on-esc="!settingBusy" @after-enter="cancelDelete?.focus()" @after-leave="focusAfterDelete">
-      <div class="confirm stack" role="alertdialog" aria-modal="true" aria-labelledby="delete-title" aria-describedby="delete-detail">
-        <div class="panel-head">
+      <div class="confirm box overlay-panel stack" role="alertdialog" aria-modal="true" aria-labelledby="delete-title" aria-describedby="delete-detail">
+        <div class="panel-head top">
           <h3 id="delete-title">删除「{{ deleteTarget }}」？</h3>
           <button class="btn icon-btn ghost" tabindex="0" aria-label="关闭删除确认" :disabled="settingBusy" @click="deleting = false">
             <RemoteIcon name="close" />
@@ -455,22 +455,10 @@ function rowAction(source: SourceSummary) {
 }
 :global(.source-drawer.n-drawer) {
   --source-drawer-width: min(100%, 390px);
-  border: 1px solid var(--line);
-  border-radius: 0;
-  box-shadow: 0 16px 44px #08091299;
-}
-.source-panel {
-  padding: 19px;
-}
-.source-panel .panel-head {
-  align-items: flex-start;
 }
 .source-info {
   padding: 13px;
   overflow-wrap: anywhere;
-}
-.source-info p {
-  margin: 0;
 }
 .label .field {
   width: 100%;
@@ -524,24 +512,12 @@ function rowAction(source: SourceSummary) {
   background: #b6bfd2;
   transform: none;
 }
-.drawer-actions {
-  margin-top: 15px;
-}
 .confirm {
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 13px;
-  padding: 19px;
   width: min(370px,calc(100vw - 36px));
   max-height: calc(100dvh - 18px);
-  overflow: auto;
-  box-shadow: 0 16px 44px #08091299;
 }
 .confirm h3,.confirm p {
   margin: 0;
-}
-.confirm .panel-head {
-  align-items: flex-start;
 }
 @media(max-width:790px) {
   .source-row {
@@ -568,9 +544,6 @@ function rowAction(source: SourceSummary) {
     --source-drawer-width: 100%;
     border-radius: 10px 0 0 10px;
   }
-  .source-panel {
-    padding: 13px;
-  }
   .source-actions {
     max-width: 110px;
   }
@@ -581,7 +554,6 @@ function rowAction(source: SourceSummary) {
     margin-inline-start: 0;
   }
   .confirm {
-    padding: 13px;
     width: min(370px,calc(100vw - 18px));
   }
 }

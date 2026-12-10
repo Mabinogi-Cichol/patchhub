@@ -1,18 +1,8 @@
 <script setup lang="ts">
-import {
-  computed,
-  nextTick,
-  onMounted,
-  onUnmounted,
-  ref,
-  shallowRef,
-  useId,
-  watch,
-} from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, useId, watch } from 'vue'
 import { darkTheme, NConfigProvider, NDrawer } from 'naive-ui'
 import type { SourceSummary } from '../../../packages/contracts/generated/protocol'
-import { createRemoteApi, errorText, HttpError } from './remote-api'
-import type { RemoteApi } from './remote-api'
+import { createRemoteApi, errorText, HttpError, type RemoteApi } from './remote-api'
 import { themeOverrides } from './theme'
 import InstallView from './install/InstallView.vue'
 import SourcesView from './sources/SourcesView.vue'
@@ -40,17 +30,20 @@ const session = shallowRef<{ api: RemoteApi; sources: SourceSummary[] }>()
 let pendingConnection: RemoteApi | undefined
 
 const menuItems = [
-  { page: 'install', icon: 'grid', label: '安装补丁' },
-  { page: 'sources', icon: 'list', label: '订阅源' },
+  {
+    page: 'install',
+    icon: 'grid',
+    label: '安装补丁',
+    detail: '从宿主的 Steam 游戏库选择安装目标。',
+  },
+  {
+    page: 'sources',
+    icon: 'list',
+    label: '订阅源',
+    detail: '管理宿主的索引源和补查源。',
+  },
 ] as const
-const pageTitle = computed(() =>
-  page.value === 'install' ? '安装补丁' : '订阅源',
-)
-const pageDetail = computed(() =>
-  page.value === 'install'
-    ? '从宿主的 Steam 游戏库选择安装目标。'
-    : '管理宿主的索引源和补查源。',
-)
+const currentPage = computed(() => menuItems[page.value === 'install' ? 0 : 1])
 const address = window.location.host
 
 async function connect(): Promise<void> {
@@ -69,9 +62,7 @@ async function connect(): Promise<void> {
   })
   pendingConnection = api
   try {
-    const { sources } = await api.request<{ sources: SourceSummary[] }>(
-      '/sources',
-    )
+    const { sources } = await api.request<{ sources: SourceSummary[] }>('/sources')
     page.value = 'install'
     scrollPositions.install = 0
     scrollPositions.sources = 0
@@ -215,8 +206,8 @@ onUnmounted(() => {
             <RemoteIcon name="menu" />
           </button>
           <div>
-            <h1>{{ pageTitle }}</h1>
-            <p>{{ pageDetail }}</p>
+            <h1>{{ currentPage.label }}</h1>
+            <p>{{ currentPage.detail }}</p>
           </div>
         </header>
         <InstallView
@@ -240,8 +231,8 @@ onUnmounted(() => {
         aria-label="左侧一级菜单"
         @after-leave="restoreMenuFocus"
       >
-        <div class="remote-menu-panel">
-          <div class="panel-head">
+        <div class="drawer-panel remote-menu-panel">
+          <div class="panel-head top">
             <div class="remote-brand">
               <img :src="logo" width="32" height="32" alt="" />
               <div>PatchHub <small>Remote</small></div>
