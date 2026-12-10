@@ -2,6 +2,7 @@
   "name": "@patchhub/decky",
   "version": "0.8.4",
   "private": true,
+  "repository": "https://github.com/Mabinogi-Cichol/patchhub",
   "type": "module",
   "scripts": {
     "build": "node ../../scripts/sync-project-version.mjs && rollup -c",
