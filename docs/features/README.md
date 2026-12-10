@@ -9,10 +9,11 @@
 
 | 功能 | 状态 | 设计 | 施工记录 |
 | --- | --- | --- | --- |
-| Windows 游戏库海报墙 | 已实现，定向验证与原生验收见施工记录 | [设计与 UX 流程图](windows-library-poster-wall/design.md) · [交互示意](windows-library-poster-wall/ux-preview.html) | [施工记录](windows-library-poster-wall/progress.md) |
+| 代码体量减半重构 | 二轮冲刺收口（分支 `feature/codebase-halving`）：纯代码 104,929 → 63,128 行（标准 `cargo fmt` 后净减 **-41,801 行 / -39.8%**，另删 7.8k 历史夹具）；Rust/Flutter/Decky/Remote-Web/Scripts 全量自动化验证通过（WSL 已验证，待实机终验），距 50% 线差 10.6k 行 | [设计](codebase-halving/design.md) | [施工记录](codebase-halving/progress.md) |
+| Windows 游戏库海报墙 | 已实现，定向验证与原生验收见施工记录 | [设计与 UX 流程图](windows-library-poster-wall/design.md) | [施工记录](windows-library-poster-wall/progress.md) |
 | 模块复杂度精简 | 分阶段实施，见施工记录 | [设计](module-simplification/design.md) | [施工记录](module-simplification/progress.md) |
 | Core 能力与安装状态同步 | 全仓库调研与复盘完成，设计已确认，P1–P4 待实施与验收 | [设计](core-capability-state-sync/design.md) · [架构调研与复盘](core-capability-state-sync/architecture-review.md) · [Remote 安装专项](core-capability-state-sync/research.md) | [施工记录](core-capability-state-sync/progress.md) |
-| Remote 网页 Vue 3 + Naive UI 重构 | Vue 重构及安装右侧抽屉已实现，共享生产包的浏览器与契约回归通过，双端局域网实机待验收 | [设计](remote-web-vue/design.md) · [UX 预览](remote-web-vue/ux-preview.html) · [流程图](remote-web-vue/ux.md#整体-ux-交互流程图) | [施工记录](remote-web-vue/progress.md) |
+| Remote 网页 Vue 3 + Naive UI 重构 | Vue 重构及安装右侧抽屉已实现，共享生产包的浏览器与契约回归通过，双端局域网实机待验收 | [设计](remote-web-vue/design.md) · [流程图](remote-web-vue/ux.md#整体-ux-交互流程图) | [施工记录](remote-web-vue/progress.md) |
 | Remote 局域网全局来源管理 | 来源卡片进度与临时反馈改版已实现，网页契约与桌面、窄屏浏览器验证通过，跨设备实机待验收 | [设计](remote-source-management/design.md) | [施工记录](remote-source-management/progress.md) |
 | Remote 上传补丁安装 | 四阶段验收完成。Windows 与 Steam Deck 双向局域网实测 ZIP/EXE，超过 4 GiB 的 ZIP64 已在 Deck 安装 | [设计](remote-patch-installation/design.md) | [施工记录](remote-patch-installation/progress.md) |
 | 单文件自描述 Lua 与面向 AI 的极简脚本导入 | 已实现：本地定向自动化（核心 `sources::` 114 单测、`script_source_import` 13、`builtin_scripts` 6 及受改核心/协议/CLI/冒烟回归、Decky Python 127 / TS 113、Flutter analyze & 326 测试）、契约字节检查、fmt/Clippy 及过度设计审阅通过；Windows 原生窗口 / Steam Deck 实机、空内置 Flutter 专用环境变量构建及发布前全矩阵待验收 | [设计](simplified-script-source-import/design.md) | [施工记录](simplified-script-source-import/progress.md) |
