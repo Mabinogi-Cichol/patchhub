@@ -1,35 +1,31 @@
-//! Live HGamer verification (`#[ignore]`; never part of the default suite).
-//!
-//! Run with `cargo test -p patchhub-core --test hgamer_live -- --ignored
-//! --nocapture` to re-check the server-rendered search summary/detail parsing
-//! against the real site. Only list/detail metadata pages are requested; no
-//! artifact is downloaded and no page is persisted.
-use patchhub_core::sources::adapters::{self, DiscoverPrevious};
-use patchhub_core::sources::http::RequestContext;
-use patchhub_core::sources::model::{QueryContext, SourceRule};
-use patchhub_core::sources::{builtin, PARSER_VERSION, QUERY_VERSION};
-use std::time::Instant;
-
-fn live_rule() -> SourceRule {
-    builtin::default_builtins()
-        .into_iter()
-        .find(|entry| entry.rule.id == "hgamer")
-        .unwrap()
-        .rule
-}
+//! Opt-in HGamer metadata check; no downloads or persistence.
+use patchhub_core::sources::{
+    adapters::{self, DiscoverPrevious},
+    builtin,
+    http::RequestContext,
+    model::{QueryContext, SourceRule},
+    PARSER_VERSION, QUERY_VERSION,
+};
+use std::{
+    sync::{atomic::AtomicBool, Arc},
+    time::Instant,
+};
 
 fn run(appid: u32, name: &str) {
-    let rule = live_rule();
+    let rule: SourceRule = builtin::default_builtins()
+        .into_iter()
+        .find(|e| e.rule.id == "hgamer")
+        .unwrap()
+        .rule;
     let query = QueryContext {
         appid,
-        name: name.to_string(),
+        name: name.into(),
         localized_name: None,
-        related_dlc: Vec::new(),
-        name_hints: Vec::new(),
-
+        related_dlc: vec![],
+        name_hints: vec![],
         legacy_match: false,
         force: true,
-        source_context: Vec::new(),
+        source_context: vec![],
         parser_version: PARSER_VERSION,
         query_version: QUERY_VERSION,
         settings_revision: 1,
@@ -37,53 +33,30 @@ fn run(appid: u32, name: &str) {
     };
     let mut ctx = RequestContext::new().unwrap();
     let started = Instant::now();
-    let outcome = adapters::source_adapter(&rule, None)
+    let result = adapters::source_adapter(&rule, None)
         .unwrap()
         .discover(
             &rule,
             &query,
             &mut ctx,
             &DiscoverPrevious::default(),
-            &std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            &Arc::new(AtomicBool::new(false)),
         )
         .unwrap();
-    let mut visited: Vec<String> = ctx.visited.into_iter().collect();
-    visited.sort();
-    println!("\n=== appid={appid} name={name}");
-    println!("elapsed_ms={}", started.elapsed().as_millis());
-    println!("logical_requests={}", visited.len());
-    for url in &visited {
-        println!("  GET {url}");
-    }
-    println!(
-        "status={} candidates={} identities={} diagnostics={:?}",
-        outcome.status,
-        outcome.candidates.len(),
-        outcome.identities.len(),
-        outcome
-            .diagnostics
-            .iter()
-            .map(|d| d.code.clone())
-            .collect::<Vec<_>>()
-    );
-    for candidate in &outcome.candidates {
+    println!("appid={appid} elapsed_ms={} requests={} status={} candidates={} identities={} diagnostics={:?}", started.elapsed().as_millis(), ctx.visited.len(), result.status, result.candidates.len(), result.identities.len(), result.diagnostics.iter().map(|d| &d.code).collect::<Vec<_>>());
+    for c in result.candidates {
         println!(
-            "  candidate appid={:?} basis={:?} title={:?} page={} mirrors={:?}",
-            candidate.game_appid,
-            candidate.match_basis,
-            candidate.patch_title,
-            candidate.source_page,
-            candidate
-                .mirrors
-                .iter()
-                .map(|m| (m.url.clone(), m.format.clone()))
-                .collect::<Vec<_>>(),
+            "  appid={:?} basis={:?} title={} mirrors={}",
+            c.game_appid,
+            c.match_basis,
+            c.patch_title,
+            c.mirrors.len()
         );
     }
 }
 
 #[test]
-#[ignore = "live network: verifies the server-rendered HGamer search/detail pages"]
+#[ignore = "live network: verifies server-rendered HGamer search/detail pages"]
 fn live_hgamer_discover() {
     run(1_250_180, "Re:從H開始的異世界生活");
     run(1_227_890, "夏日狂想曲：乡间的难忘回忆");

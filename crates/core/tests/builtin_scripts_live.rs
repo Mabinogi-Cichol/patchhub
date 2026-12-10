@@ -24,12 +24,6 @@ fn bundled_publisher_metadata_live() {
         .collect_index(&patchmoe, None, &mut ctx, &cancel)
     {
         Ok(index) => {
-            println!(
-                "patchmoe: complete={} entries={} diagnostics={:?}",
-                index.complete,
-                index.entries.len(),
-                index.diagnostics
-            );
             if !index.complete || index.entries.is_empty() {
                 errors.push("patchmoe index incomplete".to_owned());
             }
@@ -71,13 +65,7 @@ fn bundled_publisher_metadata_live() {
             .details
             .first()
             .ok_or_else(|| sources::invalid("live_detail_missing"))?;
-        println!(
-            "kagura-cn: page={} title={} steam_ids={:?} mirrors={}",
-            fact.page,
-            fact.title,
-            fact.steam_ids,
-            fact.mirrors.len()
-        );
+        assert!(!fact.mirrors.is_empty(), "{fact:?}");
         Ok(())
     })();
     if let Err(error) = result {
@@ -101,20 +89,13 @@ fn bundled_publisher_metadata_live() {
     {
         Ok(outcome) => {
             if let Some(fact) = outcome.details.first() {
-                println!(
-                    "kagura-en: page={} title={} steam_ids={:?} mirrors={}",
-                    fact.page,
-                    fact.title,
-                    fact.steam_ids,
-                    fact.mirrors.len()
-                );
+                assert!(!fact.mirrors.is_empty(), "{fact:?}");
             } else {
                 errors.push("kagura-en: empty details".to_string());
             }
         }
         Err(error) => errors.push(format!("kagura-en: {error}")),
     }
-    println!("logical metadata requests={}", ctx.visited.len());
     assert!(errors.is_empty(), "{}", errors.join("\n"));
 }
 
