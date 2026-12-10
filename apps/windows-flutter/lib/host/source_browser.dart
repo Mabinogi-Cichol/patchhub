@@ -14,7 +14,6 @@ abstract interface class SourceBrowserSession {
 
 class WebViewSourceBrowser implements SourceBrowserSession {
   WebViewSourceBrowser(this.stateDirectory, this.cancelled);
-
   final String stateDirectory;
   final Future<void> cancelled;
   final _controller = WebviewController();
@@ -23,8 +22,7 @@ class WebViewSourceBrowser implements SourceBrowserSession {
 
   Future<void> _initialize() async {
     _started = true;
-    final profile = await Directory('$stateDirectory/source-browser')
-        .create(recursive: true);
+    final profile = await Directory('$stateDirectory/source-browser').create(recursive: true);
     await WebviewController.initializeEnvironment(userDataPath: profile.path);
     await _controller.initialize();
     await _controller.setSize(const Size(1280, 800));
@@ -33,11 +31,7 @@ class WebViewSourceBrowser implements SourceBrowserSession {
 
   Uri _requireUrl(String value, List<String> hosts) {
     final url = Uri.tryParse(value);
-    if (url == null ||
-        url.scheme != 'https' ||
-        url.userInfo.isNotEmpty ||
-        url.port != 443 ||
-        !hosts.contains(url.host)) {
+    if (url == null || url.scheme != 'https' || url.userInfo.isNotEmpty || url.port != 443 || !hosts.contains(url.host)) {
       throw const CoreError('source_browser_origin_changed');
     }
     return url;
@@ -49,9 +43,7 @@ class WebViewSourceBrowser implements SourceBrowserSession {
     final method = request['method'] as String;
     final hosts = (request['page_hosts'] as List).cast<String>();
     final parsed = _requireUrl(url, hosts);
-    final cancellation = cancelled.then<Never>(
-      (_) => throw const CoreError('task_cancelled'),
-    );
+    final cancellation = cancelled.then<Never>((_) => throw const CoreError('task_cancelled'));
     await Future.any([_ready, cancellation]);
     final result = Completer<Map<String, dynamic>>();
     final requestToken = DateTime.now().microsecondsSinceEpoch.toString();
@@ -59,120 +51,74 @@ class WebViewSourceBrowser implements SourceBrowserSession {
 
     Future<void> execute(String action) async {
       try {
-        await _controller.executeScript('''
-          (async () => {
-            try {
-              const value = await ($action);
-              window.chrome.webview.postMessage({token: $token, value});
-            } catch (_) {
-              window.chrome.webview.postMessage({token: $token, error: true});
-            }
-          })()
-        ''');
-      } catch (failure) {
-        if (!result.isCompleted) result.completeError(failure);
+        await _controller.executeScript(
+          '(async()=>{try{const value=await($action);window.chrome.webview.postMessage({token:$token,value});}'
+          'catch(_){window.chrome.webview.postMessage({token:$token,error:true});}})()',
+        );
+      } catch (f) {
+        if (!result.isCompleted) result.completeError(f);
       }
     }
 
-    final messages = _controller.webMessage.listen((value) {
-      if (result.isCompleted ||
-          value is! Map ||
-          value['token'] != requestToken) {
-        return;
-      }
-      if (value['error'] == true) {
+    final messages = _controller.webMessage.listen((v) {
+      if (result.isCompleted || v is! Map || v['token'] != requestToken) return;
+      if (v['error'] == true) {
         result.completeError(const CoreError('source_browser_load_failed'));
-      } else if (value['value'] case final Map payload) {
+      } else if (v['value'] case final Map payload) {
         result.complete(Map<String, dynamic>.from(payload));
       }
     });
-    final origins = _controller.url.listen((value) {
-      if (value == 'about:blank' || result.isCompleted) return;
+    final origins = _controller.url.listen((v) {
+      if (v == 'about:blank' || result.isCompleted) return;
       try {
-        _requireUrl(value, hosts);
-      } catch (failure) {
-        result.completeError(failure);
+        _requireUrl(v, hosts);
+      } catch (f) {
+        result.completeError(f);
         unawaited(_controller.stop());
       }
     });
     StreamSubscription<dynamic>? loading;
     Object? navigationError;
-    final errors = _controller.onLoadError.listen((error) {
-      navigationError = error;
-    });
+    final errors = _controller.onLoadError.listen((e) => navigationError = e);
     final snapshot =
-        '''
-            (() => {
-              if (!${jsonEncode(hosts)}.includes(location.hostname) ||
-                  location.protocol !== 'https:' || location.port) throw Error('origin');
-              if (document.readyState !== 'complete') return null;
-              const snapshot = document.documentElement.cloneNode(true);
-              const live = document.querySelectorAll('input');
-              snapshot.querySelectorAll('input').forEach((input, index) => {
-                input.setAttribute('value', live[index].value);
-              });
-              const navigation = performance.getEntriesByType('navigation')[0];
-              const status = navigation?.responseStatus;
-              return {response_url: location.href, status, text: snapshot.outerHTML};
-            })()
-          ''';
+        '(()=>{if(!${jsonEncode(hosts)}.includes(location.hostname)||location.protocol!=="https:"||location.port)throw Error("origin");'
+        'if(document.readyState!=="complete")return null;'
+        'const s=document.documentElement.cloneNode(true),live=document.querySelectorAll("input");'
+        's.querySelectorAll("input").forEach((el,i)=>el.setAttribute("value",live[i].value));'
+        'const nav=performance.getEntriesByType("navigation")[0];'
+        'return {response_url:location.href,status:nav?.responseStatus,text:s.outerHTML};})()';
     try {
-      if (method == 'GET' || method == 'SNAPSHOT') {
-        loading = _controller.loadingState.listen((state) {
-          if (state != LoadingState.navigationCompleted || result.isCompleted) {
-            return;
+      switch (method) {
+        case 'GET' || 'SNAPSHOT':
+          loading = _controller.loadingState.listen((state) {
+            if (state == LoadingState.navigationCompleted && !result.isCompleted) unawaited(execute(snapshot));
+          });
+          if (method == 'GET') {
+            await _controller.loadUrl(url);
+          } else {
+            unawaited(execute(snapshot));
           }
-          unawaited(execute(snapshot));
-        });
-        if (method == 'GET') {
-          await _controller.loadUrl(url);
-        } else {
-          unawaited(execute(snapshot));
-        }
-      } else if (method == 'POST') {
-        unawaited(
-          execute('''
-          (async () => {
-            const destination = new URL(${jsonEncode(parsed.toString())});
-            if (destination.origin !== location.origin) throw Error('origin');
-            const response = await fetch(destination, {
-              method: 'POST',
-              body: ${jsonEncode(request['body'])},
-              headers: {'Content-Type': ${jsonEncode(request['content_type'])}},
-              credentials: 'same-origin',
-              mode: 'same-origin',
-              redirect: 'error',
-            });
-            return {response_url: response.url, status: response.status, text: await response.text()};
-          })()
-        '''),
-        );
-      } else if (method == 'CLICK') {
-        unawaited(
-          execute('''
-          (() => {
-            if (location.href !== ${jsonEncode(parsed.toString())}) throw Error('origin');
-            const target = document.querySelector(${jsonEncode(request['body'])});
-            if (!(target instanceof HTMLElement)) throw Error('target');
-            target.click();
-            return $snapshot;
-          })()
-        '''),
-        );
-      } else {
-        throw const CoreError('invalid_browser_request');
+        case 'POST':
+          unawaited(execute(
+            '(async()=>{const d=new URL(${jsonEncode(parsed.toString())});if(d.origin!==location.origin)throw Error("origin");'
+            'const r=await fetch(d,{method:"POST",body:${jsonEncode(request['body'])},'
+            'headers:{"Content-Type":${jsonEncode(request['content_type'])}},credentials:"same-origin",mode:"same-origin",redirect:"error"});'
+            'return {response_url:r.url,status:r.status,text:await r.text()};})()',
+          ));
+        case 'CLICK':
+          unawaited(execute(
+            '(()=>{if(location.href!==${jsonEncode(parsed.toString())})throw Error("origin");'
+            'const t=document.querySelector(${jsonEncode(request['body'])});if(!(t instanceof HTMLElement))throw Error("target");'
+            't.click();return $snapshot;})()',
+          ));
+        default:
+          throw const CoreError('invalid_browser_request');
       }
       final data = await Future.any([result.future, cancellation]);
       _requireUrl(data['response_url'] as String, hosts);
       final status = data['status'];
-      if (status is! int ||
-          status < 100 ||
-          status > 599 ||
-          (navigationError != null && status < 400)) {
-        throw CoreError(
-          'source_browser_load_failed',
-          navigationError?.toString(),
-        );
+      if (status is! int || status < 100 || status > 599 || (navigationError != null && status < 400)) {
+        throw CoreError('source_browser_load_failed', navigationError?.toString());
       }
       return {...data, 'url': url, 'method': method, 'body': request['body']};
     } finally {

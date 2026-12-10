@@ -1,0 +1,83 @@
+import 'package:flutter/material.dart';
+
+void showSnack(BuildContext context, String text) {
+  if (!context.mounted) return;
+  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+}
+
+Future<bool> confirmDialog(
+  BuildContext context, {
+  required String title,
+  required Widget content,
+  required String confirmLabel,
+}) async =>
+    await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: content,
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(confirmLabel)),
+        ],
+      ),
+    ) ==
+    true;
+
+String formatBinaryBytes(num bytes, {int decimals = 2}) {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  var value = bytes.toDouble();
+  var unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  return '${value.toStringAsFixed(unit == 0 ? 0 : decimals)} ${units[unit]}';
+}
+
+Widget borderedBox(
+  BuildContext context, {
+  Key? key,
+  EdgeInsetsGeometry padding = const EdgeInsets.all(16),
+  double radius = 12,
+  Color? color,
+  Color? borderColor,
+  required Widget child,
+}) => Container(
+  key: key,
+  padding: padding,
+  decoration: BoxDecoration(
+    color: color,
+    borderRadius: BorderRadius.circular(radius),
+    border: Border.all(color: borderColor ?? Theme.of(context).colorScheme.outlineVariant),
+  ),
+  child: child,
+);
+
+Widget paddedCard({
+  Key? key,
+  EdgeInsetsGeometry padding = const EdgeInsets.all(24),
+  Color? color,
+  EdgeInsetsGeometry? margin,
+  required Widget child,
+}) => Card(
+  key: key,
+  color: color,
+  margin: margin,
+  child: Padding(padding: padding, child: child),
+);
+
+Widget refreshActionButton({
+  Key? key,
+  required VoidCallback? onPressed,
+  required String label,
+  bool loading = false,
+  TextStyle? textStyle,
+}) => OutlinedButton.icon(
+  key: key,
+  onPressed: onPressed,
+  icon: loading
+      ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
+      : const Icon(Icons.refresh, size: 18),
+  label: Text(label, style: textStyle),
+);

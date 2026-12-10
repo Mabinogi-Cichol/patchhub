@@ -6,111 +6,79 @@ import '../host/core_client.dart';
 import '../host/core_task.dart';
 import '../host/remote_server.dart';
 import '../host/source_tasks.dart';
-import 'library.dart';
 import 'cache_model.dart';
+import 'library.dart';
 
 class InstallationRefreshResult {
   const InstallationRefreshResult({this.recordsError, this.projectionError});
-  final Object? recordsError;
-  final Object? projectionError;
+  final Object? recordsError, projectionError;
 }
 
 class AppModel extends ChangeNotifier {
   AppModel(this.client) : tasks = AppTasks(client) {
-    cache = CacheModel(
-      client,
-      onGameCacheCleaned: () => unawaited(_refreshAfterCurrentScan()),
-    );
+    cache = CacheModel(client, onGameCacheCleaned: () => unawaited(_refreshAfterCurrentScan()));
     remote = RemoteServer(this);
     tasks.addListener(_taskChanged);
   }
+
   final CoreClient client;
   final AppTasks tasks;
   late final CacheModel cache;
   late final RemoteServer remote;
   Future<void> _mutationTail = Future<void>.value();
   ScanSnapshot? snapshot;
-  List<Map<String, dynamic>> sources = [];
+  List<Map<String, dynamic>> sources = [], transactions = [];
   Map<String, dynamic>? _automaticUpdates;
-  int? _automaticUpdatesRevision;
-  List<Map<String, dynamic>> transactions = [];
-  Object? error;
-  Object? sourceError;
-  Object? transactionError;
-  Object? stateRefreshError;
-  int? settingsRevision;
-  bool scanning = false;
-  bool _initialized = false;
-  bool _ticking = false;
+  int? _automaticUpdatesRevision, settingsRevision;
+  Object? error, sourceError, transactionError, stateRefreshError;
+  bool scanning = false, _initialized = false, _ticking = false, _disposed = false;
+  bool _installationDirty = false, _sourceSummaryPending = false;
   Timer? _scheduler;
   final _watched = <CoreTask>{};
   final _installRefreshes = Expando<Future<InstallationRefreshResult>>();
   Completer<void>? _scanFinished;
-  final _pendingInstallations = <String>{};
+  final _pendingInstallations = <String>{}, _sourceRowsPending = <String>{};
   Future<InstallationRefreshResult>? _installationRead;
-  bool _installationDirty = false;
-  int _readSequence = 0;
-  final _rowReadSequence = <String, int>{};
-  final _installationSequence = <String, int>{};
-  int _transactionReadSequence = 0;
-  bool _disposed = false;
-  int _sourceReadSequence = 0;
-  int _sourceAppliedSequence = 0;
-  int _sourceInvalidation = 0;
-  bool _sourceSummaryPending = false;
-  final _sourceRowsPending = <String>{};
+  int _readSequence = 0, _transactionReadSequence = 0, _sourceReadSequence = 0, _sourceAppliedSequence = 0, _sourceInvalidation = 0;
+  final _rowReadSequence = <String, int>{}, _installationSequence = <String, int>{};
 
-  bool _acceptRevision(int? revision) {
-    if (revision == null) return true;
-    if (settingsRevision != null && revision < settingsRevision!) return false;
-    settingsRevision = revision;
+  void _notify() {
+    if (!_disposed && !tasks.closing) notifyListeners();
+  }
+
+  int _rowIndex(String id) => snapshot?.rows.indexWhere((r) => r.id == id) ?? -1;
+
+  bool _acceptRevision(int? rev) {
+    if (rev == null) return true;
+    if (settingsRevision != null && rev < settingsRevision!) return false;
+    settingsRevision = rev;
     return true;
   }
 
   bool _olderSources(GameRow old, GameRow incoming) {
-    final previous = old.discovery?['source_revisions'] as Map?;
-    final next = incoming.discovery?['source_revisions'] as Map?;
-    if (previous == null || next == null) return false;
-    return previous.entries.any(
-      (entry) =>
-          next[entry.key] is int &&
-          entry.value is int &&
-          (next[entry.key] as int) < (entry.value as int),
-    );
+    final prev = old.discovery?['source_revisions'] as Map?, next = incoming.discovery?['source_revisions'] as Map?;
+    if (prev == null || next == null) return false;
+    return prev.entries.any((e) => next[e.key] is int && e.value is int && (next[e.key] as int) < (e.value as int));
   }
 
-  GameRow _mergeProjection(
-    GameRow? previous,
-    GameRow incoming,
-    int sequence, {
-    bool updateInstallation = true,
-  }) {
+  GameRow _mergeProjection(GameRow? prev, GameRow incoming, int seq, {bool updateInstallation = true}) {
     final id = incoming.id;
-    final sourceStale =
-        previous != null &&
-        ((_rowReadSequence[id] ?? 0) > sequence ||
-            _olderSources(previous, incoming));
-    final freshInstallation =
-        previous == null ||
-        (updateInstallation && (_installationSequence[id] ?? 0) <= sequence);
-    if (freshInstallation) _installationSequence[id] = sequence;
-    final GameRow result;
-    if (sourceStale) {
-      result = previous;
-    } else {
-      _rowReadSequence[id] = sequence;
-      result = previous == null ? incoming : _queryResult(previous, incoming);
+    final stale = prev != null && ((_rowReadSequence[id] ?? 0) > seq || _olderSources(prev, incoming));
+    final freshInstall = prev == null || (updateInstallation && (_installationSequence[id] ?? 0) <= seq);
+    if (freshInstall) _installationSequence[id] = seq;
+    var result = prev;
+    if (!stale) {
+      _rowReadSequence[id] = seq;
+      result = prev == null ? incoming : _queryResult(prev, incoming);
     }
-    final installed = freshInstallation
-        ? incoming.patchInstalled
-        : previous.patchInstalled;
-    if (result.patchInstalled == installed) return result;
-    return GameRow({...result.value, 'patch_installed': installed});
+    final installed = freshInstall ? incoming.patchInstalled : prev.patchInstalled;
+    return result!.patchInstalled == installed
+        ? result
+        : GameRow({...result.value, 'patch_installed': installed});
   }
 
   Future<void> _refreshAfterCurrentScan() async {
-    final scan = _scanFinished;
-    if (scan != null) await scan.future;
+    await _scanFinished?.future;
     if (!_disposed && !tasks.closing) await refresh();
   }
 
@@ -122,84 +90,47 @@ class AppModel extends ChangeNotifier {
 
   Future<void> _retrySourceReads({bool retrySummary = true}) async {
     if (retrySummary && _sourceSummaryPending) {
-      try {
-        await loadSources();
-      } catch (failure) {
-        sourceError = failure;
-      }
+      try { await loadSources(); } catch (f) { sourceError = f; }
     }
     if (_sourceRowsPending.isNotEmpty) {
-      final ids = Set<String>.of(_sourceRowsPending);
-      final generation = _sourceInvalidation;
+      final ids = Set<String>.of(_sourceRowsPending), gen = _sourceInvalidation;
       try {
         await project(ids, updateInstallation: false);
-        if (generation == _sourceInvalidation) {
-          _sourceRowsPending.removeAll(ids);
-        }
-      } catch (failure) {
-        stateRefreshError = failure;
+        if (gen == _sourceInvalidation) _sourceRowsPending.removeAll(ids);
+      } catch (f) {
+        stateRefreshError = f;
       }
     }
-    if (!_disposed && !tasks.closing) notifyListeners();
+    _notify();
   }
 
-  bool get sourceUpdating => tasks.sources.values.any(
-    (task) => task.method == 'update_source' && task.running,
-  );
+  bool get sourceUpdating => tasks.sources.values.any((t) => t.method == 'update_source' && t.running);
+  bool get sourceTaskRunning => tasks.sources.values.any((t) => t.running);
 
-  bool get sourceTaskRunning =>
-      tasks.sources.values.any((task) => task.running);
-
-  bool queryRunning(GameRow row) => tasks.sources.values.any((task) {
-    if (!task.running) return false;
-    return switch (task.method) {
-      'match_games' =>
-        (task.arguments['instances'] as List? ?? []).isEmpty ||
-            (task.arguments['instances'] as List).contains(row.id),
-      'rematch_game' =>
-        task.arguments['instance_id'] == row.id ||
-            task.arguments['appid'] == row.game['appid'],
-      'update_source' => (row.value['sources'] as List? ?? []).any(
-        (source) =>
-            source['id'] == task.arguments['source_id'] &&
-            source['enabled'] == true &&
-            source['subscribed'] != false,
-      ),
-      _ => false,
-    };
+  bool queryRunning(GameRow row) => tasks.sources.values.any((t) => t.running && switch (t.method) {
+    'match_games' => (t.arguments['instances'] as List? ?? []).isEmpty || (t.arguments['instances'] as List).contains(row.id),
+    'rematch_game' => t.arguments['instance_id'] == row.id || t.arguments['appid'] == row.game['appid'],
+    'update_source' => (row.value['sources'] as List? ?? []).any(
+      (s) => s['id'] == t.arguments['source_id'] && s['enabled'] == true && s['subscribed'] != false,
+    ),
+    _ => false,
   });
 
-  GameRow _queryResult(GameRow previous, GameRow incoming) {
+  GameRow _queryResult(GameRow prev, GameRow incoming) {
     final status = incoming.discovery?['status'];
     if (status != 'failed' && status != 'incomplete') return incoming;
     final candidates = incoming.discovery?['candidates'] as List? ?? [];
-    final oldCandidates = previous.discovery?['candidates'] as List? ?? [];
-    final sources = incoming.value['sources'] as List?;
-    bool sourceActive(Map<String, dynamic> entry) =>
-        sources == null ||
-        sources.any(
-          (source) =>
-              source['id'] == entry['source_id'] &&
-              source['enabled'] == true &&
-              source['subscribed'] == true,
-        );
-    final oldPatches = previous.patches
-        .where((patch) => patch['source_id'] != null && sourceActive(patch))
-        .toList();
-    final retainedCandidates = oldCandidates
-        .cast<Map<String, dynamic>>()
-        .where(sourceActive)
-        .toList();
+    final oldCandidates = prev.discovery?['candidates'] as List? ?? [];
+    final rowSources = incoming.value['sources'] as List?;
+    bool active(Map<String, dynamic> e) =>
+        rowSources == null || rowSources.any((s) => s['id'] == e['source_id'] && s['enabled'] == true && s['subscribed'] == true);
+    final oldPatches = prev.patches.where((p) => p['source_id'] != null && active(p)).toList();
+    final retained = oldCandidates.cast<Map<String, dynamic>>().where(active).toList();
     return GameRow({
       ...incoming.value,
-      if (incoming.patches.isEmpty && oldPatches.isNotEmpty)
-        'patches': oldPatches,
+      if (incoming.patches.isEmpty && oldPatches.isNotEmpty) 'patches': oldPatches,
       if (incoming.discovery != null)
-        'discovery': {
-          ...incoming.discovery!,
-          if (candidates.isEmpty && retainedCandidates.isNotEmpty)
-            'candidates': retainedCandidates,
-        },
+        'discovery': {...incoming.discovery!, if (candidates.isEmpty && retained.isNotEmpty) 'candidates': retained},
     });
   }
 
@@ -220,30 +151,22 @@ class AppModel extends ChangeNotifier {
     }
     final task = tasks.installation;
     if (task != null && _installRefreshes[task] == null) {
-      _installRefreshes[task] = task.done.then((_) async {
-        if (!tasks.closing && !_disposed) {
-          return refreshInstallation({task.arguments['instance_id'] as String});
-        }
-        return const InstallationRefreshResult();
-      });
+      _installRefreshes[task] = task.done.then((_) async =>
+          !tasks.closing && !_disposed ? refreshInstallation({task.arguments['instance_id'] as String}) : const InstallationRefreshResult());
     }
     notifyListeners();
   }
 
-  Future<InstallationRefreshResult> installationRefresh(CoreTask task) =>
-      _installRefreshes[task]!;
+  Future<InstallationRefreshResult> installationRefresh(CoreTask task) => _installRefreshes[task]!;
 
-  Future<InstallationRefreshResult> refreshInstallation(
-    Set<String> instanceIds,
-  ) {
+  Future<InstallationRefreshResult> refreshInstallation(Set<String> instanceIds) {
     _pendingInstallations.addAll(instanceIds);
     _installationDirty = true;
     return _installationRead ??= _drainInstallationReads();
   }
 
   Future<InstallationRefreshResult> _drainInstallationReads() async {
-    Object? recordsError;
-    Object? projectionError;
+    Object? recordsError, projectionError;
     try {
       while (_installationDirty && !tasks.closing && !_disposed) {
         _installationDirty = false;
@@ -252,38 +175,27 @@ class AppModel extends ChangeNotifier {
         try {
           await loadTransactions();
           recordsError = null;
-        } catch (failure) {
-          recordsError = failure;
-          transactionError = failure;
+        } catch (f) {
+          recordsError = transactionError = f;
         }
         try {
-          if (ids.any(
-            (id) => !(snapshot?.rows.any((row) => row.id == id) ?? false),
-          )) {
-            final scan = _scanFinished;
-            if (scan != null) {
+          if (ids.any((id) => _rowIndex(id) < 0)) {
+            if (_scanFinished case final scan?) {
               await scan.future;
               if (error != null) throw error!;
-            } else if (!tasks.closing && !_disposed) {
-              if (!await refresh()) throw error ?? StateError('状态读取未完成');
+            } else if (!tasks.closing && !_disposed && !await refresh()) {
+              throw error ?? StateError('状态读取未完成');
             }
           }
           if (tasks.closing || _disposed) break;
-          final present = ids
-              .where((id) => snapshot?.rows.any((row) => row.id == id) == true)
-              .toSet();
-          await project(present);
+          await project(ids.where((id) => _rowIndex(id) >= 0).toSet());
           projectionError = null;
-        } catch (failure) {
-          projectionError = failure;
-          stateRefreshError = failure;
+        } catch (f) {
+          projectionError = stateRefreshError = f;
         }
-        if (!_disposed && !tasks.closing) notifyListeners();
+        _notify();
       }
-      return InstallationRefreshResult(
-        recordsError: recordsError,
-        projectionError: projectionError,
-      );
+      return InstallationRefreshResult(recordsError: recordsError, projectionError: projectionError);
     } finally {
       _installationRead = null;
     }
@@ -291,10 +203,7 @@ class AppModel extends ChangeNotifier {
 
   void _startScheduler() {
     if (tasks.closing || _scheduler != null) return;
-    _scheduler = Timer.periodic(
-      const Duration(seconds: 60),
-      (_) => schedulerTick(),
-    );
+    _scheduler = Timer.periodic(const Duration(seconds: 60), (_) => schedulerTick());
     schedulerTick(onOpen: true);
   }
 
@@ -304,42 +213,26 @@ class AppModel extends ChangeNotifier {
     try {
       try {
         await loadSources();
-      } catch (failure) {
-        sourceError = failure;
+      } catch (f) {
+        sourceError = f;
         _sourceSummaryPending = true;
       }
       await _retrySourceReads(retrySummary: false);
-      if (tasks.closing ||
-          _disposed ||
-          _sourceSummaryPending ||
-          _automaticUpdatesRevision != settingsRevision) {
-        return;
-      }
+      if (tasks.closing || _disposed || _sourceSummaryPending || _automaticUpdatesRevision != settingsRevision) return;
       final updates = _automaticUpdates!;
-      final periodic = (updates['periodic'] as List)
-          .cast<Map<String, dynamic>>();
-      final opening = onOpen
-          ? (updates['on_open'] as List).cast<Map<String, dynamic>>()
-          : <Map<String, dynamic>>[];
       final eligible = <String, Map<String, dynamic>>{
-        for (final item in periodic) item['source_id'] as String: item,
-        for (final item in opening) item['source_id'] as String: item,
+        for (final i in (updates['periodic'] as List).cast<Map<String, dynamic>>()) i['source_id'] as String: i,
+        if (onOpen) for (final i in (updates['on_open'] as List).cast<Map<String, dynamic>>()) i['source_id'] as String: i,
       };
-      for (final source in sources) {
-        final id = source['id'] as String;
-        final item = eligible[id];
-        if (item == null ||
-            tasks.sources['update_source:$id']?.running == true) {
-          continue;
+      for (final s in sources) {
+        final id = s['id'] as String, item = eligible[id];
+        if (item != null && tasks.sources['update_source:$id']?.running != true) {
+          startSource('update_source', {'source_id': id, 'force': item['force'] as bool});
         }
-        startSource('update_source', {
-          'source_id': id,
-          'force': item['force'] as bool,
-        });
       }
-    } catch (failure) {
-      sourceError = failure;
-      if (!_disposed && !tasks.closing) notifyListeners();
+    } catch (f) {
+      sourceError = f;
+      _notify();
     } finally {
       _ticking = false;
     }
@@ -352,137 +245,99 @@ class AppModel extends ChangeNotifier {
     error = null;
     notifyListeners();
     try {
-      final sequence = ++_readSequence;
+      final seq = ++_readSequence;
       final value = await client.call('scan') as Map<String, dynamic>;
       if (tasks.closing || _disposed) return false;
-      final revision = value['settings_revision'] as int?;
-      if (!_acceptRevision(revision)) {
-        throw StateError('来源设置已更新，请重新读取游戏列表');
-      }
-      final previous = {
-        for (final row in snapshot?.rows ?? <GameRow>[]) row.id: row,
-      };
+      final rev = value['settings_revision'] as int?;
+      if (!_acceptRevision(rev)) throw StateError('来源设置已更新，请重新读取游戏列表');
+      final prev = {for (final r in snapshot?.rows ?? <GameRow>[]) r.id: r};
       final next = ScanSnapshot(value);
-      for (var index = 0; index < next.rows.length; index++) {
-        final row = next.rows[index];
-        next.rows[index] = _mergeProjection(previous[row.id], row, sequence);
+      for (var i = 0; i < next.rows.length; i++) {
+        next.rows[i] = _mergeProjection(prev[next.rows[i].id], next.rows[i], seq);
       }
       snapshot = next;
       stateRefreshError = null;
       notifyListeners();
-      // The journal read follows scan; do not parallelize these operations.
-      try {
-        await loadTransactions();
-      } catch (failure) {
-        transactionError = failure;
-      }
-      try {
-        await loadSources();
-      } catch (failure) {
-        sourceError = failure;
-      }
+      try { await loadTransactions(); } catch (f) { transactionError = f; }
+      try { await loadSources(); } catch (f) { sourceError = f; }
       if (tasks.closing || _disposed) return false;
       final pending = next.pendingMatchInstances;
-      if ((revision == settingsRevision || revision == null) &&
-          pending.isNotEmpty &&
-          tasks.sources['match_games:match']?.running != true) {
+      if ((rev == settingsRevision || rev == null) && pending.isNotEmpty && tasks.sources['match_games:match']?.running != true) {
         startSource('match_games', {'instances': pending});
       }
       return true;
-    } catch (failure) {
-      error = failure;
+    } catch (f) {
+      error = f;
       return false;
     } finally {
       scanning = false;
       _scanFinished = null;
       finished.complete();
-      if (!_disposed && !tasks.closing) notifyListeners();
+      _notify();
     }
   }
 
   Future<void> loadTransactions() async {
-    final sequence = ++_transactionReadSequence;
-    final value = (await client.call('list_transactions') as List)
-        .cast<Map<String, dynamic>>();
-    if (_disposed || tasks.closing || sequence != _transactionReadSequence) {
-      return;
-    }
+    final seq = ++_transactionReadSequence;
+    final value = (await client.call('list_transactions') as List).cast<Map<String, dynamic>>();
+    if (_disposed || tasks.closing || seq != _transactionReadSequence) return;
     transactions = value;
     transactionError = null;
     notifyListeners();
   }
 
   Future<void> loadSources() async {
-    final sequence = ++_sourceReadSequence;
-    final generation = _sourceInvalidation;
+    final seq = ++_sourceReadSequence, gen = _sourceInvalidation;
     final value = await client.call('list_sources') as Map<String, dynamic>;
     if (_disposed || tasks.closing) return;
-    if (!_acceptRevision(value['settings_revision'] as int?) ||
-        sequence < _sourceAppliedSequence) {
+    if (!_acceptRevision(value['settings_revision'] as int?) || seq < _sourceAppliedSequence) {
       throw StateError('来源设置已更新，请重新读取来源');
     }
-    _sourceAppliedSequence = sequence;
+    _sourceAppliedSequence = seq;
     sources = (value['sources'] as List).cast<Map<String, dynamic>>();
     _automaticUpdates = value['automatic_updates'] as Map<String, dynamic>;
     _automaticUpdatesRevision = value['settings_revision'] as int;
-    if (generation == _sourceInvalidation) _sourceSummaryPending = false;
+    if (gen == _sourceInvalidation) _sourceSummaryPending = false;
     sourceError = null;
     notifyListeners();
   }
 
   Future<List<Map<String, dynamic>>> gameSources(String instanceId) async =>
-      (await client.call('list_game_sources', {
-        'instance_id': instanceId,
-      }) as List).cast<Map<String, dynamic>>();
+      (await client.call('list_game_sources', {'instance_id': instanceId}) as List).cast<Map<String, dynamic>>();
 
-  Future<Map<String, dynamic>> mutate(
-    String method,
-    Map<String, Object?> args,
-  ) {
-    final operation = _mutationTail.then((_) => _mutate(method, args));
-    // Keep subsequent writes runnable; the caller still receives this error.
-    _mutationTail = operation.then<void>((_) {}, onError: (Object _) {});
-    return operation;
+  Future<Map<String, dynamic>> mutate(String method, Map<String, Object?> args) {
+    final op = _mutationTail.then((_) => _mutate(method, args));
+    _mutationTail = op.then<void>((_) {}, onError: (Object _) {});
+    return op;
   }
 
-  Future<Map<String, dynamic>> _mutate(
-    String method,
-    Map<String, Object?> args,
-  ) async {
+  Future<Map<String, dynamic>> _mutate(String method, Map<String, Object?> args) async {
     if (tasks.closing) throw const CoreError('app_closing');
-    if (method == 'remove_source' &&
-        tasks.sources['update_source:${args['source_id']}']?.running == true) {
+    if (method == 'remove_source' && tasks.sources['update_source:${args['source_id']}']?.running == true) {
       throw const CoreError('source_task_busy');
     }
     final value = await client.call(method, args) as Map<String, dynamic>;
     _acceptRevision(value['settings_revision'] as int);
     if (scanning) unawaited(_refreshAfterCurrentScan());
     final sourceId = args['source_id'] as String?;
-    final ids = args['instance_id'] is String
-        ? {args['instance_id'] as String}
-        : snapshot?.rows.map((row) => row.id).toSet() ?? <String>{};
+    final ids = args['instance_id'] is String ? {args['instance_id'] as String} : snapshot?.rows.map((r) => r.id).toSet() ?? <String>{};
     _invalidateSources(ids);
     if (sourceId != null || method == 'import_script_source') {
       final replacesAll = method == 'import_script_source';
-      bool retained(dynamic id) =>
-          id == null || (!replacesAll && id != sourceId);
-      sources = sources.where((source) => retained(source['id'])).toList();
+      bool retained(dynamic id) => id == null || (!replacesAll && id != sourceId);
+      sources = sources.where((s) => retained(s['id'])).toList();
       for (final id in ids) {
-        final index = snapshot?.rows.indexWhere((row) => row.id == id) ?? -1;
-        if (index < 0) continue;
-        final row = snapshot!.rows[index];
-        snapshot!.rows[index] = GameRow({
+        final i = _rowIndex(id);
+        if (i < 0) continue;
+        final row = snapshot!.rows[i];
+        snapshot!.rows[i] = GameRow({
           ...row.value,
-          'patches': row.patches
-              .where((patch) => retained(patch['source_id']))
-              .toList(),
+          'patches': row.patches.where((p) => retained(p['source_id'])).toList(),
           if (row.discovery != null)
             'discovery': {
               ...row.discovery!,
               'status': 'pending',
-              'candidates': (row.discovery!['candidates'] as List? ?? [])
-                  .where((candidate) => retained(candidate['source_id']))
-                  .toList(),
+              'candidates': (row.discovery!['candidates'] as List? ?? []).where((c) => retained(c['source_id'])).toList(),
             },
         });
       }
@@ -490,67 +345,36 @@ class AppModel extends ChangeNotifier {
     notifyListeners();
     await _retrySourceReads();
     if (_sourceSummaryPending || _sourceRowsPending.isNotEmpty) {
-      stateRefreshError = CoreError(
-        'state_refresh_failed',
-        '设置已保存（版本 $settingsRevision），状态刷新失败：${stateRefreshError ?? sourceError}',
-      );
+      stateRefreshError = CoreError('state_refresh_failed', '设置已保存（版本 $settingsRevision），状态刷新失败：${stateRefreshError ?? sourceError}');
       notifyListeners();
     }
-    final isInitialImport =
-        method == 'import_script_source' && args['source_id'] == null;
     final rule = value['rule'];
-    if (isInitialImport &&
-        rule is Map<String, dynamic> &&
-        rule['role'] == 'publisher' &&
-        rule['enabled'] == true &&
-        !tasks.closing) {
+    if (method == 'import_script_source' && args['source_id'] == null && rule is Map<String, dynamic> && rule['role'] == 'publisher' && rule['enabled'] == true && !tasks.closing) {
       try {
-        startSource('update_source', {
-          'source_id': rule['id'] as String,
-          'force': true,
-        });
-      } on CoreError catch (failure) {
-        return {
-          ...value,
-          'task_error': {'code': failure.code, 'detail': failure.detail},
-        };
+        startSource('update_source', {'source_id': rule['id'] as String, 'force': true});
+      } on CoreError catch (f) {
+        return {...value, 'task_error': {'code': f.code, 'detail': f.detail}};
       }
     }
     return value;
   }
 
-  Future<void> project(
-    Set<String> instanceIds, {
-    bool updateInstallation = true,
-  }) async {
+  Future<void> project(Set<String> instanceIds, {bool updateInstallation = true}) async {
     if (instanceIds.isEmpty) return;
-    final sequence = ++_readSequence;
-    final value = await client.call('project_instances', {
-      'instance_ids': instanceIds.toList(),
-    }) as Map<String, dynamic>;
+    final seq = ++_readSequence;
+    final value = await client.call('project_instances', {'instance_ids': instanceIds.toList()}) as Map<String, dynamic>;
     if (_disposed || tasks.closing) return;
-    if (!_acceptRevision(value['settings_revision'] as int?)) {
-      throw StateError('来源设置已更新，请重新读取游戏状态');
-    }
-    final rows = (value['instances'] as List).map(
-      (row) => GameRow(row as Map<String, dynamic>),
-    );
-    var staleSources = false;
-    for (final row in rows) {
-      final index =
-          snapshot?.rows.indexWhere((item) => item.id == row.id) ?? -1;
-      if (index >= 0) {
-        final previous = snapshot!.rows[index];
-        staleSources |= _olderSources(previous, row);
-        snapshot!.rows[index] = _mergeProjection(
-          previous,
-          row,
-          sequence,
-          updateInstallation: updateInstallation,
-        );
+    if (!_acceptRevision(value['settings_revision'] as int?)) throw StateError('来源设置已更新，请重新读取游戏状态');
+    var stale = false;
+    for (final raw in value['instances'] as List) {
+      final row = GameRow(raw as Map<String, dynamic>), i = _rowIndex(row.id);
+      if (i >= 0) {
+        final prev = snapshot!.rows[i];
+        stale |= _olderSources(prev, row);
+        snapshot!.rows[i] = _mergeProjection(prev, row, seq, updateInstallation: updateInstallation);
       }
     }
-    if (staleSources) {
+    if (stale) {
       notifyListeners();
       throw StateError('来源索引已更新，请重新读取游戏状态');
     }
@@ -562,42 +386,29 @@ class AppModel extends ChangeNotifier {
     final task = tasks.startSource(method, arguments);
     if (!_watched.add(task)) return task;
     final touched = <String>{
-      if (method == 'match_games')
-        ...((arguments['instances'] as List?) ?? []).cast<String>(),
-      if (method == 'rematch_game' && arguments['instance_id'] is String)
-        arguments['instance_id'] as String,
-      for (final row in snapshot?.rows ?? <GameRow>[])
-        if ((method == 'rematch_game' &&
-                row.game['appid'] == arguments['appid']) ||
-            (method == 'update_source' &&
-                (row.value['sources'] as List? ?? []).any(
-                  (source) => source['id'] == arguments['source_id'],
-                )))
-          row.id,
+      if (method == 'match_games') ...((arguments['instances'] as List?) ?? []).cast<String>(),
+      if (method == 'rematch_game' && arguments['instance_id'] is String) arguments['instance_id'] as String,
+      for (final r in snapshot?.rows ?? <GameRow>[])
+        if ((method == 'rematch_game' && r.game['appid'] == arguments['appid']) ||
+            (method == 'update_source' && (r.value['sources'] as List? ?? []).any((s) => s['id'] == arguments['source_id'])))
+          r.id,
     };
     task.events.listen((event) {
-      if (_disposed || tasks.closing) return;
-      if (!_acceptRevision(event['settings_revision'] as int?)) return;
-      final sequence = ++_readSequence;
+      if (_disposed || tasks.closing || !_acceptRevision(event['settings_revision'] as int?)) return;
+      final seq = ++_readSequence;
       if (event['event'] == 'match_update') {
-        for (final row in snapshot?.rows ?? <GameRow>[]) {
-          if (row.id == event['instance_id'] ||
-              row.game['appid'] == event['appid']) {
-            touched.add(row.id);
-            final index = snapshot!.rows.indexOf(row);
-            final incoming = GameRow({
-              ...row.value,
-              'discovery': {
-                'status': event['status'],
-                'candidates': event['candidates'],
-                'diagnostics': event['diagnostics'],
-                'source_revisions': event['source_revisions'],
-              },
-            });
-            if (_olderSources(row, incoming)) continue;
-            _rowReadSequence[row.id] = sequence;
-            snapshot!.rows[index] = _queryResult(row, incoming);
-          }
+        final rows = snapshot?.rows ?? const <GameRow>[];
+        for (final (index, r) in rows.indexed) {
+          if (r.id != event['instance_id'] && r.game['appid'] != event['appid']) continue;
+          touched.add(r.id);
+          final incoming = GameRow({
+            ...r.value,
+            'discovery': {
+              'status': event['status'], 'candidates': event['candidates'],
+              'diagnostics': event['diagnostics'], 'source_revisions': event['source_revisions'],
+            },
+          });
+          rows[index] = _mergeProjection(r, incoming, seq, updateInstallation: false);
         }
       }
       notifyListeners();
@@ -607,33 +418,24 @@ class AppModel extends ChangeNotifier {
       try {
         if (task.error != null) debugPrint('来源查询：${task.error}');
         if (task.diagnostics.isNotEmpty) debugPrint(task.diagnostics);
-        if (task.result case final Map result) {
-          _acceptRevision(result['settings_revision'] as int?);
-          final appids = method == 'update_source'
-              ? result['affected_appids'] as List
-              : (result['results'] as List)
-                    .map((match) => match['appid'])
-                    .toList();
-          touched.addAll(
-            (snapshot?.rows ?? <GameRow>[])
-                .where((row) => appids.contains(row.game['appid']))
-                .map((row) => row.id),
-          );
+        if (task.result case final Map res) {
+          _acceptRevision(res['settings_revision'] as int?);
+          final appids = method == 'update_source' ? res['affected_appids'] as List : (res['results'] as List).map((m) => m['appid']).toList();
+          touched.addAll((snapshot?.rows ?? <GameRow>[]).where((r) => appids.contains(r.game['appid'])).map((r) => r.id));
         }
         _invalidateSources(touched);
         await _retrySourceReads();
-      } catch (failure) {
-        debugPrint('来源任务结束后的状态刷新失败：$failure');
+      } catch (f) {
+        debugPrint('来源任务结束后的状态刷新失败：$f');
       } finally {
         _watched.remove(task);
-        if (!_disposed && !tasks.closing) notifyListeners();
+        _notify();
       }
     });
     return task;
   }
 
-  void rematch(GameRow row) =>
-      startSource('rematch_game', {'instance_id': row.id});
+  void rematch(GameRow row) => startSource('rematch_game', {'instance_id': row.id});
 
   @override
   void dispose() {

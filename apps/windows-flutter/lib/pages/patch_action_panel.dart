@@ -12,11 +12,9 @@ class _PatchActionPanel extends StatelessWidget {
   });
   final double inset;
   final String installLabel;
-  final bool busy;
-  final bool ready;
+  final bool busy, ready;
   final FocusNode installFocus;
-  final VoidCallback openDirectory;
-  final VoidCallback install;
+  final VoidCallback openDirectory, install;
 
   @override
   Widget build(BuildContext context) {
@@ -30,33 +28,20 @@ class _PatchActionPanel extends StatelessWidget {
           color: scheme.surface,
           borderRadius: BorderRadius.circular(16),
           border: Border.all(color: scheme.outlineVariant),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: .16),
-              blurRadius: 24,
-              offset: const Offset(0, 6),
-            ),
-          ],
+          boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: .16), blurRadius: 24, offset: const Offset(0, 6))],
         ),
         child: LayoutBuilder(
-          builder: (context, footer) {
+          builder: (ctx, footer) {
             final notice = Row(
               mainAxisSize: MainAxisSize.min,
               children: [
                 Icon(
                   Icons.info_outline,
-                  color: scheme.brightness == Brightness.dark
-                      ? const Color(0xffffc75b)
-                      : const Color(0xff875d00),
+                  color: scheme.brightness == Brightness.dark ? const Color(0xffffc75b) : const Color(0xff875d00),
                   size: 20,
                 ),
                 const SizedBox(width: 10),
-                const Flexible(
-                  child: Text(
-                    '安装时请关闭游戏并暂停 Steam 更新',
-                    style: TextStyle(fontSize: 13),
-                  ),
-                ),
+                const Flexible(child: Text('安装时请关闭游戏并暂停 Steam 更新', style: TextStyle(fontSize: 13))),
               ],
             );
             final buttons = Wrap(
@@ -78,20 +63,10 @@ class _PatchActionPanel extends StatelessWidget {
                 ),
               ],
             );
-            final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
-            if (footer.maxWidth < 720 * textScale) {
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [notice, const SizedBox(height: 12), buttons],
-              );
-            }
-            return Row(
-              children: [
-                Expanded(child: notice),
-                const SizedBox(width: 16),
-                buttons,
-              ],
-            );
+            final textScale = MediaQuery.textScalerOf(ctx).scale(14) / 14;
+            return footer.maxWidth < 720 * textScale
+                ? Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [notice, const SizedBox(height: 12), buttons])
+                : Row(children: [Expanded(child: notice), const SizedBox(width: 16), buttons]);
           },
         ),
       ),

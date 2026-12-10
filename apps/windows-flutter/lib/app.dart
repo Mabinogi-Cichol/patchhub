@@ -8,10 +8,8 @@ class PatchHubApp extends StatefulWidget {
 
   static VoidCallback? closeHandlerOf(BuildContext context) =>
       context.findAncestorWidgetOfExactType<PatchHubApp>()?.onClose;
-
   static ThemeMode themeModeOf(BuildContext context) =>
       context.findAncestorStateOfType<_PatchHubAppState>()!.themeMode;
-
   static void setThemeMode(BuildContext context, ThemeMode mode) =>
       context.findAncestorStateOfType<_PatchHubAppState>()!.setThemeMode(mode);
 
@@ -21,59 +19,38 @@ class PatchHubApp extends StatefulWidget {
 
 class _PatchHubAppState extends State<PatchHubApp> {
   ThemeMode themeMode = ThemeMode.system;
-
-  void setThemeMode(ThemeMode mode) {
-    setState(() => themeMode = mode);
-  }
+  void setThemeMode(ThemeMode mode) => setState(() => themeMode = mode);
 
   ThemeData theme(Brightness brightness) {
     final dark = brightness == Brightness.dark;
     final accent = dark ? const Color(0xff78a9ff) : const Color(0xff245dd8);
-    final scheme =
-        ColorScheme.fromSeed(
-          seedColor: const Color(0xff3b75ee),
-          brightness: brightness,
-          dynamicSchemeVariant: dark
-              ? DynamicSchemeVariant.monochrome
-              : DynamicSchemeVariant.tonalSpot,
-        ).copyWith(
-          primary: dark ? const Color(0xff346be0) : const Color(0xff245dd8),
-          onPrimary: Colors.white,
-          primaryContainer: dark
-              ? const Color(0xff303030)
-              : const Color(0xffe3edff),
-          onPrimaryContainer: dark
-              ? const Color(0xffeeeeee)
-              : const Color(0xff18489f),
-          secondary: accent,
-          onSecondary: dark ? const Color(0xff161616) : Colors.white,
-          secondaryContainer: dark
-              ? const Color(0xff242424)
-              : const Color(0xffeaf0f6),
-          onSecondaryContainer: dark
-              ? const Color(0xffeeeeee)
-              : const Color(0xff202020),
-          tertiary: accent,
-          surface: dark ? const Color(0xff191919) : Colors.white,
-          surfaceContainer: dark
-              ? const Color(0xff242424)
-              : const Color(0xffeaf0f6),
-          onSurface: dark ? const Color(0xffeeeeee) : const Color(0xff172333),
-          onSurfaceVariant: dark
-              ? const Color(0xffb8b8b8)
-              : const Color(0xff526176),
-          outline: dark ? const Color(0xff626262) : const Color(0xff8695aa),
-          outlineVariant: dark
-              ? const Color(0xff363636)
-              : const Color(0xffd5dee9),
-          surfaceTint: Colors.transparent,
-        );
+    final scheme = ColorScheme.fromSeed(
+      seedColor: const Color(0xff3b75ee),
+      brightness: brightness,
+      dynamicSchemeVariant: dark ? DynamicSchemeVariant.monochrome : DynamicSchemeVariant.tonalSpot,
+    ).copyWith(
+      primary: dark ? const Color(0xff346be0) : const Color(0xff245dd8),
+      onPrimary: Colors.white,
+      primaryContainer: dark ? const Color(0xff303030) : const Color(0xffe3edff),
+      onPrimaryContainer: dark ? const Color(0xffeeeeee) : const Color(0xff18489f),
+      secondary: accent,
+      onSecondary: dark ? const Color(0xff161616) : Colors.white,
+      secondaryContainer: dark ? const Color(0xff242424) : const Color(0xffeaf0f6),
+      onSecondaryContainer: dark ? const Color(0xffeeeeee) : const Color(0xff202020),
+      tertiary: accent,
+      surface: dark ? const Color(0xff191919) : Colors.white,
+      surfaceContainer: dark ? const Color(0xff242424) : const Color(0xffeaf0f6),
+      onSurface: dark ? const Color(0xffeeeeee) : const Color(0xff172333),
+      onSurfaceVariant: dark ? const Color(0xffb8b8b8) : const Color(0xff526176),
+      outline: dark ? const Color(0xff626262) : const Color(0xff8695aa),
+      outlineVariant: dark ? const Color(0xff363636) : const Color(0xffd5dee9),
+      surfaceTint: Colors.transparent,
+    );
+    final r10 = RoundedRectangleBorder(borderRadius: BorderRadius.circular(10));
     return ThemeData(
       useMaterial3: true,
       colorScheme: scheme,
-      scaffoldBackgroundColor: dark
-          ? const Color(0xff101010)
-          : const Color(0xfff3f5f8),
+      scaffoldBackgroundColor: dark ? const Color(0xff101010) : const Color(0xfff3f5f8),
       fontFamily: 'Segoe UI',
       fontFamilyFallback: const ['Microsoft YaHei UI', 'Microsoft YaHei'],
       appBarTheme: AppBarTheme(
@@ -96,10 +73,7 @@ class _PatchHubAppState extends State<PatchHubApp> {
         filled: true,
         fillColor: scheme.surfaceContainer,
         isDense: true,
-        contentPadding: const EdgeInsets.symmetric(
-          horizontal: 14,
-          vertical: 14,
-        ),
+        contentPadding: const EdgeInsets.all(14),
         border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(10),
@@ -114,9 +88,7 @@ class _PatchHubAppState extends State<PatchHubApp> {
         style: FilledButton.styleFrom(
           minimumSize: const Size(0, 44),
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(10),
-          ),
+          shape: r10,
         ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
@@ -124,16 +96,12 @@ class _PatchHubAppState extends State<PatchHubApp> {
           foregroundColor: scheme.onSurface,
           minimumSize: const Size(0, 40),
           side: BorderSide(color: scheme.outline),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(10),
-          ),
+          shape: r10,
         ),
       ),
       dividerColor: scheme.outlineVariant,
       focusColor: accent.withValues(alpha: 0.16),
-      textButtonTheme: TextButtonThemeData(
-        style: TextButton.styleFrom(foregroundColor: accent),
-      ),
+      textButtonTheme: TextButtonThemeData(style: TextButton.styleFrom(foregroundColor: accent)),
       progressIndicatorTheme: ProgressIndicatorThemeData(color: accent),
       textSelectionTheme: TextSelectionThemeData(
         cursorColor: accent,

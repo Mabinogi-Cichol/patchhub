@@ -3,11 +3,11 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../host/remote_server.dart';
+import 'common_ui.dart';
 
 class RemotePage extends StatefulWidget {
   const RemotePage({super.key, required this.server});
   final RemoteServer server;
-
   @override
   State<RemotePage> createState() => _RemotePageState();
 }
@@ -29,72 +29,54 @@ class _RemotePageState extends State<RemotePage> {
       if (!mounted) return;
       setState(() {
         addresses = result;
-        final listening = widget.server.url == null
-            ? null
-            : Uri.parse(widget.server.url!).host;
-        selected = result.any((address) => address.address == listening)
-            ? listening
-            : result.firstOrNull?.address;
+        final listening = widget.server.url == null ? null : Uri.parse(widget.server.url!).host;
+        selected = result.any((a) => a.address == listening) ? listening : result.firstOrNull?.address;
         addressError = null;
       });
-    } catch (failure) {
-      if (mounted) setState(() => addressError = failure);
+    } catch (f) {
+      if (mounted) setState(() => addressError = f);
     }
+  }
+
+  void _snack(String msg) {
+    if (mounted) showSnack(context, msg);
   }
 
   Future<void> toggle(bool enabled) async {
     try {
-      if (enabled) {
-        await widget.server.start(selected!);
-      } else {
-        await widget.server.stop();
-      }
-    } catch (failure) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('Remote 操作失败：$failure')));
+      await (enabled ? widget.server.start(selected!) : widget.server.stop());
+    } catch (f) {
+      _snack('Remote 操作失败：$f');
     }
-  }
-
-  void showMessage(String message) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> openRemote(String url) async {
     try {
-      if (!await launchUrl(
-        Uri.parse(url),
-        mode: LaunchMode.externalApplication,
-      )) {
-        showMessage('无法打开 Remote 网页');
-      }
-    } catch (failure) {
-      showMessage('无法打开 Remote 网页：$failure');
+      if (!await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication)) _snack('无法打开 Remote 网页');
+    } catch (f) {
+      _snack('无法打开 Remote 网页：$f');
     }
   }
 
   Future<void> copyKey(String key) async {
     try {
       await Clipboard.setData(ClipboardData(text: key));
-      showMessage('已复制密钥');
-    } catch (failure) {
-      showMessage('复制密钥失败：$failure');
+      _snack('已复制密钥');
+    } catch (f) {
+      _snack('复制密钥失败：$f');
     }
   }
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: widget.server,
-    builder: (context, _) {
-      final server = widget.server;
-      final theme = Theme.of(context);
+    builder: (ctx, _) {
+      final server = widget.server, theme = Theme.of(ctx);
       return ListView(
         key: const PageStorageKey('settings-remote'),
         padding: const EdgeInsets.all(28),
         children: [
-          Text('Remote', style: Theme.of(context).textTheme.headlineSmall),
+          Text('Remote', style: theme.textTheme.headlineSmall),
           const SizedBox(height: 8),
           const Text('在同一局域网的浏览器中管理这台设备的全局来源及导入 Lua。'),
           const SizedBox(height: 24),
@@ -103,96 +85,52 @@ class _RemotePageState extends State<RemotePage> {
               initialValue: selected,
               isExpanded: true,
               decoration: const InputDecoration(labelText: '局域网 IPv4 地址'),
-              items: [
-                for (final address in addresses!)
-                  DropdownMenuItem(
-                    value: address.address,
-                    child: Text(
-                      '${address.address} · ${address.name}',
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-              ],
-              onChanged: server.enabled || server.changing
-                  ? null
-                  : (value) => setState(() => selected = value),
+              items: [for (final a in addresses!) DropdownMenuItem(value: a.address, child: Text('${a.address} · ${a.name}', overflow: TextOverflow.ellipsis))],
+              onChanged: server.enabled || server.changing ? null : (v) => setState(() => selected = v),
             ),
           if (addresses?.isEmpty == true) const Text('未找到可用的局域网 IPv4 地址。'),
           if (addressError != null) SelectableText('地址读取失败：$addressError'),
           if (!server.enabled)
             Align(
               alignment: Alignment.centerLeft,
-              child: TextButton.icon(
-                onPressed: server.changing ? null : loadAddresses,
-                icon: const Icon(Icons.refresh),
-                label: const Text('刷新地址'),
-              ),
+              child: TextButton.icon(onPressed: server.changing ? null : loadAddresses, icon: const Icon(Icons.refresh), label: const Text('刷新地址')),
             ),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('启用 Remote'),
-            subtitle: Text(
-              server.changing
-                  ? '正在启动…'
-                  : server.enabled
-                  ? '正在监听，离开此页后仍可访问'
-                  : '已关闭',
-            ),
+            subtitle: Text(server.changing ? '正在启动…' : server.enabled ? '正在监听，离开此页后仍可访问' : '已关闭'),
             value: server.enabled,
-            onChanged: server.changing || (!server.enabled && selected == null)
-                ? null
-                : toggle,
+            onChanged: server.changing || (!server.enabled && selected == null) ? null : toggle,
           ),
           if (server.error != null) SelectableText('启动失败：${server.error}'),
           if (server.enabled) ...[
             const SizedBox(height: 12),
-            Card(
+            paddedCard(
               margin: EdgeInsets.zero,
               color: theme.colorScheme.surfaceContainerHigh,
-              child: Padding(
-                padding: const EdgeInsets.all(20),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('访问地址', style: theme.textTheme.labelLarge),
-                    const SizedBox(height: 4),
-                    SelectableText(
-                      server.url!,
-                      style: theme.textTheme.titleMedium,
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('访问地址', style: theme.textTheme.labelLarge),
+                  const SizedBox(height: 4),
+                  SelectableText(server.url!, style: theme.textTheme.titleMedium),
+                  const SizedBox(height: 16),
+                  Text('本次访问密钥', style: theme.textTheme.labelLarge),
+                  SelectableText(
+                    server.accessKey!,
+                    style: theme.textTheme.headlineMedium?.copyWith(
+                      fontWeight: FontWeight.w700, letterSpacing: 4,
+                      fontFeatures: const [FontFeature.tabularFigures()], color: theme.colorScheme.primary,
                     ),
-                    const SizedBox(height: 16),
-                    Text('本次访问密钥', style: theme.textTheme.labelLarge),
-                    SelectableText(
-                      server.accessKey!,
-                      style: theme.textTheme.headlineMedium?.copyWith(
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 4,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                        color: theme.colorScheme.primary,
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: FilledButton.icon(
-                            onPressed: () => openRemote(server.url!),
-                            icon: const Icon(Icons.open_in_new),
-                            label: const Text('打开网页'),
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: FilledButton.tonalIcon(
-                            onPressed: () => copyKey(server.accessKey!),
-                            icon: const Icon(Icons.copy_outlined),
-                            label: const Text('复制密钥'),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
+                  ),
+                  const SizedBox(height: 16),
+                  Row(children: [
+                    Expanded(child: FilledButton.icon(onPressed: () => openRemote(server.url!), icon: const Icon(Icons.open_in_new), label: const Text('打开网页'))),
+                    const SizedBox(width: 12),
+                    Expanded(child: FilledButton.tonalIcon(onPressed: () => copyKey(server.accessKey!), icon: const Icon(Icons.copy_outlined), label: const Text('复制密钥'))),
+                  ]),
+                ],
               ),
             ),
             const SizedBox(height: 16),

@@ -26,29 +26,15 @@ class _GameDetailToolbar extends StatelessWidget {
           selectedForegroundColor: scheme.onPrimaryContainer,
           side: BorderSide(color: scheme.outlineVariant),
           visualDensity: VisualDensity.compact,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-          ),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         ),
         segments: const [
-          ButtonSegment(
-            value: 0,
-            icon: Icon(Icons.build_outlined, size: 18),
-            label: Text('补丁管理'),
-          ),
-          ButtonSegment(
-            value: 1,
-            icon: Icon(Icons.receipt_long_outlined, size: 18),
-            label: Text('操作记录'),
-          ),
-          ButtonSegment(
-            value: 2,
-            icon: Icon(Icons.bookmark_outline, size: 18),
-            label: Text('游戏订阅'),
-          ),
+          ButtonSegment(value: 0, icon: Icon(Icons.build_outlined, size: 18), label: Text('补丁管理')),
+          ButtonSegment(value: 1, icon: Icon(Icons.receipt_long_outlined, size: 18), label: Text('操作记录')),
+          ButtonSegment(value: 2, icon: Icon(Icons.bookmark_outline, size: 18), label: Text('游戏订阅')),
         ],
         selected: {tab},
-        onSelectionChanged: (value) => onTabChanged(value.single),
+        onSelectionChanged: (v) => onTabChanged(v.single),
       ),
     );
     final rematch = Visibility(
@@ -62,36 +48,19 @@ class _GameDetailToolbar extends StatelessWidget {
           key: const ValueKey('game-rematch'),
           onPressed: running ? null : () => model.rematch(row),
           icon: running
-              ? const SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
+              ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
               : const Icon(Icons.refresh, size: 18),
           label: Text(running ? '正在匹配' : '重新匹配'),
         ),
       ),
     );
     return LayoutBuilder(
-      builder: (context, constraints) {
-        if (constraints.maxWidth < 560 * textScale) {
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              navigation,
-              const SizedBox(height: 8),
-              Align(alignment: Alignment.centerRight, child: rematch),
-            ],
-          );
-        }
-        return Row(
-          children: [
-            Expanded(child: navigation),
-            const SizedBox(width: 16),
-            rematch,
-          ],
-        );
-      },
+      builder: (_, c) => c.maxWidth < 560 * textScale
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [navigation, const SizedBox(height: 8), Align(alignment: Alignment.centerRight, child: rematch)],
+            )
+          : Row(children: [Expanded(child: navigation), const SizedBox(width: 16), rematch]),
     );
   }
 }

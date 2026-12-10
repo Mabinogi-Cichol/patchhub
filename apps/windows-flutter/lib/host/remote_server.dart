@@ -13,47 +13,36 @@ import 'core_task.dart';
 
 class RemoteServer extends ChangeNotifier {
   static const preferredPort = 47625;
-  RemoteServer(this.model, {Future<Uint8List> Function(String)? loadAsset})
-    : _loadAsset = loadAsset ?? _bundleAsset;
+  RemoteServer(this.model, {Future<Uint8List> Function(String)? loadAsset}) : _loadAsset = loadAsset ?? _bundleAsset;
 
   final AppModel model;
   final Future<Uint8List> Function(String) _loadAsset;
   HttpServer? _server;
-  Future<void>? _starting;
-  final _tasks = <String, CoreTask>{};
+  Future<void>? _starting, _receiving;
+  final _tasks = <String, CoreTask>{}, _installTasks = <String, CoreTask>{};
   final _games = <String, ({GameRow row, Map<String, Object?> game})>{};
-  int _nextGameId = 0;
-  final _installTasks = <String, CoreTask>{};
   final _installCleanup = <Future<void>>{};
+  int _nextGameId = 0;
   Map<String, Object?>? _installation;
-  Future<void>? _receiving;
-  bool _staleUploadsChecked = false;
-  bool _disposed = false;
-  bool changing = false;
+  bool _staleUploadsChecked = false, _disposed = false, changing = false;
   Object? error;
-  String? url;
-  String? accessKey;
+  String? url, accessKey;
   int? _lastPin;
+
   bool get enabled => _server != null;
-  Directory get _uploadDirectory =>
-      Directory('${model.client.paths.stateDirectory}/host-v3/remote-uploads');
+  Directory get _uploadDirectory => Directory('${model.client.paths.stateDirectory}/host-v3/remote-uploads');
 
   static Future<Uint8List> _bundleAsset(String name) async =>
-      (await rootBundle.load('packages/patchhub_remote_web/dist/$name')).buffer
-          .asUint8List();
+      (await rootBundle.load('packages/patchhub_remote_web/dist/$name')).buffer.asUint8List();
 
   static Future<List<({String name, String address})>> addresses() async {
-    final interfaces = await NetworkInterface.list(
-      type: InternetAddressType.IPv4,
-    );
-    final physical = (await const MethodChannel('patchhub/desktop')
-        .invokeListMethod<int>('physicalLanInterfaces'))!;
+    final interfaces = await NetworkInterface.list(type: InternetAddressType.IPv4);
+    final physical = (await const MethodChannel('patchhub/desktop').invokeListMethod<int>('physicalLanInterfaces'))!;
     return [
       for (final preferred in [true, false])
-        for (final interface in interfaces)
-          if (physical.contains(interface.index) == preferred)
-            for (final address in interface.addresses)
-              (name: interface.name, address: address.address),
+        for (final iface in interfaces)
+          if (physical.contains(iface.index) == preferred)
+            for (final addr in iface.addresses) (name: iface.name, address: addr.address),
     ];
   }
 
@@ -61,17 +50,20 @@ class RemoteServer extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
+  void _ensureOpen(HttpServer server) {
+    if (!identical(_server, server)) throw const _HttpError(409, 'remote_closed');
+  }
+
   Future<void> start(String address, {int? port}) async {
     if (changing || enabled) throw const CoreError('remote_busy');
     changing = true;
     error = null;
     _changed();
-    final operation = _bind(address, port);
-    _starting = operation;
+    final op = _starting = _bind(address, port);
     try {
-      await operation;
-    } catch (failure) {
-      error = failure;
+      await op;
+    } catch (f) {
+      error = f;
       rethrow;
     } finally {
       _starting = null;
@@ -82,55 +74,34 @@ class RemoteServer extends ChangeNotifier {
 
   Future<void> _bind(String address, int? port) async {
     final ip = InternetAddress(address);
-    if (ip.type != InternetAddressType.IPv4 ||
-        ip.isMulticast ||
-        ip.address == '0.0.0.0') {
+    if (ip.type != InternetAddressType.IPv4 || ip.isMulticast || ip.address == '0.0.0.0') {
       throw const CoreError('invalid_address', '请选择本机 IPv4 地址');
     }
     HttpServer server;
     try {
       server = await HttpServer.bind(ip, port ?? preferredPort);
-    } on SocketException catch (failure) {
-      // Winsock reports WSAEACCES when another socket owns the port exclusively.
-      final unavailablePort = Platform.isWindows
-          ? const [10048, 10013]
-          : const [98];
-      if (port != null ||
-          !unavailablePort.contains(failure.osError?.errorCode)) {
-        rethrow;
-      }
+    } on SocketException catch (f) {
+      final unavailable = Platform.isWindows ? const [10048, 10013] : const [98];
+      if (port != null || !unavailable.contains(f.osError?.errorCode)) rethrow;
       server = await HttpServer.bind(ip, 0);
     }
     _server = server;
     url = 'http://${ip.address}:${server.port}';
     final random = Random.secure();
     int pin;
-    do {
-      pin = random.nextInt(1000000);
-    } while (pin == _lastPin);
+    do { pin = random.nextInt(1000000); } while (pin == _lastPin);
     _lastPin = pin;
     accessKey = pin.toString().padLeft(6, '0');
-    server.listen((request) => unawaited(_handle(request, server)));
+    server.listen((req) => unawaited(_handle(req, server)));
   }
 
   Future<void> stop() async {
-    final starting = _starting;
-    if (starting != null) {
-      // A failed bind still leaves nothing to stop. A successful bind must be
-      // closed even when shutdown races with the settings switch.
-      try {
-        await starting;
-      } on SocketException catch (_) {
-        // The bind failure is already exposed by start().
-      } on CoreError catch (_) {
-        // Invalid local addresses are likewise reported by start().
-      }
+    if (_starting case final s?) {
+      try { await s; } on SocketException catch (_) {} on CoreError catch (_) {}
     }
-    final server = _server;
-    final receiving = _receiving;
+    final server = _server, receiving = _receiving;
     _server = null;
-    url = null;
-    accessKey = null;
+    url = accessKey = null;
     _tasks.clear();
     _games.clear();
     _installTasks.clear();
@@ -146,114 +117,69 @@ class RemoteServer extends ChangeNotifier {
     '/app.js': ('app.js', 'application/javascript; charset=utf-8'),
     '/style.css': ('style.css', 'text/css; charset=utf-8'),
   };
-
   static const _csp =
-      "default-src 'self'; script-src 'self'; style-src 'self'; "
-      "img-src 'self' data:; font-src 'self' data:; "
-      "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'";
+      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+      "font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'";
 
-  Future<void> _handle(HttpRequest request, HttpServer server) async {
-    final response = request.response;
-    response.headers
+  Future<void> _handle(HttpRequest req, HttpServer server) async {
+    final res = req.response;
+    res.headers
       ..set('X-Content-Type-Options', 'nosniff')
       ..set('Cache-Control', 'no-store')
       ..set('Referrer-Policy', 'no-referrer')
       ..set('Content-Security-Policy', _csp);
     try {
       final currentUrl = url;
-      if (!identical(_server, server) ||
-          currentUrl == null ||
-          request.headers.value(HttpHeaders.hostHeader) !=
-              Uri.parse(currentUrl).authority) {
+      if (!identical(_server, server) || currentUrl == null || req.headers.value(HttpHeaders.hostHeader) != Uri.parse(currentUrl).authority) {
         throw const _HttpError(403, 'invalid_host');
       }
-      final path = request.uri.path;
+      final path = req.uri.path;
       if (!path.startsWith('/api/')) {
         final asset = _assets[path];
-        if (request.method != 'GET' || asset == null) {
-          throw const _HttpError(404, 'not_found');
-        }
-        response.headers.set(HttpHeaders.contentTypeHeader, asset.$2);
+        if (req.method != 'GET' || asset == null) throw const _HttpError(404, 'not_found');
+        res.headers.set(HttpHeaders.contentTypeHeader, asset.$2);
         final bytes = await _loadAsset(asset.$1);
         if (asset.$1 == 'index.html') {
           final random = Random.secure();
-          final nonce = base64Url.encode(
-            List.generate(18, (_) => random.nextInt(256)),
-          );
-          response.headers.set(
-            'Content-Security-Policy',
-            _csp.replaceFirst(
-              "style-src 'self'",
-              "style-src 'self' 'nonce-$nonce'",
-            ),
-          );
-          response.add(
-            utf8.encode(
-              utf8
-                  .decode(bytes)
-                  .replaceFirst('__PATCHHUB_STYLE_NONCE__', nonce),
-            ),
-          );
+          final nonce = base64Url.encode(List.generate(18, (_) => random.nextInt(256)));
+          res.headers.set('Content-Security-Policy', _csp.replaceFirst("style-src 'self'", "style-src 'self' 'nonce-$nonce'"));
+          res.add(utf8.encode(utf8.decode(bytes).replaceFirst('__PATCHHUB_STYLE_NONCE__', nonce)));
         } else {
-          response.add(bytes);
+          res.add(bytes);
         }
       } else {
-        if (request.headers.value(HttpHeaders.authorizationHeader) !=
-            'Bearer $accessKey') {
-          throw const _HttpError(401, 'unauthorized');
-        }
-        if (request.method != 'GET' &&
-            request.headers.value('Origin') != currentUrl) {
-          throw const _HttpError(403, 'invalid_origin');
-        }
+        if (req.headers.value(HttpHeaders.authorizationHeader) != 'Bearer $accessKey') throw const _HttpError(401, 'unauthorized');
+        if (req.method != 'GET' && req.headers.value('Origin') != currentUrl) throw const _HttpError(403, 'invalid_origin');
         if (model.tasks.closing) throw const CoreError('app_closing');
-        final value = await _api(request, server);
-        response.headers.contentType = ContentType.json;
-        response.write(jsonEncode(value));
+        final value = await _api(req, server);
+        res.headers.contentType = ContentType.json;
+        res.write(jsonEncode(value));
       }
-    } on _HttpError catch (failure) {
-      _writeError(response, failure.status, failure.code, failure.detail);
-    } on CoreError catch (failure) {
-      final busy =
-          failure.code.endsWith('_busy') || failure.code == 'app_closing';
-      _writeError(response, busy ? 409 : 422, failure.code, failure.detail);
-    } on FormatException catch (failure) {
-      _writeError(response, 400, 'invalid_request', failure.message);
-    } catch (failure, stack) {
-      debugPrint('Remote 请求失败：$failure\n$stack');
-      _writeError(response, 500, 'remote_failed', '$failure');
+    } on _HttpError catch (f) {
+      _writeError(res, f.status, f.code, f.detail);
+    } on CoreError catch (f) {
+      _writeError(res, f.code.endsWith('_busy') || f.code == 'app_closing' ? 409 : 422, f.code, f.detail);
+    } on FormatException catch (f) {
+      _writeError(res, 400, 'invalid_request', f.message);
+    } catch (f, stack) {
+      debugPrint('Remote 请求失败：$f\n$stack');
+      _writeError(res, 500, 'remote_failed', '$f');
     } finally {
-      try {
-        await response.close();
-      } on SocketException catch (_) {
-        // A browser can disconnect while the host operation completes.
-      } on HttpException catch (_) {
-        // Stopping Remote also closes active HTTP connections.
-      }
+      try { await res.close(); } on SocketException catch (_) {} on HttpException catch (_) {}
     }
   }
 
-  void _writeError(
-    HttpResponse response,
-    int status,
-    String code,
-    String? detail,
-  ) {
-    response.statusCode = status;
-    response.headers.contentType = ContentType.json;
-    response.write(jsonEncode({'code': code, 'detail': detail}));
+  void _writeError(HttpResponse res, int status, String code, String? detail) {
+    res.statusCode = status;
+    res.headers.contentType = ContentType.json;
+    res.write(jsonEncode({'code': code, 'detail': detail}));
   }
 
-  Future<Map<String, dynamic>> _body(
-    HttpRequest request, {
-    bool allowEmpty = false,
-  }) async {
-    final text = await utf8.decoder.bind(request).join();
+  Future<Map<String, dynamic>> _body(HttpRequest req, {bool allowEmpty = false}) async {
+    final text = await utf8.decoder.bind(req).join();
     if (allowEmpty && text.isEmpty) return {};
     final value = jsonDecode(text);
-    if (value is! Map<String, dynamic>) {
-      throw const _HttpError(400, 'invalid_request', '需要 JSON 对象');
-    }
+    if (value is! Map<String, dynamic>) throw const _HttpError(400, 'invalid_request', '需要 JSON 对象');
     return value;
   }
 
@@ -263,144 +189,77 @@ class RemoteServer extends ChangeNotifier {
     return value;
   }
 
-  CoreTask _update(String id, bool force) {
-    final source = model.sources
-        .where((source) => source['id'] == id)
-        .firstOrNull;
-    if (source == null) throw const _HttpError(404, 'source_not_found');
-    if (source['role'] != 'publisher') {
-      throw const _HttpError(422, 'invalid_source_role');
-    }
-    return _startUpdate(id, force);
-  }
-
   CoreTask _startUpdate(String id, bool force) {
-    final task = model.startSource('update_source', {
-      'source_id': id,
-      'force': force,
-    });
+    final task = model.startSource('update_source', {'source_id': id, 'force': force});
     _rememberTask(task);
     return task;
   }
 
   void _rememberTask(CoreTask task) {
-    _tasks.removeWhere(
-      (_, previous) =>
-          !previous.running &&
-          previous.arguments['source_id'] == task.arguments['source_id'],
-    );
+    _tasks.removeWhere((_, prev) => !prev.running && prev.arguments['source_id'] == task.arguments['source_id']);
     _tasks[task.requestId] = task;
   }
 
-  Map<String, dynamic>? _error(CoreError? error) =>
-      error == null ? null : {'code': error.code, 'detail': error.detail};
+  Map<String, dynamic>? _err(CoreError? e) => e == null ? null : {'code': e.code, 'detail': e.detail};
 
-  Map<String, dynamic> _taskSnapshot(CoreTask task) => {
-    'task_id': task.requestId,
-    'method': task.method,
-    'running': task.running,
-    'cancel_requested': task.cancelRequested,
-    'progress': task.progress,
-    'result': task.result,
-    'error': _error(task.error),
-    'control_error': _error(task.controlError),
-    'diagnostics': task.diagnostics,
+  Map<String, dynamic> _taskSnapshot(CoreTask t) => {
+    'task_id': t.requestId, 'method': t.method, 'running': t.running, 'cancel_requested': t.cancelRequested,
+    'progress': t.progress, 'result': t.result, 'error': _err(t.error), 'control_error': _err(t.controlError), 'diagnostics': t.diagnostics,
   };
 
   Future<Object?> _listGames(HttpServer server) async {
     final report = await model.client.call('scan') as Map<String, dynamic>;
-    if (!identical(_server, server)) {
-      throw const _HttpError(409, 'remote_closed');
-    }
-    final rows = ScanSnapshot(report).rows
-        .where((row) => row.game['availability'] == 'installed');
-    final existing = {
-      for (final entry in _games.entries) entry.value.row.id: entry.key,
-    };
-    final counts = <int, int>{};
-    for (final row in rows) {
-      counts.update(
-        row.game['appid'] as int,
-        (count) => count + 1,
-        ifAbsent: () => 1,
-      );
-    }
+    _ensureOpen(server);
+    final rows = ScanSnapshot(report).rows.where((r) => r.game['availability'] == 'installed');
+    final existing = {for (final e in _games.entries) e.value.row.id: e.key};
+    final counts = countGamesByAppId(rows);
     _games.clear();
-    for (final row in rows) {
-      final appid = row.game['appid'] as int;
-      final id = existing[row.id] ?? '${++_nextGameId}';
-      _games[id] = (
-        row: row,
-        game: {
-          'game_id': id,
-          'appid': appid,
-          'name': row.name,
-          if (counts[appid]! > 1) 'library': row.game['library_path'],
-        },
-      );
+    for (final r in rows) {
+      final appid = r.game['appid'] as int, id = existing[r.id] ?? '${++_nextGameId}';
+      _games[id] = (row: r, game: {'game_id': id, 'appid': appid, 'name': r.name, if (counts[appid]! > 1) 'library': r.game['library_path']});
     }
-    return {
-      'games': [for (final entry in _games.values) entry.game],
-    };
+    return {'games': [for (final e in _games.values) e.game]};
   }
 
   Future<Object?> _gameArtwork(Uri uri, HttpServer server) async {
-    final query = uri.queryParametersAll['appids'];
-    if (query == null || query.length != 1 || query.single.isEmpty) {
-      throw const _HttpError(400, 'invalid_request');
-    }
-    final allowed = {
-      for (final entry in _games.values) entry.game['appid'] as int,
-    };
+    final q = uri.queryParametersAll['appids'];
+    if (q == null || q.length != 1 || q.single.isEmpty) throw const _HttpError(400, 'invalid_request');
+    final allowed = {for (final e in _games.values) e.game['appid'] as int};
     final appids = <int>{};
-    for (final value in query.single.split(',')) {
-      final appid = int.tryParse(value, radix: 10);
-      if (appid == null || !RegExp(r'^[0-9]+$').hasMatch(value)) {
-        throw const _HttpError(400, 'invalid_request');
-      }
-      if (!allowed.contains(appid)) {
-        throw const _HttpError(404, 'game_not_found');
-      }
+    for (final v in q.single.split(',')) {
+      final appid = int.tryParse(v, radix: 10);
+      if (appid == null || !RegExp(r'^[0-9]+$').hasMatch(v)) throw const _HttpError(400, 'invalid_request');
+      if (!allowed.contains(appid)) throw const _HttpError(404, 'game_not_found');
       appids.add(appid);
     }
-    final result = await model.client.call('steam_library_artwork', {
-      'appids': appids.toList(),
-    });
-    if (!identical(_server, server)) {
-      throw const _HttpError(409, 'remote_closed');
-    }
+    final result = await model.client.call('steam_library_artwork', {'appids': appids.toList()});
+    _ensureOpen(server);
     return result;
   }
 
-  static final _uuid = RegExp(
-    r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
-  );
+  static final _uuid = RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$');
 
   String _uploadId() {
     final random = Random.secure();
     final bytes = List.generate(16, (_) => random.nextInt(256));
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    final hex = bytes
-        .map((value) => value.toRadixString(16).padLeft(2, '0'))
-        .join();
-    return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-'
-        '${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}';
+    final h = bytes.map((v) => v.toRadixString(16).padLeft(2, '0')).join();
+    return '${h.substring(0, 8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-${h.substring(16, 20)}-${h.substring(20)}';
   }
 
-  Future<Map<String, String>> _upload(
-    HttpRequest request,
-    HttpServer server,
-    String gameId,
-  ) async {
+  void _recordUploadFailure(HttpServer server, Map<String, Object?> identity, _HttpError err) {
+    if (identical(_server, server)) {
+      _installation = {...identity, 'state': 'upload_failed', 'error': {'code': err.code, 'detail': err.detail}};
+    }
+  }
+
+  Future<Map<String, String>> _upload(HttpRequest req, HttpServer server, String gameId) async {
     final game = _games[gameId];
     if (game == null) throw const _HttpError(404, 'game_not_found');
-    if (_receiving != null || model.tasks.installation?.running == true) {
-      throw const _HttpError(409, 'installer_busy');
-    }
-    final format = request.headers.value('X-Patch-Format');
-    final submission = request.headers.value('X-Submission-Id');
-    if (request.headers.contentType?.mimeType != 'application/octet-stream' ||
+    if (_receiving != null || model.tasks.installation?.running == true) throw const _HttpError(409, 'installer_busy');
+    final format = req.headers.value('X-Patch-Format'), submission = req.headers.value('X-Submission-Id');
+    if (req.headers.contentType?.mimeType != 'application/octet-stream' ||
         (format != 'zip' && format != 'exe') ||
         submission == null ||
         !_uuid.hasMatch(submission)) {
@@ -408,77 +267,41 @@ class RemoteServer extends ChangeNotifier {
     }
     final lifetime = Completer<void>();
     _receiving = lifetime.future;
-    final identity = {
-      'submission_id': submission,
-      'game': game.game,
-      'format': format,
-    };
+    final identity = {'submission_id': submission, 'game': game.game, 'format': format};
     _installation = {...identity, 'state': 'receiving'};
     File? temporary;
     try {
-      final directory = _uploadDirectory;
-      await _prepareUploadDirectory(directory);
+      final dir = _uploadDirectory;
+      await _checkUploadDirectory(dir);
+      await dir.create(recursive: true);
+      if (!_staleUploadsChecked) _staleUploadsChecked = await _cleanOrphanUploads(dir);
       final id = _uploadId();
-      final partial = await File('${directory.path}/$id.partial')
-          .create(exclusive: true);
-      temporary = partial;
-      await _receive(request, partial);
-      final archive = await partial.rename('${directory.path}/$id.$format');
-      temporary = archive;
-      if (!identical(_server, server)) {
-        throw const _HttpError(409, 'remote_closed');
-      }
+      final partial = temporary = await File('${dir.path}/$id.partial').create(exclusive: true);
+      await _receive(req, partial);
+      final archive = temporary = await partial.rename('${dir.path}/$id.$format');
+      _ensureOpen(server);
       if (model.tasks.closing) throw const _HttpError(409, 'app_closing');
-      if (model.tasks.installation?.running == true) {
-        throw const _HttpError(409, 'installer_busy');
-      }
+      if (model.tasks.installation?.running == true) throw const _HttpError(409, 'installer_busy');
       final task = model.tasks.startInstall({
-        'instance_id': game.row.id,
-        'local_archive': {'upload_id': id, 'format': format},
-        'operation': 'overwrite',
-        'cleanup_policy': 'disabled',
+        'instance_id': game.row.id, 'local_archive': {'upload_id': id, 'format': format},
+        'operation': 'overwrite', 'cleanup_policy': 'disabled',
       });
       temporary = null;
       _installTasks[task.requestId] = task;
-      if (_installTasks.length > 64) {
-        _installTasks.remove(_installTasks.keys.first);
-      }
-      _installation = {
-        ...identity,
-        'state': 'started',
-        'task_id': task.requestId,
-      };
-      final cleanup = task.done.then((_) async {
-        await _deleteUpload(archive);
-      });
+      if (_installTasks.length > 64) _installTasks.remove(_installTasks.keys.first);
+      _installation = {...identity, 'state': 'started', 'task_id': task.requestId};
+      final cleanup = task.done.then((_) => _deleteUpload(archive));
       _installCleanup.add(cleanup);
       unawaited(cleanup.whenComplete(() => _installCleanup.remove(cleanup)));
       return {'task_id': task.requestId};
-    } on FileSystemException catch (failure) {
-      final full =
-          failure.osError?.errorCode == (Platform.isWindows ? 112 : 28) ||
-          (Platform.isWindows && failure.osError?.errorCode == 39);
-      final error = _HttpError(
-        full ? 507 : 500,
-        full ? 'upload_storage_full' : 'storage_error',
-        failure.message,
-      );
-      if (identical(_server, server)) {
-        _installation = {
-          ...identity,
-          'state': 'upload_failed',
-          'error': {'code': error.code, 'detail': error.detail},
-        };
-      }
-      throw error;
-    } on _HttpError catch (error) {
-      if (identical(_server, server)) {
-        _installation = {
-          ...identity,
-          'state': 'upload_failed',
-          'error': {'code': error.code, 'detail': error.detail},
-        };
-      }
+    } on FileSystemException catch (f) {
+      final code = f.osError?.errorCode;
+      final full = code == (Platform.isWindows ? 112 : 28) || (Platform.isWindows && code == 39);
+      final err = _HttpError(full ? 507 : 500, full ? 'upload_storage_full' : 'storage_error', f.message);
+      _recordUploadFailure(server, identity, err);
+      throw err;
+    } on _HttpError catch (err) {
+      _recordUploadFailure(server, identity, err);
       rethrow;
     } finally {
       if (temporary != null) await _deleteUpload(temporary);
@@ -487,83 +310,56 @@ class RemoteServer extends ChangeNotifier {
     }
   }
 
-  Future<void> _checkUploadDirectory(Directory directory) async {
-    for (var current = directory.absolute; ; current = current.parent) {
-      final type = await FileSystemEntity.type(
-        current.path,
-        followLinks: false,
-      );
-      if (type != FileSystemEntityType.directory &&
-          type != FileSystemEntityType.notFound) {
+  Future<void> _checkUploadDirectory(Directory dir) async {
+    for (var cur = dir.absolute; ; cur = cur.parent) {
+      final type = await FileSystemEntity.type(cur.path, followLinks: false);
+      if (type != FileSystemEntityType.directory && type != FileSystemEntityType.notFound) {
         throw const _HttpError(500, 'storage_error', '暂存路径不是普通目录');
       }
-      if (current.path == current.parent.path) break;
-    }
-  }
-
-  Future<void> _prepareUploadDirectory(Directory directory) async {
-    await _checkUploadDirectory(directory);
-    await directory.create(recursive: true);
-    if (!_staleUploadsChecked) {
-      _staleUploadsChecked = await _cleanOrphanUploads(directory);
+      if (cur.path == cur.parent.path) break;
     }
   }
 
   Future<void> recoverUploads() async {
-    final directory = _uploadDirectory;
+    final dir = _uploadDirectory;
     try {
-      if (!await directory.exists()) return;
-      await _checkUploadDirectory(directory);
-      _staleUploadsChecked = await _cleanOrphanUploads(directory);
-    } on IOException catch (failure) {
-      debugPrint('无法清理上次退出留下的 Remote 暂存文件：$failure');
-    } on _HttpError catch (failure) {
-      debugPrint('无法检查 Remote 暂存目录：${failure.detail}');
+      if (!await dir.exists()) return;
+      await _checkUploadDirectory(dir);
+      _staleUploadsChecked = await _cleanOrphanUploads(dir);
+    } on IOException catch (f) {
+      debugPrint('无法清理上次退出留下的 Remote 暂存文件：$f');
+    } on _HttpError catch (f) {
+      debugPrint('无法检查 Remote 暂存目录：${f.detail}');
     }
   }
 
-  Future<bool> _cleanOrphanUploads(Directory directory) async {
-    final leftovers = await directory
+  Future<bool> _cleanOrphanUploads(Directory dir) async {
+    final leftovers = await dir
         .list(followLinks: false)
-        .where((entry) {
-          final name = entry.uri.pathSegments.last;
-          final dot = name.lastIndexOf('.');
-          return entry is File &&
-              dot > 0 &&
-              _uuid.hasMatch(name.substring(0, dot)) &&
-              ['partial', 'exe', 'zip'].contains(name.substring(dot + 1));
+        .where((e) {
+          final name = e.uri.pathSegments.last, dot = name.lastIndexOf('.');
+          return e is File && dot > 0 && _uuid.hasMatch(name.substring(0, dot)) && const {'partial', 'exe', 'zip'}.contains(name.substring(dot + 1));
         })
         .cast<File>()
         .toList();
     if (leftovers.isEmpty) return true;
-    // The previous single-instance host may have left a child finishing its
-    // cancellation. Only sweep after the bundled installer processes exit.
     if (Platform.isWindows) {
-      final processes = await Process.run('tasklist.exe', [
-        '/FO',
-        'CSV',
-        '/NH',
-      ]);
-      if (processes.exitCode != 0 ||
-          RegExp(
-            r'^"patchhub-(core|worker)\.exe"',
-            caseSensitive: false,
-            multiLine: true,
-          ).hasMatch(processes.stdout as String)) {
+      final proc = await Process.run('tasklist.exe', ['/FO', 'CSV', '/NH']);
+      if (proc.exitCode != 0 || RegExp(r'^"patchhub-(core|worker)\.exe"', caseSensitive: false, multiLine: true).hasMatch(proc.stdout as String)) {
         return false;
       }
     }
-    for (final leftover in leftovers) {
-      await _deleteUpload(leftover);
+    for (final file in leftovers) {
+      await _deleteUpload(file);
     }
     return true;
   }
 
-  Future<void> _receive(HttpRequest request, File partial) async {
+  Future<void> _receive(HttpRequest req, File partial) async {
     final file = await partial.open(mode: FileMode.write);
     var size = 0;
     try {
-      await for (final chunk in request) {
+      await for (final chunk in req) {
         await file.writeFrom(chunk);
         size += chunk.length;
       }
@@ -574,156 +370,85 @@ class RemoteServer extends ChangeNotifier {
     } finally {
       await file.close();
     }
-    if (size == 0 ||
-        (request.contentLength >= 0 && size != request.contentLength)) {
-      throw const _HttpError(400, 'upload_incomplete');
-    }
+    if (size == 0 || (req.contentLength >= 0 && size != req.contentLength)) throw const _HttpError(400, 'upload_incomplete');
   }
 
   Future<void> _deleteUpload(File file) async {
-    try {
-      await file.delete();
-    } on FileSystemException catch (failure) {
-      debugPrint('Remote 暂存文件清理失败：$failure');
-    }
+    try { await file.delete(); } on FileSystemException catch (f) { debugPrint('Remote 暂存文件清理失败：$f'); }
   }
 
   Future<void> waitForInstallCleanup() => Future.wait(_installCleanup);
 
-  Future<Object?> _api(HttpRequest request, HttpServer server) async {
-    final parts = request.uri.pathSegments;
-    final method = request.method;
-    if (parts.length == 2) {
-      switch ((method, parts[1])) {
-        case ('GET', 'games'):
-          return _listGames(server);
-        case ('GET', 'sources'):
-          await model.loadSources();
-          return {
-            'sources': model.sources,
-            'settings_revision': model.settingsRevision,
-          };
-        case ('GET', 'script-prompt'):
-          return model.client.call('get_script_source_prompt');
-        case ('POST', 'sources'):
-          final body = await _body(request);
-          final value = await model.mutate('import_script_source', {
-            'api_version': 1,
-            'code': _field<String>(body, 'code'),
-          });
-          final id = (value['rule'] as Map)['id'];
-          final task = model.tasks.sources['update_source:$id'];
-          if (task != null) {
-            _rememberTask(task);
-            return {...value, 'task_id': task.requestId};
-          }
-          return value;
-        case ('POST', 'updates'):
-          final body = await _body(request, allowEmpty: true);
-          final force = body.containsKey('force')
-              ? _field<bool>(body, 'force')
-              : false;
-          final targets = await model.client.call('source_update_targets', {
-            'active_source_ids': [
-              for (final task in model.tasks.sources.values)
-                if (task.method == 'update_source' && task.running)
-                  task.arguments['source_id'],
-            ],
-          }) as Map<String, dynamic>;
-          final tasks = [
-            for (final id in targets['source_ids'] as List)
-              {
-                'source_id': id,
-                'task_id': _startUpdate(id as String, force).requestId,
-              },
-          ];
-          return {
-            'task_ids': [for (final task in tasks) task['task_id']],
-            'tasks': tasks,
-          };
-      }
-    }
-    if (method == 'GET' &&
-        parts.length == 3 &&
-        parts[1] == 'games' &&
-        parts[2] == 'artwork') {
-      return _gameArtwork(request.uri, server);
-    }
-    if (parts.length == 4 && parts[1] == 'games') {
-      if (method == 'GET' &&
-          parts[2] == 'installations' &&
-          parts[3] == 'current') {
+  Future<Object?> _api(HttpRequest req, HttpServer server) async {
+    switch ((req.method, req.uri.pathSegments)) {
+      case ('GET', ['api', 'games']):
+        return _listGames(server);
+      case ('GET', ['api', 'games', 'artwork']):
+        return _gameArtwork(req.uri, server);
+      case ('GET', ['api', 'games', 'installations', 'current']):
         return {'installation': _installation};
-      }
-      if (method == 'POST' && parts[3] == 'installations') {
-        final result = await _upload(request, server, parts[2]);
-        request.response.statusCode = HttpStatus.accepted;
+      case ('POST', ['api', 'games', final gameId, 'installations']):
+        final result = await _upload(req, server, gameId);
+        req.response.statusCode = HttpStatus.accepted;
         return result;
-      }
-    }
-    if (parts.length >= 3 && parts[1] == 'sources') {
-      final id = parts[2];
-      if (parts.length == 3 && method == 'DELETE') {
+      case ('GET', ['api', 'sources']):
+        await model.loadSources();
+        return {'sources': model.sources, 'settings_revision': model.settingsRevision};
+      case ('GET', ['api', 'script-prompt']):
+        return model.client.call('get_script_source_prompt');
+      case ('POST', ['api', 'sources']):
+        final value = await model.mutate('import_script_source', {'api_version': 1, 'code': _field<String>(await _body(req), 'code')});
+        final task = model.tasks.sources['update_source:${(value['rule'] as Map)['id']}'];
+        if (task != null) {
+          _rememberTask(task);
+          return {...value, 'task_id': task.requestId};
+        }
+        return value;
+      case ('POST', ['api', 'updates']):
+        final body = await _body(req, allowEmpty: true);
+        final force = body.containsKey('force') ? _field<bool>(body, 'force') : false;
+        final targets = await model.client.call('source_update_targets', {
+          'active_source_ids': [for (final t in model.tasks.sources.values) if (t.method == 'update_source' && t.running) t.arguments['source_id']],
+        }) as Map<String, dynamic>;
+        final tasks = [for (final id in targets['source_ids'] as List) {'source_id': id, 'task_id': _startUpdate(id as String, force).requestId}];
+        return {'task_ids': [for (final t in tasks) t['task_id']], 'tasks': tasks};
+      case ('DELETE', ['api', 'sources', final id]):
         final result = await model.mutate('remove_source', {'source_id': id});
-        _tasks.removeWhere(
-          (_, task) => !task.running && task.arguments['source_id'] == id,
-        );
+        _tasks.removeWhere((_, t) => !t.running && t.arguments['source_id'] == id);
         return result;
-      }
-      if (parts.length == 4) {
-        final action = parts[3];
-        if (method == 'GET' && action == 'script') {
-          return model.client.call('get_script_source', {'source_id': id});
-        }
-        if (method == 'PUT') {
-          final body = await _body(request);
-          final (coreMethod, key, value) = switch (action) {
-            'script' => (
-              'import_script_source',
-              'code',
-              _field<String>(body, 'code'),
-            ),
-            'enabled' => (
-              'set_source_enabled',
-              'enabled',
-              _field<bool>(body, 'enabled'),
-            ),
-            'name' => ('set_source_name', 'name', _field<String>(body, 'name')),
-            'interval' => (
-              'set_source_update_interval',
-              'interval_hours',
-              _field<int>(body, 'interval_hours'),
-            ),
-            _ => throw const _HttpError(404, 'not_found'),
-          };
-          return model.mutate(coreMethod, {
-            'source_id': id,
-            key: value,
-            if (action == 'script') 'api_version': 1,
-          });
-        }
-        if (method == 'POST' && action == 'updates') {
-          final body = await _body(request, allowEmpty: true);
-          final force = body.containsKey('force')
-              ? _field<bool>(body, 'force')
-              : false;
-          await model.loadSources();
-          return {'task_id': _update(id, force).requestId};
-        }
-      }
-    }
-    if (parts.length >= 3 && parts[1] == 'tasks') {
-      final task = _installTasks[parts[2]] ?? _tasks[parts[2]];
-      if (task == null) throw const _HttpError(404, 'task_not_found');
-      if (parts.length == 3 && method == 'GET') {
+      case ('GET', ['api', 'sources', final id, 'script']):
+        return model.client.call('get_script_source', {'source_id': id});
+      case ('PUT', ['api', 'sources', final id, final action]):
+        final body = await _body(req);
+        final (m, k, v) = switch (action) {
+          'script' => ('import_script_source', 'code', _field<String>(body, 'code')),
+          'enabled' => ('set_source_enabled', 'enabled', _field<bool>(body, 'enabled')),
+          'name' => ('set_source_name', 'name', _field<String>(body, 'name')),
+          'interval' => ('set_source_update_interval', 'interval_hours', _field<int>(body, 'interval_hours')),
+          _ => throw const _HttpError(404, 'not_found'),
+        };
+        return model.mutate(m, {'source_id': id, k: v, if (action == 'script') 'api_version': 1});
+      case ('POST', ['api', 'sources', final id, 'updates']):
+        final body = await _body(req, allowEmpty: true);
+        final force = body.containsKey('force') ? _field<bool>(body, 'force') : false;
+        await model.loadSources();
+        final source = model.sources.where((s) => s['id'] == id).firstOrNull;
+        if (source == null) throw const _HttpError(404, 'source_not_found');
+        if (source['role'] != 'publisher') throw const _HttpError(422, 'invalid_source_role');
+        return {'task_id': _startUpdate(id, force).requestId};
+      case ('GET', ['api', 'tasks', final id]) || ('POST', ['api', 'tasks', final id, 'cancel']):
+        final task = _installTasks[id] ?? _tasks[id];
+        if (task == null) throw const _HttpError(404, 'task_not_found');
+        if (req.method == 'POST') await task.cancel();
         return _taskSnapshot(task);
-      }
-      if (parts.length == 4 && parts[3] == 'cancel' && method == 'POST') {
-        await task.cancel();
-        return _taskSnapshot(task);
-      }
+      default:
+        final parts = req.uri.pathSegments;
+        if (parts.length >= 3 && parts[1] == 'tasks' &&
+            !_installTasks.containsKey(parts[2]) && !_tasks.containsKey(parts[2])) {
+          throw const _HttpError(404, 'task_not_found');
+        }
+        throw const _HttpError(404, 'not_found');
     }
-    throw const _HttpError(404, 'not_found');
   }
 
   @override

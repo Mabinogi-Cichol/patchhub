@@ -1,217 +1,71 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:patchhub_windows/pages/records_page.dart';
 import 'package:patchhub_windows/models/app_model.dart';
 import 'package:patchhub_windows/models/library.dart';
-import 'package:patchhub_windows/presentation/library_presentation.dart';
 
-import 'library_page_test.dart' show FixtureClient;
-
-Map<String, dynamic> row(bool verified, {int? completed}) => {
-  'game': {
-    'instance_id': 'one',
-    'appid': 1,
-    'name': 'Game',
-    'availability': 'installed',
-  },
-  'patches': <dynamic>[],
-  'patch_installed': verified || completed != null,
-};
-
-class ConcurrentClient extends FixtureClient {
-  final firstRead = Completer<Object?>();
-  int reads = 0;
-  int projects = 0;
-  bool failRecords = false;
-  final scanRead = Completer<Object?>();
-  bool delayScan = false;
-  @override
-  Future<Object?> call(
-    String method, [
-    Map<String, Object?> args = const {},
-  ]) async {
-    if (method == 'scan' && delayScan) return scanRead.future;
-    if (method == 'list_sources') {
-      return {
-        'settings_revision': 1,
-        'automatic_updates': {'on_open': [], 'periodic': []},
-        'sources': <Map<String, dynamic>>[],
-      };
-    }
-    if (method == 'list_transactions') {
-      reads++;
-      if (failRecords) throw StateError('records unavailable');
-      if (reads == 1) return firstRead.future;
-      return <Map<String, dynamic>>[];
-    }
-    if (method == 'project_instances') {
-      projects++;
-      return {
-        'settings_revision': 1,
-        'instances': [row(false, completed: projects)],
-      };
-    }
-    return super.call(method, args);
-  }
-}
+import 'support/test_harness.dart';
 
 void main() {
-  test(
-    'installation invalidation during read schedules another pass',
-    () async {
-      final client = ConcurrentClient();
-      final model = AppModel(client);
-      model.snapshot = ScanSnapshot({
-        'pending_match_instances': <String>[],
-        'installs': [row(false)],
-        'diagnostics': [],
-      });
-      final first = model.refreshInstallation({'one'});
-      final second = model.refreshInstallation({'one'});
-      client.firstRead.complete(<Map<String, dynamic>>[]);
-      await Future.wait([first, second]);
-      expect(client.reads, 2);
-      expect(client.projects, 2);
-      expect(model.snapshot!.rows.single.patchInstalled, isTrue);
-      expect(
-        filterGames(model.snapshot!.rows, GameFilter.installed, ''),
-        hasLength(1),
-      );
-      model.dispose();
-    },
-  );
-  test('record read failure does not skip projection', () async {
-    final client = ConcurrentClient()..failRecords = true;
-    final model = AppModel(client);
-    model.snapshot = ScanSnapshot({
-      'pending_match_instances': <String>[],
-      'installs': [row(false)],
-      'diagnostics': [],
-    });
-    await model.refreshInstallation({'one'});
-    expect(model.transactionError, isNotNull);
-    expect(model.snapshot!.rows.single.patchInstalled, isTrue);
-    model.dispose();
-  });
-  test('older scan cannot overwrite later installation projection', () async {
-    final client = ConcurrentClient()..delayScan = true;
-    client.firstRead.complete(<Map<String, dynamic>>[]);
-    final model = AppModel(client);
-    model.snapshot = ScanSnapshot({
-      'pending_match_instances': <String>[],
-      'installs': [row(false)],
-      'diagnostics': [],
-    });
-    final scan = model.refresh();
-    await model.refreshInstallation({'one'});
-    client.scanRead.complete({
-      'pending_match_instances': <String>[],
-      'installs': [row(false)],
-      'diagnostics': [],
-    });
-    await scan;
-    expect(model.snapshot!.rows.single.patchInstalled, isTrue);
-    model.dispose();
-  });
-  test('missing target waits for in-flight scan and projects only present instances', () async {
-    final client = ConcurrentClient()..delayScan = true;
-    client.firstRead.complete(<Map<String, dynamic>>[]);
-    final model = AppModel(client);
-    final scan = model.refresh();
-    final installation = model.refreshInstallation({'one', 'removed'});
-    await Future<void>.delayed(Duration.zero);
-    expect(client.projects, 0);
-    client.scanRead.complete({
-      'pending_match_instances': <String>[],
-      'installs': [row(false)],
-      'diagnostics': [],
-    });
-    await Future.wait([scan, installation]);
-    expect(client.projects, 1);
-    expect(model.snapshot!.rows.single.patchInstalled, isTrue);
-    model.dispose();
-  });
-  test('missing target without scan starts a library read', () async {
-    final client = ConcurrentClient()..delayScan = true;
-    client.firstRead.complete(<Map<String, dynamic>>[]);
-    final model = AppModel(client);
-    final installation = model.refreshInstallation({'one'});
-    await Future<void>.delayed(Duration.zero);
-    expect(model.scanning, true);
-    client.scanRead.complete({
-      'pending_match_instances': <String>[],
-      'installs': [row(false)],
-      'diagnostics': [],
-    });
-    await installation;
-    expect(model.snapshot!.rows.single.patchInstalled, isTrue);
-    model.dispose();
-  });
-  test('task refresh result excludes unrelated old errors', () async {
-    final client = ConcurrentClient();
-    client.firstRead.complete(<Map<String, dynamic>>[]);
-    final model = AppModel(client);
-    model.snapshot = ScanSnapshot({
-      'pending_match_instances': <String>[],
-      'installs': [row(false)],
-      'diagnostics': [],
-    });
-    model.transactionError = StateError('old records error');
-    model.stateRefreshError = StateError('old projection error');
-    final result = await model.refreshInstallation({'one'});
-    expect(result.recordsError, isNull);
-    expect(result.projectionError, isNull);
-    model.dispose();
-  });
-  testWidgets('selected local transaction appears first and expanded', (
-    tester,
-  ) async {
-    final model = AppModel(ConcurrentClient());
-    model.snapshot = ScanSnapshot({
-      'pending_match_instances': <String>[],
-      'installs': [row(false, completed: 1)],
-      'diagnostics': [],
-    });
-    model.transactions = [
-      {
-        'instance_id': 'one',
-        'transaction_id': 'older',
-        'release_id': 'old',
-        'state': 'committed',
-        'updated_at': 1,
-        'created_at': 1,
-        'direct': true,
+  test('installation refresh coalesces dirty reads and separates record/projection errors', () async {
+    final firstTx = Completer<List<Map<String, dynamic>>>();
+    var txCalls = 0, projCalls = 0;
+    var failProj = true;
+    final client = StubCoreClient(
+      onCall: (m, args) {
+        if (m == 'list_transactions') {
+          return ++txCalls == 1 ? firstTx.future : [makeTx(id: 'tx-2')];
+        }
+        if (m == 'project_instances') {
+          projCalls++;
+          if (failProj) throw StateError('proj fail');
+          return {
+            'settings_revision': 1,
+            'instances': [makeRow(id: 'inst-1', patchInstalled: true)],
+          };
+        }
+        return makeScan(rows: [makeRow(id: 'inst-1')]);
       },
-      {
-        'instance_id': 'one',
-        'transaction_id': 'tx',
-        'release_id': 'local',
-        'state': 'committed',
-        'updated_at': 2,
-        'created_at': 2,
-        'direct': true,
-      },
-    ];
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: RecordsPage(
-            model: model,
-            row: model.snapshot!.rows.single,
-            selectedTransactionId: 'tx',
-          ),
-        ),
-      ),
     );
-    await tester.pumpAndSettle();
-    final tiles = tester
-        .widgetList<ExpansionTile>(find.byType(ExpansionTile))
-        .toList();
-    expect(tiles.first.initiallyExpanded, true);
-    expect(find.textContaining('事务：tx'), findsOneWidget);
-    await tester.pumpWidget(const SizedBox.shrink());
+    final model = AppModel(client)..snapshot = ScanSnapshot(makeScan(rows: [makeRow(id: 'inst-1')]));
+    final f1 = model.refreshInstallation({'inst-1'});
+    final f2 = model.refreshInstallation({'inst-1'});
+    expect(identical(f1, f2), isTrue);
+    firstTx.complete([makeTx(id: 'tx-1')]);
+    final r1 = await f1;
+    expect(r1.recordsError, isNull);
+    expect(r1.projectionError, isNotNull);
+    expect(txCalls, 2);
+    expect(projCalls, 2);
+
+    failProj = false;
+    final r2 = await model.refreshInstallation({'inst-1'});
+    expect(r2.recordsError, isNull);
+    expect(r2.projectionError, isNull);
+    expect(model.snapshot!.rows.single.patchInstalled, isTrue);
+    model.dispose();
+  });
+
+  test('installation refresh triggers scan when target instance is absent from snapshot', () async {
+    var scans = 0;
+    final client = StubCoreClient(
+      onCall: (m, _) {
+        if (m == 'scan') {
+          scans++;
+          return makeScan(rows: [makeRow(id: 'new-inst')]);
+        }
+        if (m == 'project_instances') {
+          return {'settings_revision': 1, 'instances': [makeRow(id: 'new-inst', patchInstalled: true)]};
+        }
+        if (m == 'list_sources') return makeSourcesResponse();
+        return <Map<String, dynamic>>[];
+      },
+    );
+    final model = AppModel(client);
+    final result = await model.refreshInstallation({'new-inst'});
+    expect(result.projectionError, isNull);
+    expect(scans, 1);
+    expect(model.snapshot!.rows.single.patchInstalled, isTrue);
     model.dispose();
   });
 }

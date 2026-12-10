@@ -1,3 +1,11 @@
+Map<int, int> countGamesByAppId(Iterable<GameRow> rows) {
+  final counts = <int, int>{};
+  for (final row in rows) {
+    counts.update(row.game['appid'] as int, (count) => count + 1, ifAbsent: () => 1);
+  }
+  return counts;
+}
+
 class GameRow {
   GameRow(this.value) {
     game = value['game'] as Map<String, dynamic>;
