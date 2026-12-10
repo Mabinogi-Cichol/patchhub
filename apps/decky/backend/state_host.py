@@ -1,8 +1,6 @@
 """Trusted host state directories; never reads legacy caches or journals."""
-import os
+import os, stat, uuid
 from pathlib import Path
-import stat
-import uuid
 
 
 def _plain(path):
@@ -14,71 +12,43 @@ def _plain(path):
 
 
 def prepare_host_state(state_dir, user_home, run_uid=None, run_gid=None):
-    """Create only fixed directories; never recursively repair ownership.
-
-    Core initializes its own atomic schema after this host boundary. Migration
-    checks are deployment tooling and do not become a startup legacy reader.
-    """
-    home = Path(user_home).absolute()
-    root = Path(state_dir).absolute()
-    if root != home / ".local/share/patchhub":
-        raise ValueError("invalid_state_path")
+    home, root = Path(user_home).absolute(), Path(state_dir).absolute()
+    if root != home / ".local/share/patchhub": raise ValueError("invalid_state_path")
     _plain(root)
-    if not home.is_dir():
-        raise ValueError("invalid_user_home")
+    if not home.is_dir(): raise ValueError("invalid_user_home")
     euid = os.geteuid() if hasattr(os, "geteuid") else None
     uid = run_uid if run_uid is not None else euid
-    if euid == 0 and (uid is None or uid == 0 or run_gid is None):
-        raise ValueError("unprivileged_user_required")
-    if uid is not None and home.stat().st_uid != uid:
-        raise ValueError("state_owner_mismatch")
-    for directory in (home / ".local", home / ".local/share", root, root / "host-v3", root / "host-v3/remote-uploads"):
-        _plain(directory)
+    if euid == 0 and (uid is None or uid == 0 or run_gid is None): raise ValueError("unprivileged_user_required")
+    if uid is not None and home.stat().st_uid != uid: raise ValueError("state_owner_mismatch")
+    for d in (home / ".local", home / ".local/share", root, root / "host-v3", root / "host-v3/remote-uploads"):
+        _plain(d)
         created = False
-        try:
-            directory.mkdir(mode=0o700)
-            created = True
+        try: d.mkdir(mode=0o700); created = True
         except FileExistsError:
-            if not directory.is_dir():
-                raise ValueError("invalid_state_path") from None
-        if created and euid == 0:
-            os.chown(directory, uid, run_gid, follow_symlinks=False)
-        observed = directory.stat()
-        if uid is not None and observed.st_uid != uid:
-            raise ValueError("state_owner_mismatch")
-        if stat.S_IMODE(observed.st_mode) & 0o700 != 0o700:
-            raise ValueError("state_permissions_invalid")
+            if not d.is_dir(): raise ValueError("invalid_state_path") from None
+        if created and euid == 0: os.chown(d, uid, run_gid, follow_symlinks=False)
+        obs = d.stat()
+        if uid is not None and obs.st_uid != uid: raise ValueError("state_owner_mismatch")
+        if stat.S_IMODE(obs.st_mode) & 0o700 != 0o700: raise ValueError("state_permissions_invalid")
     return root / "host-v3"
 
 
 def clean_orphan_uploads(state_dir):
     directory = state_dir / "host-v3/remote-uploads"
     _plain(directory)
-    if not directory.is_dir():
-        return True
+    if not directory.is_dir(): return True
     leftovers = []
     with os.scandir(directory) as entries:
-        for entry in entries:
-            name, _, suffix = entry.name.rpartition(".")
-            if suffix not in ("partial", "exe", "zip") or not entry.is_file(follow_symlinks=False):
-                continue
-            try:
-                valid = str(uuid.UUID(name, version=4)) == name
-            except ValueError:
-                valid = False
-            if valid:
-                leftovers.append(Path(entry.path))
-    if not leftovers:
-        return True
-    # A previous Loader process can exit while its unprivileged child is
-    # still unwinding the install. Check both bundled process names first.
-    for process in Path("/proc").glob("[0-9]*/comm"):
+        for e in entries:
+            name, _, suffix = e.name.rpartition(".")
+            if suffix not in ("partial", "exe", "zip") or not e.is_file(follow_symlinks=False): continue
+            try: valid = str(uuid.UUID(name, version=4)) == name
+            except ValueError: valid = False
+            if valid: leftovers.append(Path(e.path))
+    if not leftovers: return True
+    for proc in Path("/proc").glob("[0-9]*/comm"):
         try:
-            name = process.read_bytes().strip()
-        except (FileNotFoundError, ProcessLookupError):
-            continue
-        if name in (b"patchhub-core", b"patchhub-worker"):
-            return False
-    for path in leftovers:
-        path.unlink(missing_ok=True)
+            if proc.read_bytes().strip() in (b"patchhub-core", b"patchhub-worker"): return False
+        except (FileNotFoundError, ProcessLookupError): continue
+    for p in leftovers: p.unlink(missing_ok=True)
     return True

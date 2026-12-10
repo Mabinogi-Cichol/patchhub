@@ -1,29 +1,22 @@
 """Foreground tasks with cancellation and safe rollback after UI cancellation."""
-import asyncio
+import asyncio, json, re, time, uuid
 from collections import deque
 from contextvars import ContextVar
-import json
-import re
 from pathlib import Path
 from threading import Event, RLock
-import time
-import uuid
 from plugin_settings import _write_json, _no_links
 
 current_task = ContextVar("patch_task", default=None)
 TERMINAL = {"completed", "cancelled", "failed"}
+_ID_FIELDS = ("instance_id", "release_id", "selection_id", "operation", "archive_path", "manual_download")
 
 
 class Task:
     def __init__(self, kind, metadata):
-        self.cancel = Event()
-        self.lock = RLock()
-        self.started = time.monotonic()
-        self.samples = deque()
+        self.cancel, self.lock, self.started, self.samples, self.worker = Event(), RLock(), time.monotonic(), deque(), None
         self.value = dict(task_id=str(uuid.uuid4()), kind=kind, state="running", stage="connecting",
                           bytes_done=0, total_bytes=None, files_done=0, total_files=None,
                           current_file=None, archive_bytes=None, result=None, error=None, **metadata)
-        self.worker = None
 
     def check(self):
         if self.cancel.is_set():
@@ -31,22 +24,21 @@ class Task:
 
     def update(self, **progress):
         with self.lock:
-            previous = self.value
-            if previous["state"] in TERMINAL:
+            prev = self.value
+            if prev["state"] in TERMINAL:
                 return
-            if progress.get("stage", previous["stage"]) != previous["stage"] or progress.get("bytes_done", previous["bytes_done"]) < previous["bytes_done"]:
+            if progress.get("stage", prev["stage"]) != prev["stage"] or progress.get("bytes_done", prev["bytes_done"]) < prev["bytes_done"]:
                 self.samples.clear()
-            previous.update(progress)
-            if previous["stage"] == "rolling_back" and previous["state"] not in TERMINAL:
-                previous["state"] = "rolling_back"
+            prev.update(progress)
+            if prev["stage"] == "rolling_back" and prev["state"] not in TERMINAL:
+                prev["state"] = "rolling_back"
             now = time.monotonic()
-            self.samples.append((now, previous["bytes_done"]))
+            self.samples.append((now, prev["bytes_done"]))
             while len(self.samples) > 2 and self.samples[1][0] < now - 3:
                 self.samples.popleft()
 
     def stage(self, name, total=None, files=None, **extra):
-        self.update(**dict(dict(stage=name, bytes_done=0, total_bytes=total, files_done=0,
-                    total_files=files, current_file=None), **extra))
+        self.update(stage=name, bytes_done=0, total_bytes=total, files_done=0, total_files=files, current_file=None, **extra)
 
     def request_cancel(self):
         with self.lock:
@@ -57,27 +49,22 @@ class Task:
 
     def snapshot(self):
         with self.lock:
-            now = time.monotonic()
-            result = dict(self.value)
+            now, res = time.monotonic(), dict(self.value)
             speed = 0
-            if len(self.samples) > 1 and now - self.samples[-1][0] < 2:
+            if len(self.samples) > 1 and now - self.samples[-1][0] < 2 and res["state"] not in TERMINAL and res["stage"] != "connecting":
                 start, count = self.samples[0]
-                speed = max(0, (result["bytes_done"] - count) / max(now - start, .001))
-            if result["state"] in TERMINAL or result["stage"] == "connecting":
-                speed = 0
-            total = result["total_bytes"]
-            result.update(elapsed_seconds=round(now - self.started, 1), speed_bps=speed,
-                          eta_seconds=max(0, (total - result["bytes_done"]) / speed)
-                          if total is not None and speed > 0 and len(self.samples) > 1 and now - self.samples[0][0] >= 1 else None)
-            return result
+                speed = max(0, (res["bytes_done"] - count) / max(now - start, .001))
+            total = res["total_bytes"]
+            res.update(elapsed_seconds=round(now - self.started, 1), speed_bps=speed,
+                       eta_seconds=max(0, (total - res["bytes_done"]) / speed)
+                       if total is not None and speed > 0 and len(self.samples) > 1 and now - self.samples[0][0] >= 1 else None)
+            return res
 
 
 class TaskManager:
     def __init__(self, state_dir=None, on_install_terminal=None):
-        self.tasks = {}
-        self.on_install_terminal = on_install_terminal
+        self.tasks, self.requests, self.on_install_terminal = {}, {}, on_install_terminal
         self.path = Path(state_dir) / "tasks.json" if state_dir else None
-        self.requests = {}
         if self.path and self.path.exists():
             if not _no_links(self.path) or self.path.stat().st_size > 1024 * 1024:
                 raise ValueError("invalid_task_history")
@@ -105,18 +92,15 @@ class TaskManager:
     def start(self, kind, work, **metadata):
         request_id = metadata.get("request_id")
         if request_id is not None:
-            if (not isinstance(request_id, str) or not 1 <= len(request_id.encode("utf-8")) <= 128
-                    or any(ord(c) < 32 or ord(c) == 127 for c in request_id)):
+            if not isinstance(request_id, str) or not 1 <= len(request_id.encode("utf-8")) <= 128 or any(ord(c) < 32 or ord(c) == 127 for c in request_id):
                 raise ValueError("invalid_request_id")
-            previous = self.tasks.get(self.requests.get(request_id))
-            if previous:
-                if any(previous.value.get(k) != metadata.get(k) for k in ("instance_id", "release_id", "selection_id", "operation", "archive_path", "manual_download")):
+            if previous := self.tasks.get(self.requests.get(request_id)):
+                if any(previous.value.get(k) != metadata.get(k) for k in _ID_FIELDS):
                     raise ValueError("request_identity_changed")
                 return {"task_id": previous.value["task_id"]}
         if self.busy():
             raise RuntimeError("installer_busy")
         task = Task(kind, metadata)
-        # Persist bounded receipts for reconnects and retries of a lost start RPC.
         for key in list(self.tasks)[:-63]:
             if self.tasks[key].value["state"] in TERMINAL:
                 self.requests.pop(self.tasks[key].value.get("request_id"), None)
@@ -144,8 +128,7 @@ class TaskManager:
                     raise RuntimeError("contract_mismatch")
                 cause = result.get("cause") or {}
                 task.update(state=disposition, result=result,
-                            error=cause.get("code") if disposition != "completed" else None,
-                            error_detail=cause.get("detail"))
+                            error=cause.get("code") if disposition != "completed" else None, error_detail=cause.get("detail"))
             else:
                 task.check()
                 task.update(state="completed", result=result)
@@ -155,8 +138,7 @@ class TaskManager:
             code = raw if re.fullmatch(r"[a-z0-9_]{1,128}", raw) else "host_transport_failed"
             detail = getattr(error, "detail", None) or (str(error) if code != raw else None)
             task.update(state="cancelled" if code in ("cancelled", "task_cancelled") else "failed",
-                        error=code, error_detail=detail,
-                        error_origin="domain" if domain else "host")
+                        error=code, error_detail=detail, error_origin="domain" if domain else "host")
         finally:
             current_task.reset(token)
             if task.value["kind"] == "install" and self.on_install_terminal:
@@ -164,12 +146,9 @@ class TaskManager:
             try:
                 self._save()
             except (OSError, ValueError):
-                # The durable core receipt is authoritative after a commit.
                 pass
 
-    def status(self, task_id):
-        task = self.get(task_id)
-        return task.snapshot()
+    def status(self, task_id): return self.get(task_id).snapshot()
 
     def get(self, task_id):
         if not isinstance(task_id, str) or task_id not in self.tasks:
