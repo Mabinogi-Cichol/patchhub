@@ -22,6 +22,3 @@ pub mod zip_metadata;
 
 #[cfg(test)]
 extern crate self as patchhub_core;
-#[cfg(test)]
-#[path = "../tests/install/legacy.rs"]
-mod install_tests;

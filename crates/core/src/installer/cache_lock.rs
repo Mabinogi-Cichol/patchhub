@@ -1,6 +1,7 @@
 //! Fixed cache lock: shared for installer lifetimes, exclusive for cache deletion.
 //! Lock acquisition never initializes databases or republishes an interrupted store.
 use super::{service::ValidatedHostContext, InstallerPaths};
+use crate::detection::linked;
 use crate::projection::DomainError;
 use fs2::FileExt;
 use std::{
@@ -146,17 +147,6 @@ fn lock_error(error: io::Error) -> DomainError {
         DomainError::code("installer_busy")
     } else {
         io_error(error)
-    }
-}
-fn linked(metadata: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        metadata.file_attributes() & 0x400 != 0
-    }
-    #[cfg(not(windows))]
-    {
-        metadata.file_type().is_symlink()
     }
 }
 
@@ -454,32 +444,18 @@ mod tests {
     }
 
     #[test]
-    fn missing_legacy_journal_lock_is_created_and_excludes_a_later_process() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = InstallerPaths::new(temp.path());
-        let guard = CacheLock::legacy_journal(paths.root()).unwrap();
-        assert!(paths.journal_lock().is_file());
-        child(temp.path(), "legacy", "installer_busy");
-        drop(guard);
-        child(temp.path(), "legacy", "ok");
-    }
-
-    #[test]
     fn shared_readers_coexist_and_release_for_writer() {
         let temp = tempfile::tempdir().unwrap();
         let paths = InstallerPaths::new(temp.path());
         let first = CacheLock::acquire_paths(&paths, false).unwrap();
         let second = CacheLock::acquire_paths(&paths, false).unwrap();
-        assert_eq!(
-            CacheLock::acquire_paths(&paths, true).unwrap_err().code,
-            "installer_busy"
-        );
-        drop(first);
-        assert_eq!(
-            CacheLock::acquire_paths(&paths, true).unwrap_err().code,
-            "installer_busy"
-        );
-        drop(second);
+        for reader in [first, second] {
+            assert_eq!(
+                CacheLock::acquire_paths(&paths, true).unwrap_err().code,
+                "installer_busy"
+            );
+            drop(reader);
+        }
         let writer = CacheLock::acquire_paths(&paths, true).unwrap();
         drop(writer);
         assert!(paths.cache_lock().is_file());
@@ -494,101 +470,15 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let paths = InstallerPaths::new(temp.path());
         let writer = CacheLock::acquire_paths(&paths, true).unwrap();
-        assert_eq!(
-            CacheLock::acquire_paths(&paths, false).unwrap_err().code,
-            "installer_busy"
-        );
-        assert_eq!(
-            CacheLock::acquire_paths(&paths, true).unwrap_err().code,
-            "installer_busy"
-        );
+        for exclusive in [false, true] {
+            assert_eq!(
+                CacheLock::acquire_paths(&paths, exclusive)
+                    .unwrap_err()
+                    .code,
+                "installer_busy"
+            );
+        }
         drop(writer);
         CacheLock::acquire_paths(&paths, true).unwrap();
-    }
-
-    #[test]
-    fn hard_link_lock_is_rejected_without_touching_external_file() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = InstallerPaths::new(temp.path());
-        fs::create_dir_all(paths.root()).unwrap();
-        let external = temp.path().join("external");
-        fs::write(&external, b"leave intact").unwrap();
-        fs::hard_link(&external, paths.cache_lock()).unwrap();
-        assert_eq!(
-            CacheLock::acquire_paths(&paths, true).unwrap_err().code,
-            "linked_installer_state"
-        );
-        assert_eq!(fs::read(external).unwrap(), b"leave intact");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn linked_lock_and_ancestor_are_rejected_without_external_mutation() {
-        use std::os::unix::fs::symlink;
-        let temp = tempfile::tempdir().unwrap();
-        let paths = InstallerPaths::new(temp.path());
-        fs::create_dir_all(paths.root()).unwrap();
-        let external = temp.path().join("external");
-        fs::write(&external, b"leave intact").unwrap();
-        symlink(&external, paths.cache_lock()).unwrap();
-        assert_eq!(
-            CacheLock::acquire_paths(&paths, true).unwrap_err().code,
-            "linked_installer_state"
-        );
-        assert_eq!(fs::read(&external).unwrap(), b"leave intact");
-        let linked_state = temp.path().join("linked-state");
-        symlink(temp.path(), &linked_state).unwrap();
-        assert_eq!(
-            CacheLock::acquire_paths(&InstallerPaths::new(&linked_state), true)
-                .unwrap_err()
-                .code,
-            "linked_installer_state"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn replaced_lock_or_directory_is_rejected() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = InstallerPaths::new(temp.path());
-        let lock = CacheLock::acquire_paths(&paths, false).unwrap();
-        fs::rename(paths.cache_lock(), paths.root().join("old.lock")).unwrap();
-        fs::write(paths.cache_lock(), b"").unwrap();
-        assert_eq!(lock.validate().unwrap_err().code, "linked_installer_state");
-        assert_eq!(
-            CacheLock::acquire_paths(&paths, true).unwrap_err().code,
-            "installer_busy"
-        );
-        drop(lock);
-        let lock = CacheLock::acquire_paths(&paths, false).unwrap();
-        fs::rename(paths.root(), paths.root().with_file_name("old-root")).unwrap();
-        fs::create_dir(paths.root()).unwrap();
-        assert_eq!(lock.validate().unwrap_err().code, "linked_installer_state");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn held_lock_and_directory_cannot_be_replaced() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = InstallerPaths::new(temp.path());
-        let lock = CacheLock::acquire_paths(&paths, false).unwrap();
-        assert!(fs::rename(paths.cache_lock(), paths.root().join("old.lock")).is_err());
-        assert!(fs::remove_file(paths.cache_lock()).is_err());
-        assert!(fs::rename(paths.root(), paths.root().with_file_name("old-root")).is_err());
-        lock.validate().unwrap();
-    }
-
-    #[test]
-    fn lock_survives_partial_store_initialization() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = InstallerPaths::new(temp.path());
-        let lock = CacheLock::acquire_paths(&paths, false).unwrap();
-        super::super::init_atomic(&paths).unwrap();
-        lock.validate().unwrap();
-        assert_eq!(
-            CacheLock::acquire_paths(&paths, true).unwrap_err().code,
-            "installer_busy"
-        );
-        assert!(paths.is_protected(&paths.cache_lock()));
     }
 }

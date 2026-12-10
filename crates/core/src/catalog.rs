@@ -138,7 +138,7 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
-fn valid_hash(hash: &str) -> bool {
+pub(crate) fn valid_hash(hash: &str) -> bool {
     hash.len() == 64
         && hash
             .bytes()
@@ -177,14 +177,6 @@ pub fn relative_path(path: &str) -> io::Result<PathBuf> {
 
 impl Catalog {
     pub fn validate(&self) -> io::Result<()> {
-        self.validate_with_build_evidence(true)
-    }
-    /// Dynamic candidates carry observed facts, never reviewed build IDs.
-    #[cfg(test)]
-    pub(crate) fn validate_dynamic(&self) -> io::Result<()> {
-        self.validate_with_build_evidence(false)
-    }
-    fn validate_with_build_evidence(&self, require_build: bool) -> io::Result<()> {
         if self.schema_version != 1 {
             return Err(invalid("unsupported_catalog_schema"));
         }
@@ -234,7 +226,7 @@ impl Catalog {
             }
             if release.support_level == SupportLevel::ManagedZip
                 && (release.recipe.is_none()
-                    || (require_build && release.verified_buildids.is_empty())
+                    || release.verified_buildids.is_empty()
                     || release.detection.is_empty())
             {
                 return Err(invalid("managed_release_missing_evidence"));

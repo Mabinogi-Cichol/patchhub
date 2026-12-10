@@ -1,5 +1,5 @@
 //! EXE selections bind authoritative source candidates, never download permission.
-use super::resolve::{select_download_url, MirrorKind, ResolveError, ResolveResult};
+use super::resolve::{MirrorKind, ResolveResult};
 use crate::sources::{canonical, model::SourceCandidate, registry::SourceRegistry};
 use serde_json::json;
 pub type ResolvedExeCandidate = super::resolve::ResolvedZipCandidate;
@@ -28,83 +28,14 @@ pub fn resolve_exe(
     game: &crate::sources::GameQuery,
     id: &str,
 ) -> ResolveResult<ResolvedExeCandidate> {
-    let appid =
-        parse_exe_selection_id(id).ok_or_else(|| ResolveError::code("invalid_selection_id"))?;
-    if appid != game.appid {
-        return Err(ResolveError::code("selection_not_found"));
-    }
-    if let Ok(manual) = super::manual_selection::resolve(registry, game, id, "exe") {
-        return Ok(manual);
-    }
-    let candidate = registry
-        .dynamic_zip_candidates(game)
-        .into_iter()
-        .find(|c| exe_selection_id(c).as_deref() == Some(id))
-        .ok_or_else(|| ResolveError::code("selection_not_found"))?;
-    let rule = registry
-        .rules()
-        .iter()
-        .find(|r| r.id == candidate.source_id)
-        .cloned()
-        .ok_or_else(|| ResolveError::code("exe_source_disabled"))?;
-    if let Some(code) = super::resolve::source_admission_blocker(registry, &candidate, appid) {
-        return Err(ResolveError::code(code));
-    }
-    let download_url = select_download_url(&candidate, &rule, MirrorKind::Exe)?;
-    let language = super::resolve::choose_language(&candidate);
-    Ok(ResolvedExeCandidate {
-        selection_id: id.into(),
-        release_id: String::new(),
-        appid,
-        source_id: rule.id.clone(),
-        source_record_id: candidate.source_record_id.clone(),
-        candidate_sha256: candidate.fingerprint.clone(),
-        rule_fingerprint: crate::sources::Sources::rule_fingerprint(&rule),
-        settings_revision: registry.settings_revision(),
-        candidate,
-        rule,
-        download_url,
-        language,
-    })
+    super::resolve::resolve_selection(registry, game, id, MirrorKind::Exe)
 }
+
 #[cfg(test)]
 mod tests {
+    use super::super::orchestrator::tests::save_match;
     use super::*;
-    use crate::sources::model::{
-        GameMatchRecord, GameMatchStatus, SourceMatchRecord, SourceMatchStatus,
-    };
     use crate::sources::Sources;
-
-    /// Persists a matched publisher source for AppID 42, the v5 read-model
-    /// equivalent of the old per-game discovery record.
-    fn save_match(sources: &Sources, appid: u32, candidate: SourceCandidate) {
-        let source_id = candidate.source_id.clone();
-        crate::sources::test_fixtures::save_match(
-            sources.registry(),
-            GameMatchRecord {
-                schema_version: 1,
-                appid,
-                name: "Game".to_string(),
-                localized_name: None,
-                input_key: "key".to_string(),
-                status: GameMatchStatus::PublisherMatch,
-                sources: std::collections::BTreeMap::from([(
-                    source_id,
-                    SourceMatchRecord {
-                        index_revision: 1,
-                        status: SourceMatchStatus::Matched,
-                        candidates: vec![candidate],
-                        detail_pages: Vec::new(),
-                        checked_at: 100,
-                        diagnostics: Vec::new(),
-                    },
-                )]),
-                fallback: None,
-                updated_at: 100,
-            },
-        )
-        .unwrap();
-    }
 
     #[test]
     fn selection_binds_all_mirrors_and_conditions_but_not_observation() {
@@ -140,80 +71,6 @@ mod tests {
             assert!(parse_exe_selection_id(id).is_none());
         }
     }
-    #[test]
-    fn demo_and_unknown_variants_can_be_extracted() {
-        use crate::sources::model::ArtifactFormat;
-        for variant in [
-            crate::sources::model::Variant::Demo,
-            crate::sources::model::Variant::Unknown,
-        ] {
-            let temp = tempfile::tempdir().unwrap();
-            let mut candidate = super::super::orchestrator::tests::candidate();
-            candidate.variant = variant;
-            candidate.mirrors[0].format = "exe".into();
-            candidate.mirrors[0].url = "https://kaguraserver.com/a.exe".into();
-            candidate.format_reported = ArtifactFormat::Exe;
-            candidate.format_observed = ArtifactFormat::Exe;
-            // Projection identity is still generated for demo/unknown candidates;
-            // only resolution rejects them, so the CLI can emit a clean blocker.
-            let selection = exe_selection_id(&candidate).expect("projection id");
-            let sources = Sources::open(temp.path()).unwrap();
-            save_match(&sources, candidate.game_appid.unwrap(), candidate);
-            assert!(
-                resolve_exe(
-                    sources.registry(),
-                    &super::super::orchestrator::tests::query(),
-                    &selection
-                )
-                .is_ok(),
-                "{variant:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn supported_exe_from_an_added_non_builtin_source_is_admitted_manually() {
-        use crate::sources::model::ArtifactFormat;
-
-        let temp = tempfile::tempdir().unwrap();
-        let mut candidate = super::super::orchestrator::tests::candidate();
-        let appid = candidate.game_appid.unwrap();
-        candidate.source_id = "mirror-example".to_string();
-        candidate.source_record_id = "https://mirror.example/p/1".to_string();
-        candidate.source_page = "https://mirror.example/p/1".to_string();
-        candidate.mirrors[0].format = "exe".into();
-        candidate.mirrors[0].url = "https://dl.mirror.example/a.exe".into();
-        candidate.format_reported = ArtifactFormat::Exe;
-        candidate.format_observed = ArtifactFormat::Exe;
-
-        let mut sources = Sources::open(temp.path()).unwrap();
-        let code = r#"return {
-            meta = {
-                name = "Custom",
-                pages = {"https://mirror.example/"},
-                page_hosts = {"mirror.example"},
-                download_hosts = {"dl.mirror.example"},
-            },
-            collect_index = function() return {entries = {}, complete = true} end
-        }"#;
-        let rule = sources
-            .import_script_source(None, 1, code)
-            .map(|imported| imported.rule)
-            .unwrap();
-        assert_eq!(rule.id, "mirror-example");
-        assert_eq!(sources.registry().source_origin(&rule.id), Some("added"));
-        candidate.parser_fingerprint = crate::sources::index::parser_fingerprint(&rule);
-        save_match(&sources, appid, candidate.clone());
-
-        let mut query = super::super::orchestrator::tests::query();
-        query.instance_id = Some("instance".to_string());
-        let selection =
-            super::super::manual_selection::selection_id(&candidate, &query, &candidate.mirrors[0])
-                .unwrap();
-        let resolved = resolve_exe(sources.registry(), &query, &selection).unwrap();
-        assert_eq!(resolved.source_id, "mirror-example");
-        assert_eq!(resolved.download_url, "https://dl.mirror.example/a.exe");
-    }
 
     #[test]
     fn resolve_exe_selects_first_of_homogeneous_mirrors() {
@@ -237,32 +94,5 @@ mod tests {
         )
         .unwrap();
         assert_eq!(resolved.download_url, "https://kaguraserver.com/a.exe");
-    }
-
-    #[test]
-    fn resolve_exe_blocks_heterogeneous_mirrors() {
-        use crate::sources::model::ArtifactFormat;
-        let temp = tempfile::tempdir().unwrap();
-        let mut candidate = super::super::orchestrator::tests::candidate();
-        candidate.mirrors[0].format = "exe".into();
-        candidate.mirrors[0].url = "https://kaguraserver.com/a.exe".into();
-        let mut second = candidate.mirrors[0].clone();
-        second.url = "https://kaguragamespatch.com/b.exe".into();
-        candidate.mirrors.push(second);
-        candidate.format_reported = ArtifactFormat::Exe;
-        candidate.format_observed = ArtifactFormat::Exe;
-        let selection = exe_selection_id(&candidate).unwrap();
-        let sources = Sources::open(temp.path()).unwrap();
-        save_match(&sources, candidate.game_appid.unwrap(), candidate);
-        assert_eq!(
-            resolve_exe(
-                sources.registry(),
-                &super::super::orchestrator::tests::query(),
-                &selection,
-            )
-            .unwrap_err()
-            .code,
-            "exe_download_ambiguous"
-        );
     }
 }

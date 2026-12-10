@@ -1,40 +1,14 @@
 //! Static EXE member extraction into the selected target directory.
-use super::{
-    acquire, exe_resolve, orchestrator as common, outcome::CancellationCause, InstallerPaths,
-};
-use crate::{
-    install::{self, InstallOperation},
-    operation,
-    steam::GameInstall,
-};
+use super::{acquire, orchestrator as common};
+use crate::{install, operation};
 use patchhub_installer_worker::{production::WorkerRuntime, sf::Member, WorkerError};
 use serde_json::json;
-use std::sync::atomic::AtomicBool;
 pub type Error = common::ZipTaskError;
 type Result<T> = std::result::Result<T, Error>;
 fn error(error: impl std::fmt::Display) -> Error {
     Error::new("exe_extract_failed", error.to_string())
 }
 
-pub(crate) struct ExeInstallInputs<'a> {
-    pub game: &'a GameInstall,
-    pub selection: &'a exe_resolve::ResolvedExeCandidate,
-    pub operation: InstallOperation,
-    pub request_id: &'a str,
-}
-pub(crate) struct ExeInstallDeps<'a> {
-    pub paths: &'a InstallerPaths,
-    pub transport: &'a dyn acquire::Transport,
-    pub runtime: &'a WorkerRuntime,
-    pub cancel: &'a AtomicBool,
-    pub cancel_reason: &'a (dyn Fn() -> Option<CancellationCause> + Sync),
-}
-pub(crate) fn execute_exe(
-    inputs: ExeInstallInputs<'_>,
-    deps: ExeInstallDeps<'_>,
-) -> Result<super::InstallExecution> {
-    execute_exe_acquired(inputs, deps, None)
-}
 fn worker_error(error: WorkerError) -> Error {
     if error.stage == "cancelled"
         || matches!(error.message.as_str(), "cancelled" | "task_cancelled")
@@ -48,47 +22,6 @@ fn worker_error(error: WorkerError) -> Error {
             "exe_extract_failed"
         },
         error.to_string(),
-    )
-}
-
-pub(crate) fn execute_exe_acquired(
-    inputs: ExeInstallInputs<'_>,
-    deps: ExeInstallDeps<'_>,
-    acquired: Option<acquire::AcquiredArchive>,
-) -> Result<super::InstallExecution> {
-    execute_exe_archive(
-        inputs.game,
-        Some(inputs.selection),
-        inputs.operation,
-        inputs.request_id,
-        deps,
-        acquired,
-    )
-}
-
-pub(crate) fn execute_exe_archive(
-    game: &GameInstall,
-    selection: Option<&exe_resolve::ResolvedExeCandidate>,
-    operation: InstallOperation,
-    request_id: &str,
-    deps: ExeInstallDeps<'_>,
-    acquired: Option<acquire::AcquiredArchive>,
-) -> Result<super::InstallExecution> {
-    common::execute_archive(
-        common::ArchiveInstallInputs {
-            game,
-            selection,
-            operation,
-            request_id,
-        },
-        common::ZipInstallDeps {
-            paths: deps.paths,
-            transport: deps.transport,
-            cancel: deps.cancel,
-            cancel_reason: deps.cancel_reason,
-        },
-        acquired,
-        common::ArchiveKind::Exe(deps.runtime),
     )
 }
 

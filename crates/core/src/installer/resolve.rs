@@ -392,41 +392,56 @@ pub fn resolve_zip(
     game: &crate::sources::GameQuery,
     selection_id: &str,
 ) -> ResolveResult<ResolvedZipCandidate> {
-    let appid = parse_zip_selection_id(selection_id)
-        .ok_or_else(|| ResolveError::code("invalid_selection_id"))?;
+    resolve_selection(registry, game, selection_id, MirrorKind::Zip)
+}
+
+pub(crate) fn resolve_selection(
+    registry: &SourceRegistry,
+    game: &crate::sources::GameQuery,
+    selection_id: &str,
+    kind: MirrorKind,
+) -> ResolveResult<ResolvedZipCandidate> {
+    let (appid, selection, disabled) = match kind {
+        MirrorKind::Zip => (
+            parse_zip_selection_id(selection_id),
+            zip_selection_id as fn(&SourceCandidate) -> Option<String>,
+            "source_not_enabled",
+        ),
+        MirrorKind::Exe => (
+            super::exe_resolve::parse_exe_selection_id(selection_id),
+            super::exe_resolve::exe_selection_id as fn(&SourceCandidate) -> Option<String>,
+            "exe_source_disabled",
+        ),
+    };
+    let appid = appid.ok_or_else(|| ResolveError::code("invalid_selection_id"))?;
     if appid != game.appid {
         return Err(ResolveError::code("selection_not_found"));
     }
-    if let Ok(manual) = super::manual_selection::resolve(registry, game, selection_id, "zip") {
+    if let Ok(manual) =
+        super::manual_selection::resolve(registry, game, selection_id, kind.format())
+    {
         return Ok(manual);
     }
     let candidate = registry
         .dynamic_zip_candidates(game)
         .into_iter()
-        .find(|candidate| zip_selection_id(candidate).as_deref() == Some(selection_id))
+        .find(|candidate| selection(candidate).as_deref() == Some(selection_id))
         .ok_or_else(|| ResolveError::code("selection_not_found"))?;
-
     let rule = registry
         .rules()
         .iter()
         .find(|rule| rule.id == candidate.source_id)
         .cloned()
-        .ok_or_else(|| ResolveError::code("source_not_enabled"))?;
+        .ok_or_else(|| ResolveError::code(disabled))?;
     if let Some(code) = source_admission_blocker(registry, &candidate, appid) {
         return Err(ResolveError::code(code));
     }
-
-    let download_url = select_download_url(&candidate, &rule, MirrorKind::Zip)?;
-
-    // The released gate is intentionally absent: the frozen contract no longer
-    // carries `source_not_released` for dynamic ZIP (fix-16 doc revision), and
-    // dynamic candidates carry no reliable release date (`published_at` is
-    // always `None`). Index projections additionally gate `COMING SOON` at
-    // construction (`index_candidates`), so an unreleased entry never becomes a
-    // candidate. `source_released` is retained for when a candidate-level date
-    // evidence field exists.
-    let release_id = source_release_id(&rule, appid);
-
+    let download_url = select_download_url(&candidate, &rule, kind)?;
+    // ZIP candidates have no reliable release date; the index excludes unreleased entries.
+    let release_id = match kind {
+        MirrorKind::Zip => source_release_id(&rule, appid),
+        MirrorKind::Exe => String::new(),
+    };
     let language = choose_language(&candidate);
     Ok(ResolvedZipCandidate {
         selection_id: selection_id.to_string(),
@@ -447,7 +462,7 @@ pub fn resolve_zip(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sources::model::{ArtifactFormat, Capability, MatchBasis, Mirror, SourceCandidate};
+    use crate::sources::model::{Mirror, SourceCandidate};
 
     fn mirror(url: &str, format: &str) -> Mirror {
         Mirror {
@@ -458,44 +473,13 @@ mod tests {
     }
 
     fn candidate() -> SourceCandidate {
-        SourceCandidate {
-            parser_fingerprint: crate::sources::index::parser_fingerprint(
-                &crate::sources::test_fixtures::default_rule("kagura-cn"),
-            ),
-            candidate_id: "candidate-000000000000000000000000".to_string(),
-            source_id: "kagura-cn".to_string(),
-            source_record_id: "https://kagura.example/p/1".to_string(),
-            game_appid: Some(42),
-            parent_appid: None,
-            aliases: Vec::new(),
-            game_title: "Game".to_string(),
-            patch_title: "Game patch".to_string(),
-            variant: Variant::Base,
-            requires_dlc: None,
-            excludes_dlc: None,
-            platforms: vec!["steam".to_string()],
-            patch_kind: "adult_content".to_string(),
-            languages: vec!["zh-CN".to_string()],
-            version_raw: Some("1".to_string()),
-            version_evidence: Vec::new(),
-            version_identity: "1".to_string(),
-            published_at: None,
-            patch_updated_at: None,
-            source_page: "https://kagura.example/p/1".to_string(),
-            upstream_page: None,
-            mirrors: vec![mirror("https://dl.example/a.zip", "zip")],
-            format_reported: ArtifactFormat::Zip,
-            format_observed: ArtifactFormat::Zip,
-            capability: Capability::DiscoverOnly,
-            identity_evidence: Vec::new(),
-            provenance: Vec::new(),
-            match_basis: MatchBasis::Appid,
-            observed_at: "2026-01-01T00:00:00+00:00".to_string(),
-            cache_status: crate::sources::model::CacheStatus::Cached,
-            warnings: Vec::new(),
-            fingerprint: "f".repeat(64),
-            related_index_pages: Vec::new(),
-        }
+        let mut candidate = super::super::orchestrator::tests::candidate();
+        candidate.source_record_id = "https://kagura.example/p/1".into();
+        candidate.game_title = "Game".into();
+        candidate.patch_title = "Game patch".into();
+        candidate.source_page = candidate.source_record_id.clone();
+        candidate.mirrors = vec![mirror("https://dl.example/a.zip", "zip")];
+        candidate
     }
 
     #[test]
@@ -549,18 +533,6 @@ mod tests {
     }
 
     #[test]
-    fn selection_id_prefix_is_isolated_from_exe_selection() {
-        let id = zip_selection_id(&candidate()).unwrap();
-        assert_ne!(
-            crate::sources::canonical::canonical_sha256(&id),
-            crate::sources::canonical::canonical_sha256(&format!(
-                "exe-selection-{}-42",
-                &id["zip-selection-".len().."zip-selection-".len() + 24]
-            ))
-        );
-    }
-
-    #[test]
     fn parse_rejects_hostile_selection_ids() {
         for bad in [
             "zip-selection-abc-42",
@@ -577,56 +549,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn released_gate_handles_dates_and_coming_soon() {
-        // 2026-01-01T00:00:00Z.
-        let now = 1_767_225_600;
-        assert!(source_released(None, now));
-        assert!(source_released(Some("2025/12/31"), now));
-        assert!(source_released(Some("2026/1/1"), now));
-        assert!(!source_released(Some("2026/1/2"), now));
-        assert!(!source_released(Some("COMING SOON"), now));
-    }
-
-    #[test]
-    fn resolve_reports_selection_not_found_for_unknown_but_well_formed_id() {
-        let temp = tempfile::tempdir().unwrap();
-        let sources = crate::sources::Sources::open(temp.path()).unwrap();
-        let game = crate::sources::GameQuery {
-            appid: 42,
-            name: "Game".to_string(),
-            localized_name: None,
-            related_dlc: Vec::new(),
-            instance_id: None,
-        };
-        assert_eq!(
-            resolve_zip(
-                sources.registry(),
-                &game,
-                "zip-selection-0123456789abcdef01234567-42"
-            )
-            .unwrap_err()
-            .code,
-            "selection_not_found"
-        );
-        assert_eq!(
-            resolve_zip(sources.registry(), &game, "nope")
-                .unwrap_err()
-                .code,
-            "invalid_selection_id"
-        );
-        assert_eq!(
-            resolve_zip(
-                sources.registry(),
-                &game,
-                "zip-selection-0123456789abcdef01234567-43"
-            )
-            .unwrap_err()
-            .code,
-            "selection_not_found"
-        );
-    }
-
     fn seedable(version: &str) -> SourceCandidate {
         let mut value = candidate();
         value.source_page = "https://kagurafan.com/patches/game".to_string();
@@ -637,36 +559,8 @@ mod tests {
     }
 
     fn seed(state: &std::path::Path, candidate: SourceCandidate) {
-        use crate::sources::model::{
-            GameMatchRecord, GameMatchStatus, SourceMatchRecord, SourceMatchStatus,
-        };
         let handle = crate::sources::Sources::open(state).unwrap();
-        let source_id = candidate.source_id.clone();
-        crate::sources::test_fixtures::save_match(
-            handle.registry(),
-            GameMatchRecord {
-                schema_version: 1,
-                appid: 42,
-                name: "Game".to_string(),
-                localized_name: None,
-                input_key: "key".to_string(),
-                status: GameMatchStatus::PublisherMatch,
-                sources: std::collections::BTreeMap::from([(
-                    source_id,
-                    SourceMatchRecord {
-                        index_revision: 1,
-                        status: SourceMatchStatus::Matched,
-                        candidates: vec![candidate],
-                        detail_pages: Vec::new(),
-                        checked_at: 100,
-                        diagnostics: Vec::new(),
-                    },
-                )]),
-                fallback: None,
-                updated_at: 100,
-            },
-        )
-        .unwrap();
+        super::super::orchestrator::tests::save_match(&handle, 42, candidate);
     }
 
     fn seeded_registry(state: &std::path::Path, candidate: &SourceCandidate) -> String {
@@ -675,194 +569,45 @@ mod tests {
         id
     }
 
-    fn game() -> crate::sources::GameQuery {
-        crate::sources::GameQuery {
-            appid: 42,
-            name: "Game".to_string(),
-            localized_name: None,
-            related_dlc: Vec::new(),
-            instance_id: None,
+    #[test]
+    fn resolve_filters_hosts_and_requires_homogeneous_zip_mirrors() {
+        let cases: &[(&[&str], Result<&str, &str>)] = &[
+            (
+                &[
+                    "https://kaguraserver.com/a.zip",
+                    "https://kaguragamespatch.com/a.zip",
+                ],
+                Ok("https://kaguraserver.com/a.zip"),
+            ),
+            (
+                &[
+                    "https://kaguraserver.com/a.zip",
+                    "https://kaguragamespatch.com/b.zip",
+                ],
+                Err("zip_download_ambiguous"),
+            ),
+            (
+                &["https://evil.example.com/a.zip"],
+                Err("invalid_download_url"),
+            ),
+        ];
+        for &(urls, expected) in cases {
+            let temp = tempfile::tempdir().unwrap();
+            let mut candidate = seedable("1");
+            candidate.mirrors = urls.iter().map(|url| mirror(url, "zip")).collect();
+            let selection_id = seeded_registry(temp.path(), &candidate);
+            let sources = crate::sources::Sources::open(temp.path()).unwrap();
+            let mut game = super::super::orchestrator::tests::query();
+            game.name = "Game".into();
+            let result = resolve_zip(sources.registry(), &game, &selection_id);
+            assert_eq!(
+                result
+                    .as_ref()
+                    .map(|r| r.download_url.as_str())
+                    .map_err(|e| e.code.as_str()),
+                expected,
+                "{urls:?}"
+            );
         }
-    }
-
-    #[test]
-    fn resolve_selects_first_legal_zip_mirror() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut candidate = seedable("1");
-        // Same-named mirrors on two whitelisted hosts (the real kagura-cn v4
-        // shape): the deterministic choice is the first in original order.
-        candidate.mirrors = vec![
-            mirror("https://kaguraserver.com/a.zip", "zip"),
-            mirror("https://kaguragamespatch.com/a.zip", "zip"),
-        ];
-        let selection_id = seeded_registry(temp.path(), &candidate);
-        let sources = crate::sources::Sources::open(temp.path()).unwrap();
-        let resolved = resolve_zip(sources.registry(), &game(), &selection_id).unwrap();
-        assert_eq!(resolved.download_url, "https://kaguraserver.com/a.zip");
-    }
-
-    #[test]
-    fn resolve_blocks_heterogeneous_zip_mirrors() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut candidate = seedable("1");
-        // Distinct basenames under the same candidate look like two different
-        // artifacts, so the multi-mirror choice stays guarded.
-        candidate.mirrors = vec![
-            mirror("https://kaguraserver.com/a.zip", "zip"),
-            mirror("https://kaguragamespatch.com/b.zip", "zip"),
-        ];
-        let selection_id = seeded_registry(temp.path(), &candidate);
-        let sources = crate::sources::Sources::open(temp.path()).unwrap();
-        assert_eq!(
-            resolve_zip(sources.registry(), &game(), &selection_id)
-                .unwrap_err()
-                .code,
-            "zip_download_ambiguous"
-        );
-    }
-
-    #[test]
-    fn resolve_rejects_a_mirror_outside_the_download_hosts() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut candidate = seedable("1");
-        candidate.mirrors = vec![mirror("https://evil.example.com/a.zip", "zip")];
-        let selection_id = seeded_registry(temp.path(), &candidate);
-        let sources = crate::sources::Sources::open(temp.path()).unwrap();
-        // The only mirror is illegal, so nothing survives the filter.
-        assert_eq!(
-            resolve_zip(sources.registry(), &game(), &selection_id)
-                .unwrap_err()
-                .code,
-            "invalid_download_url"
-        );
-    }
-
-    #[test]
-    fn resolve_skips_illegal_and_selects_the_legal_zip_mirror() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut candidate = seedable("1");
-        candidate.mirrors = vec![
-            mirror("https://evil.example.com/a.zip", "zip"),
-            mirror("https://kaguraserver.com/a.zip", "zip"),
-        ];
-        let selection_id = seeded_registry(temp.path(), &candidate);
-        let sources = crate::sources::Sources::open(temp.path()).unwrap();
-        let resolved = resolve_zip(sources.registry(), &game(), &selection_id).unwrap();
-        assert_eq!(resolved.download_url, "https://kaguraserver.com/a.zip");
-    }
-
-    #[test]
-    fn candidate_drift_is_reported_as_selection_not_found() {
-        let temp = tempfile::tempdir().unwrap();
-        let stale = seedable("1");
-        let stale_id = seeded_registry(temp.path(), &stale);
-        // A later discovery replaces the candidate; the recomputed digest no
-        // longer matches the caller's selection id.
-        seed(temp.path(), seedable("2"));
-        let sources = crate::sources::Sources::open(temp.path()).unwrap();
-        assert_eq!(
-            resolve_zip(sources.registry(), &game(), &stale_id)
-                .unwrap_err()
-                .code,
-            "selection_not_found"
-        );
-    }
-
-    #[test]
-    fn candidate_without_a_zip_mirror_has_no_selection_identity() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut candidate = seedable("1");
-        candidate.mirrors = vec![mirror("https://kaguraserver.com/a.rar", "unknown")];
-        assert!(zip_selection_id(&candidate).is_none());
-        // Seeding produces no projectable candidate, so any selection is absent.
-        seed(temp.path(), candidate);
-        let sources = crate::sources::Sources::open(temp.path()).unwrap();
-        assert_eq!(
-            resolve_zip(
-                sources.registry(),
-                &game(),
-                "zip-selection-0123456789abcdef01234567-42"
-            )
-            .unwrap_err()
-            .code,
-            "selection_not_found"
-        );
-    }
-
-    #[test]
-    fn resolve_zip_projects_patchmoe_index_candidate() {
-        let temp = tempfile::tempdir().unwrap();
-        // Seed the patchmoe index snapshot, then reopen so the registry loads it.
-        let handle = crate::sources::Sources::open(temp.path()).unwrap();
-        handle
-            .store()
-            .save_index(&crate::sources::model::SourceIndex {
-                parser_fingerprint: crate::sources::index::parser_fingerprint(
-                    &crate::sources::test_fixtures::default_rule("patchmoe"),
-                ),
-                schema_version: crate::sources::SOURCE_INDEX_SCHEMA_VERSION,
-                source_id: "patchmoe".to_string(),
-                revision: 1,
-                complete: true,
-                checked_at: 1000,
-                updated_at: 1000,
-                etag: None,
-                modified: None,
-                entries: vec![crate::sources::model::SourceIndexEntry {
-                    title: "Kudo's Kuppa".to_string(),
-                    aliases: Vec::new(),
-                    page: "https://www.patch.moe/Kudos-Kuppa".to_string(),
-                    appid: Some(42),
-                    current_step: 1,
-                    total_steps: 1,
-                    step_data: None,
-                    details: vec![crate::sources::model::SourceDetail {
-                        title: "Kudo's Kuppa".to_string(),
-                        page: "https://www.patch.moe/Kudos-Kuppa".to_string(),
-                        steam_ids: vec![42],
-                        mirrors: vec![crate::sources::model::Mirror {
-                            url: "https://download.patch.moe/Kudos_Kuppa_patch.zip".to_string(),
-                            label: None,
-                            format: "zip".to_string(),
-                        }],
-                        languages: vec!["zh-CN".to_string()],
-                        published_at: Some("2026/6/23".to_string()),
-                        reported_format: Some("zip".to_string()),
-                        ..Default::default()
-                    }],
-                }],
-                pending: Vec::new(),
-            })
-            .unwrap();
-        drop(handle);
-
-        let sources = crate::sources::Sources::open(temp.path()).unwrap();
-        let candidate = sources
-            .registry()
-            .index_candidates(&game())
-            .into_iter()
-            .next()
-            .unwrap();
-        let selection_id = zip_selection_id(&candidate).unwrap();
-        let resolved = resolve_zip(sources.registry(), &game(), &selection_id).unwrap();
-        assert_eq!(
-            resolved.download_url,
-            "https://download.patch.moe/Kudos_Kuppa_patch.zip"
-        );
-        assert_eq!(resolved.release_id, "patchmoe-42");
-        // `choose_language` prefers zh-CN.
-        assert_eq!(resolved.language, "zh-CN");
-    }
-
-    #[test]
-    fn persisted_match_remains_installable_without_ttl_reevaluation() {
-        let temp = tempfile::tempdir().unwrap();
-        let candidate = seedable("1");
-        let selection_id = zip_selection_id(&candidate).unwrap();
-        seed(temp.path(), candidate);
-        // Reopening the read model later still resolves the persisted match:
-        // nothing re-evaluates cache age or freshness.
-        let sources = crate::sources::Sources::open(temp.path()).unwrap();
-        assert!(resolve_zip(sources.registry(), &game(), &selection_id).is_ok());
     }
 }

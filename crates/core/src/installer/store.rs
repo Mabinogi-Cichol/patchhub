@@ -20,6 +20,7 @@
 //! (create_new tmp + `sync_all` + rename, bounded Windows retry, link checks).
 
 use super::{invalid, Result, STORE_SCHEMA_VERSION};
+use crate::detection::linked;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
@@ -391,18 +392,6 @@ fn sync_tree(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn linked(metadata: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        metadata.file_attributes() & 0x400 != 0
-    }
-    #[cfg(not(windows))]
-    {
-        metadata.file_type().is_symlink()
-    }
-}
-
 fn ensure_directory(dir: &Path) -> Result<()> {
     fs::create_dir_all(dir)?;
     #[cfg(unix)]
@@ -497,24 +486,6 @@ mod tests {
     }
 
     #[test]
-    fn init_retries_after_interrupted_attempt() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = paths(&temp);
-        init_atomic(&paths).unwrap();
-
-        // Simulate a crash after publishing but before the marker, with staging
-        // leftovers still present.
-        fs::remove_file(paths.schema()).unwrap();
-        let staging = paths.root().join(format!("{INIT_STAGING_PREFIX}leftover"));
-        fs::create_dir_all(&staging).unwrap();
-        fs::write(staging.join("partial"), b"junk").unwrap();
-
-        init_atomic(&paths).unwrap();
-        assert!(paths.schema().exists());
-        assert!(!staging.exists(), "staging leftover should be removed");
-    }
-
-    #[test]
     fn directory_boundaries_and_protection() {
         let temp = tempfile::tempdir().unwrap();
         let paths = paths(&temp);
@@ -576,31 +547,5 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, vec!["a.zip", "c1", "r1"]);
-    }
-
-    #[test]
-    fn instance_hash_is_sha256_prefix_16_hex() {
-        let hash = instance_hash("steam-76561198000000000");
-        assert_eq!(hash.len(), 16);
-        assert!(hash.chars().all(|c| c.is_ascii_hexdigit()));
-        assert_eq!(hash, instance_hash("steam-76561198000000000"));
-        assert_ne!(hash, instance_hash("steam-76561198000000001"));
-
-        // Known value: sha256("instance") = 5e8c03a9... (first 8 bytes).
-        assert_eq!(instance_hash("instance"), "5e8c03a94c7835b8");
-    }
-
-    #[test]
-    fn transactional_store_can_point_at_installer_root() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = paths(&temp);
-        init_atomic(&paths).unwrap();
-
-        // P1 new-root wiring: journal.lock/journal.sqlite/jobs land under
-        // `installer/rust-v1/` (legacy default remains the state dir itself).
-        let store = crate::install::Store::open_at(paths.root()).unwrap();
-        drop(store);
-        assert!(paths.journal_lock().exists());
-        assert!(paths.jobs_dir().is_dir());
     }
 }

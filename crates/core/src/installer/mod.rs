@@ -30,10 +30,10 @@ pub use acquire::{
     DownloadRequest, HttpResponse, Transport,
 };
 pub use facts::{digest_file, FileDigest};
+pub(crate) use orchestrator::ZipInstallDeps;
 pub use orchestrator::{
     begin_request, record_plan, record_terminal, request_binding, ZipTaskError,
 };
-pub(crate) use orchestrator::{ZipInstallDeps, ZipInstallInputs};
 pub use requests::{RequestBinding, RequestLedger, RequestRecord};
 pub use resolve::{
     parse_zip_selection_id, resolve_zip, source_released, zip_selection_id, ResolveError,

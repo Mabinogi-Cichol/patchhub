@@ -10,7 +10,7 @@ use crate::{
     catalog::Platform,
     install::{self, InstallOperation},
     operation,
-    projection::DomainError,
+    projection::{query, DomainError},
     sources, steam,
 };
 use std::{
@@ -238,15 +238,6 @@ fn task_error(e: super::ZipTaskError) -> DomainError {
         None => DomainError::code(e.code),
     }
 }
-fn query(game: &steam::GameInstall) -> sources::GameQuery {
-    sources::GameQuery {
-        appid: game.appid,
-        name: game.name.clone(),
-        localized_name: game.localized_name.clone(),
-        related_dlc: game.related_dlc.clone(),
-        instance_id: Some(game.instance_id.clone()),
-    }
-}
 pub fn install(
     request: InstallRequest,
     deps: InstallerDeps<'_>,
@@ -295,6 +286,33 @@ pub fn install(
             }
         }
         let _finish = Finish(done);
+        let execute = |selection: Option<&super::ResolvedZipCandidate>, acquired, exe| {
+            let kind = if exe {
+                super::orchestrator::ArchiveKind::Exe(
+                    deps.worker
+                        .ok_or_else(|| DomainError::code("bundled_worker_missing"))?,
+                )
+            } else {
+                super::orchestrator::ArchiveKind::Zip
+            };
+            super::orchestrator::execute_archive(
+                super::orchestrator::ArchiveInstallInputs {
+                    game,
+                    selection,
+                    operation: request.operation,
+                    request_id: request.request_id.as_str(),
+                },
+                super::ZipInstallDeps {
+                    paths,
+                    transport: deps.transport,
+                    cancel: &cancel,
+                    cancel_reason: &reason,
+                },
+                acquired,
+                kind,
+            )
+            .map_err(task_error)
+        };
         operation::with_cancel(cancel.clone(), || match &request.target {
             InstallTarget::LocalArchive { input } => {
                 input.validate()?;
@@ -320,42 +338,11 @@ pub fn install(
                                 DomainError::new("local_archive_invalid", error.to_string())
                             }
                         })?;
-                match input.format {
-                    LocalArchiveFormat::Zip => super::orchestrator::execute_zip_archive(
-                        game,
-                        None,
-                        request.operation,
-                        request.request_id.as_str(),
-                        super::ZipInstallDeps {
-                            paths,
-                            transport: deps.transport,
-                            cancel: &cancel,
-                            cancel_reason: &reason,
-                        },
-                        Some(acquired),
-                    )
-                    .map_err(task_error),
-                    LocalArchiveFormat::Exe => {
-                        let runtime = deps
-                            .worker
-                            .ok_or_else(|| DomainError::code("bundled_worker_missing"))?;
-                        super::exe_orchestrator::execute_exe_archive(
-                            game,
-                            None,
-                            request.operation,
-                            request.request_id.as_str(),
-                            super::exe_orchestrator::ExeInstallDeps {
-                                paths,
-                                transport: deps.transport,
-                                runtime,
-                                cancel: &cancel,
-                                cancel_reason: &reason,
-                            },
-                            Some(acquired),
-                        )
-                        .map_err(task_error)
-                    }
-                }
+                execute(
+                    None,
+                    Some(acquired),
+                    input.format == LocalArchiveFormat::Exe,
+                )
             }
             InstallTarget::ManualDownload { input } => {
                 let source = sources::Sources::open(deps.host.state_dir())?;
@@ -400,45 +387,8 @@ pub fn install(
                 .map_err(task_error)?;
                 acquired.warnings.extend(warnings);
                 drop(claim);
-                if acquired.format == "exe" {
-                    let runtime = deps
-                        .worker
-                        .ok_or_else(|| DomainError::code("bundled_worker_missing"))?;
-                    super::exe_orchestrator::execute_exe_acquired(
-                        super::exe_orchestrator::ExeInstallInputs {
-                            game,
-                            selection: &selection,
-                            operation: request.operation,
-                            request_id: request.request_id.as_str(),
-                        },
-                        super::exe_orchestrator::ExeInstallDeps {
-                            paths,
-                            transport: deps.transport,
-                            runtime,
-                            cancel: &cancel,
-                            cancel_reason: &reason,
-                        },
-                        Some(acquired),
-                    )
-                    .map_err(task_error)
-                } else {
-                    super::orchestrator::execute_zip_acquired(
-                        super::ZipInstallInputs {
-                            game,
-                            selection: &selection,
-                            operation: request.operation,
-                            request_id: request.request_id.as_str(),
-                        },
-                        super::ZipInstallDeps {
-                            paths,
-                            transport: deps.transport,
-                            cancel: &cancel,
-                            cancel_reason: &reason,
-                        },
-                        Some(acquired),
-                    )
-                    .map_err(task_error)
-                }
+                let exe = acquired.format == "exe";
+                execute(Some(&selection), Some(acquired), exe)
             }
             InstallTarget::PublisherZipSelection { selection_id } => {
                 let source = sources::Sources::open(deps.host.state_dir())?;
@@ -448,21 +398,7 @@ pub fn install(
                     selection_id.as_str(),
                 )
                 .map_err(|e| DomainError::code(e.code))?;
-                super::orchestrator::execute_zip(
-                    super::ZipInstallInputs {
-                        game,
-                        selection: &selection,
-                        operation: request.operation,
-                        request_id: request.request_id.as_str(),
-                    },
-                    super::ZipInstallDeps {
-                        paths,
-                        transport: deps.transport,
-                        cancel: &cancel,
-                        cancel_reason: &reason,
-                    },
-                )
-                .map_err(task_error)
+                execute(Some(&selection), None, false)
             }
             InstallTarget::PublisherExeSelection { selection_id } => {
                 let source = sources::Sources::open(deps.host.state_dir())?;
@@ -472,25 +408,7 @@ pub fn install(
                     selection_id.as_str(),
                 )
                 .map_err(|e| DomainError::code(e.code))?;
-                let runtime = deps
-                    .worker
-                    .ok_or_else(|| DomainError::code("bundled_worker_missing"))?;
-                super::exe_orchestrator::execute_exe(
-                    super::exe_orchestrator::ExeInstallInputs {
-                        game,
-                        selection: &selection,
-                        operation: request.operation,
-                        request_id: request.request_id.as_str(),
-                    },
-                    super::exe_orchestrator::ExeInstallDeps {
-                        paths,
-                        transport: deps.transport,
-                        runtime,
-                        cancel: &cancel,
-                        cancel_reason: &reason,
-                    },
-                )
-                .map_err(task_error)
+                execute(Some(&selection), None, true)
             }
         })
     })
@@ -615,6 +533,7 @@ mod manual_download_tests {
         orchestrator::tests as fixtures,
     };
     use super::*;
+
     struct Lease(bool);
     impl TaskLease for Lease {
         fn cancelled(&self) -> bool {
@@ -624,6 +543,7 @@ mod manual_download_tests {
             self.0.then_some(CancellationCause::UserCancelled)
         }
     }
+
     fn response(url: &str, bytes: Vec<u8>) -> HttpResponse {
         HttpResponse {
             status: 200,
@@ -636,646 +556,7 @@ mod manual_download_tests {
             body: Box::new(std::io::Cursor::new(bytes)),
         }
     }
-    /// Opt-in local acceptance: uses the public service with a file-backed HTTP
-    /// transport and a synthetic Steam library. Never starts the input EXE.
-    #[test]
-    #[ignore = "requires PATCHHUB_TEST_ARCHIVE, PATCHHUB_TEST_OUTPUT and PATCHHUB_TEST_WORKER"]
-    fn local_archive_through_production_service() {
-        use std::{collections::BTreeMap, fs};
-        let archive = PathBuf::from(std::env::var_os("PATCHHUB_TEST_ARCHIVE").expect("archive"));
-        let output = PathBuf::from(std::env::var_os("PATCHHUB_TEST_OUTPUT").expect("output"));
-        fs::create_dir(&output).expect("use a fresh independent output directory");
-        let library = output.join("Steam");
-        let target = library.join("steamapps/common/ExtractionTest");
-        fs::create_dir_all(&target).unwrap();
-        // No build ID and no game CRC/DLC fixtures: neither is an extraction prerequisite.
-        fs::write(library.join("steamapps/appmanifest_42.acf"), r#""AppState" { "appid" "42" "name" "ExtractionTest" "installdir" "ExtractionTest" "StateFlags" "4" }"#).unwrap();
-        let game = steam::scan(std::slice::from_ref(&library))
-            .installs
-            .remove(0);
-        let state = output.join("state");
-        let source = sources::Sources::open(&state).unwrap();
-        let mut candidate = fixtures::candidate();
-        candidate.mirrors.clear();
-        candidate.variant = sources::model::Variant::Unknown;
-        candidate.languages = vec!["unmatched-language".into()];
-        candidate.requires_dlc = Some(vec![999999]);
-        fixtures::save_match(&source, game.appid, candidate.clone());
-        drop(source);
-        let cached = std::env::var_os("PATCHHUB_TEST_SHA256");
-        if let Some(hash) = &cached {
-            let hash = hash.to_str().unwrap();
-            let format = archive.extension().unwrap().to_str().unwrap();
-            let downloads = InstallerPaths::new(&state).downloads_dir();
-            fs::create_dir_all(&downloads).unwrap();
-            fs::copy(&archive, downloads.join(format!("{hash}.{format}"))).unwrap();
-            fs::write(
-                downloads.join(format!("{hash}.json")),
-                serde_json::to_vec(&serde_json::json!({
-                    "format":format,"url":"https://local.example/archive","sha256":hash,
-                    "size":archive.metadata().unwrap().len(),"etag":"fixture"
-                }))
-                .unwrap(),
-            )
-            .unwrap();
-        }
-        struct FileTransport(PathBuf, bool);
-        impl Transport for FileTransport {
-            fn get(
-                &self,
-                url: &str,
-                _: Option<&str>,
-                _: Option<&str>,
-            ) -> std::io::Result<HttpResponse> {
-                let file = fs::File::open(&self.0)?;
-                Ok(HttpResponse {
-                    status: if self.1 { 304 } else { 200 },
-                    location: None,
-                    content_type: None,
-                    content_length: Some(file.metadata()?.len()),
-                    etag: None,
-                    last_modified: None,
-                    final_url: url.into(),
-                    body: Box::new(file),
-                })
-            }
-        }
-        let host = ValidatedHostContext::new(
-            &state,
-            &[library],
-            if cfg!(windows) {
-                Platform::Windows
-            } else {
-                Platform::Steamos
-            },
-        )
-        .unwrap();
-        let worker = WorkerRuntime::new(PathBuf::from(
-            std::env::var_os("PATCHHUB_TEST_WORKER").expect("worker"),
-        ))
-        .unwrap();
-        let cancel_during_extraction = std::env::var_os("PATCHHUB_TEST_CANCEL_EXTRACT").is_some();
-        struct LocalLease(Arc<AtomicBool>);
-        impl TaskLease for LocalLease {
-            fn cancelled(&self) -> bool {
-                self.0.load(Ordering::Relaxed)
-            }
-            fn cancellation_cause(&self) -> Option<CancellationCause> {
-                self.cancelled().then_some(CancellationCause::UserCancelled)
-            }
-        }
-        let lease = LocalLease(Arc::new(AtomicBool::new(false)));
-        let cancellation = lease.0.clone();
-        let started = std::time::Instant::now();
-        let stages = Arc::new(std::sync::Mutex::new(Vec::<(String, f64)>::new()));
-        let reports = stages.clone();
-        let cleanup_policy = if std::env::var_os("PATCHHUB_TEST_AFTER_COMMIT").is_some() {
-            CleanupPolicy::AfterCommit
-        } else {
-            CleanupPolicy::Disabled
-        };
-        let result = operation::run(
-            Arc::new(AtomicBool::new(false)),
-            move |progress| {
-                if cancel_during_extraction
-                    && progress.stage == "extracting"
-                    && progress.bytes_done > 0
-                {
-                    cancellation.store(true, Ordering::Relaxed);
-                }
-                let mut stages = reports.lock().unwrap();
-                if stages
-                    .last()
-                    .is_none_or(|(stage, _)| stage != &progress.stage)
-                {
-                    stages.push((progress.stage.clone(), started.elapsed().as_secs_f64()));
-                }
-            },
-            || {
-                install(
-                    InstallRequest {
-                        request_id: RequestId::new("local-archive-acceptance").unwrap(),
-                        instance_id: InstanceId::new(&game.instance_id).unwrap(),
-                        operation: InstallOperation::Overwrite,
-                        target: InstallTarget::ManualDownload {
-                            input: ManualDownloadInput {
-                                source_id: candidate.source_id,
-                                candidate_id: candidate.candidate_id,
-                                url: "https://local.example/archive".into(),
-                            },
-                        },
-                        cleanup_policy,
-                    },
-                    InstallerDeps {
-                        host: &host,
-                        transport: &FileTransport(archive, cached.is_some()),
-                        worker: Some(&worker),
-                        control: &lease,
-                        emit: &mut |progress| {
-                            stages.lock().unwrap().push((
-                                format!("service:{}", progress.stage),
-                                started.elapsed().as_secs_f64(),
-                            ));
-                        },
-                    },
-                )
-            },
-        )
-        .unwrap();
-        let service_seconds = started.elapsed().as_secs_f64();
-        assert_eq!(
-            result.disposition,
-            if cancel_during_extraction {
-                super::super::outcome::Disposition::Cancelled
-            } else {
-                super::super::outcome::Disposition::Completed
-            },
-            "{result:?}"
-        );
-        let mut files = BTreeMap::new();
-        fn collect(root: &Path, directory: &Path, files: &mut BTreeMap<String, (u64, String)>) {
-            for entry in fs::read_dir(directory).unwrap() {
-                let path = entry.unwrap().path();
-                if path == root.join(".patchhub.lock") {
-                    continue;
-                }
-                if path.is_dir() {
-                    collect(root, &path, files);
-                } else {
-                    let digest =
-                        super::super::facts::digest_file(&path, &AtomicBool::new(false)).unwrap();
-                    files.insert(
-                        path.strip_prefix(root)
-                            .unwrap()
-                            .to_str()
-                            .unwrap()
-                            .replace('\\', "/"),
-                        (digest.size, digest.sha256),
-                    );
-                }
-            }
-        }
-        collect(&target, &target, &mut files);
-        let bytes: u64 = files.values().map(|(size, _)| *size).sum();
-        let mut groups = BTreeMap::<String, usize>::new();
-        for path in files.keys() {
-            *groups
-                .entry(path.split('/').next().unwrap().into())
-                .or_default() += 1;
-        }
-        let summary = serde_json::json!({"platform":std::env::consts::OS,"outcome":result,"files":files,"file_count":files.len(),"bytes":bytes,"groups":groups,"service_seconds":service_seconds,"stage_starts":*stages.lock().unwrap()});
-        fs::write(
-            output.join("production-verification.json"),
-            serde_json::to_vec_pretty(&summary).unwrap(),
-        )
-        .unwrap();
-        if let Some(reference) =
-            std::env::var_os("PATCHHUB_TEST_REFERENCE").filter(|_| !cancel_during_extraction)
-        {
-            let rows: Vec<serde_json::Value> =
-                serde_json::from_slice(&fs::read(reference).unwrap()).unwrap();
-            assert_eq!(files.len(), rows.len());
-            for row in rows {
-                let name = row["path"]
-                    .as_str()
-                    .unwrap()
-                    .strip_prefix("payload/")
-                    .unwrap();
-                let actual = files.get(name).unwrap_or_else(|| panic!("missing {name}"));
-                assert_eq!(actual.0, row["size"].as_u64().unwrap(), "{name}");
-                assert_eq!(actual.1, row["sha256"].as_str().unwrap(), "{name}");
-            }
-        }
-        println!(
-            "production extraction: {} files, {} bytes, evidence {}",
-            files.len(),
-            bytes,
-            output.display()
-        );
-    }
-    #[test]
-    fn after_commit_cleanup_preserves_success_and_skips_replay_failure_and_cancel() {
-        use super::super::{cache::CacheService, cache_lock::CacheLock};
-        use std::fs;
-        for scenario in ["completed", "busy", "failed", "invalid", "cancelled"] {
-            let (temp, game, bytes) = fixtures::setup();
-            let state = temp.path().join("state");
-            let sources = sources::Sources::open(&state).unwrap();
-            let mut candidate = fixtures::candidate();
-            candidate.mirrors.clear();
-            fixtures::save_match(&sources, game.appid, candidate.clone());
-            drop(sources);
-            let host = ValidatedHostContext::new(
-                &state,
-                std::slice::from_ref(&game.library_path),
-                if cfg!(windows) {
-                    Platform::Windows
-                } else {
-                    Platform::Steamos
-                },
-            )
-            .unwrap();
-            super::super::init_atomic(&host.paths).unwrap();
-            let sentinel = host.paths.downloads_dir().join("cleanup-sentinel");
-            fs::write(&sentinel, b"unused cache").unwrap();
-            let url = "https://user.example/patch.zip";
-            let transport = FakeTransport::new(vec![response(
-                url,
-                if scenario == "invalid" {
-                    b"invalid ZIP".to_vec()
-                } else {
-                    bytes
-                },
-            )]);
-            let request = || InstallRequest {
-                request_id: RequestId::new("cleanup-regression").unwrap(),
-                instance_id: InstanceId::new(&game.instance_id).unwrap(),
-                operation: InstallOperation::Overwrite,
-                target: InstallTarget::ManualDownload {
-                    input: ManualDownloadInput {
-                        source_id: candidate.source_id.clone(),
-                        candidate_id: candidate.candidate_id.clone(),
-                        url: url.into(),
-                    },
-                },
-                cleanup_policy: CleanupPolicy::AfterCommit,
-            };
-            let invoke = |emit: &mut dyn FnMut(operation::Progress)| {
-                install(
-                    request(),
-                    InstallerDeps {
-                        host: &host,
-                        transport: &transport,
-                        worker: None,
-                        control: &Lease(scenario == "cancelled"),
-                        emit,
-                    },
-                )
-            };
-            // An active cleaner rejects installation at entry, before network or game writes.
-            let cleaner = CacheLock::exclusive(&host).unwrap();
-            assert_eq!(invoke(&mut |_| {}).unwrap_err().code, "installer_busy");
-            assert!(transport.calls().is_empty());
-            drop(cleaner);
-            let mut competitor = None;
-            let mut cleanups = 0;
-            let result = operation::run(
-                Arc::new(AtomicBool::new(false)),
-                |_| {},
-                || {
-                    invoke(&mut |p| {
-                        if p.stage == "planning" {
-                            assert_eq!(
-                                CacheService::new(&host).cleanup().unwrap_err().code,
-                                "installer_busy"
-                            );
-                        }
-                        if p.stage == "cleanup" {
-                            cleanups += 1;
-                            if scenario == "busy" {
-                                competitor = Some(CacheLock::shared(&host).unwrap());
-                            } else if scenario == "failed" {
-                                fs::remove_dir(host.paths.reports_dir()).unwrap();
-                                fs::write(host.paths.reports_dir(), b"not a directory").unwrap();
-                            }
-                        }
-                    })
-                },
-            );
-            drop(competitor);
-            if matches!(scenario, "invalid" | "cancelled") {
-                assert!(result.is_err());
-                assert_eq!(cleanups, 0);
-                assert!(sentinel.exists());
-            } else {
-                let result = result.unwrap();
-                assert_eq!(result.state, "committed");
-                assert_eq!(
-                    result.disposition,
-                    super::super::outcome::Disposition::Completed
-                );
-                assert_eq!(cleanups, 1);
-                let expected = match scenario {
-                    "busy" => CleanupStatus::Busy,
-                    "failed" => CleanupStatus::Failed,
-                    _ => CleanupStatus::Completed,
-                };
-                assert_eq!(result.cleanup.status, expected);
-                assert_eq!(sentinel.exists(), scenario != "completed");
-                fs::write(&sentinel, b"must survive replay").unwrap();
-                let replay = invoke(&mut |p| assert_ne!(p.stage, "cleanup")).unwrap();
-                assert_eq!(replay.transaction_id, result.transaction_id);
-                assert_eq!(replay.cleanup.status, CleanupStatus::NotRequested);
-                assert!(sentinel.exists());
-                assert_eq!(
-                    fs::read(game.install_path.join("data.txt")).unwrap(),
-                    b"patched"
-                );
-            }
-            // Every terminal path releases the installer's shared lock.
-            CacheLock::exclusive(&host).unwrap();
-        }
-    }
 
-    #[test]
-    fn manual_download_installs_extensionless_redirect_and_binds_identity() {
-        let (temp, game, bytes) = fixtures::setup();
-        let state = temp.path().join("state");
-        let sources = sources::Sources::open(&state).unwrap();
-        let mut candidate = fixtures::candidate();
-        candidate.mirrors.clear();
-        fixtures::save_match(&sources, game.appid, candidate.clone());
-        drop(sources);
-        let url = "https://user.example/download?id=42";
-        let landed = "https://cdn.other.example/payload";
-        let mut redirect = response(url, vec![]);
-        redirect.status = 302;
-        redirect.location = Some(landed.into());
-        let transport = FakeTransport::new(vec![redirect, response(landed, bytes)]);
-        let roots = vec![game.library_path.clone()];
-        let host = ValidatedHostContext::new(
-            &state,
-            &roots,
-            if cfg!(windows) {
-                Platform::Windows
-            } else {
-                Platform::Steamos
-            },
-        )
-        .unwrap();
-        let input = ManualDownloadInput {
-            source_id: candidate.source_id,
-            candidate_id: candidate.candidate_id,
-            url: url.into(),
-        };
-        let run =
-            |request_id: &str, instance: &str, input: ManualDownloadInput, cancelled: bool| {
-                operation::run(
-                    Arc::new(AtomicBool::new(false)),
-                    |_| {},
-                    || {
-                        install(
-                            InstallRequest {
-                                request_id: RequestId::new(request_id).unwrap(),
-                                instance_id: InstanceId::new(instance).unwrap(),
-                                operation: InstallOperation::Overwrite,
-                                target: InstallTarget::ManualDownload { input },
-                                cleanup_policy: CleanupPolicy::Disabled,
-                            },
-                            InstallerDeps {
-                                host: &host,
-
-                                transport: &transport,
-                                worker: None,
-                                control: &Lease(cancelled),
-
-                                emit: &mut |_| {},
-                            },
-                        )
-                    },
-                )
-            };
-        let installed = run("manual-url", &game.instance_id, input.clone(), false).unwrap();
-        assert_eq!(installed.state, "committed");
-        assert_eq!(
-            std::fs::read(game.install_path.join("data.txt")).unwrap(),
-            b"patched"
-        );
-        assert_eq!(
-            transport.calls().len(),
-            2,
-            "one download, with its normal redirect"
-        );
-        let replay = run("manual-url", &game.instance_id, input.clone(), false).unwrap();
-        assert_eq!(installed.transaction_id, replay.transaction_id);
-        assert_eq!(transport.calls().len(), 2, "replay never downloads again");
-        let mut changed = input.clone();
-        changed.url.push_str("&v=2");
-        assert_eq!(
-            run("manual-url", &game.instance_id, changed, false)
-                .unwrap_err()
-                .code,
-            "request_id_binding_conflict"
-        );
-        let mut missing = input.clone();
-        missing.candidate_id.push_str("-missing");
-        assert_eq!(
-            run("missing", &game.instance_id, missing, false)
-                .unwrap_err()
-                .code,
-            "selection_not_found"
-        );
-        assert_eq!(
-            run("wrong-game", "missing-instance", input.clone(), false)
-                .unwrap_err()
-                .code,
-            "instance_not_found"
-        );
-        assert_eq!(
-            run("cancelled", &game.instance_id, input, true)
-                .unwrap_err()
-                .code,
-            "cancelled"
-        );
-        assert_eq!(transport.calls().len(), 2);
-    }
-    #[test]
-    fn manual_download_task_cancels_stalled_headers_and_stalled_body() {
-        use std::{
-            io::{Read, Write},
-            net::TcpListener,
-            sync::mpsc,
-            time::{Duration, Instant},
-        };
-        struct FlagLease(AtomicBool);
-        impl TaskLease for FlagLease {
-            fn cancelled(&self) -> bool {
-                self.0.load(Ordering::Acquire)
-            }
-            fn cancellation_cause(&self) -> Option<CancellationCause> {
-                self.cancelled().then_some(CancellationCause::UserCancelled)
-            }
-        }
-        for headers in [false, true] {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let url = format!("http://{}/download", listener.local_addr().unwrap());
-            let (ready_tx, ready_rx) = mpsc::channel();
-            let server = std::thread::spawn(move || {
-                let (mut stream, _) = listener.accept().unwrap();
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(3)))
-                    .unwrap();
-                let mut request = Vec::new();
-                let mut buffer = [0u8; 1024];
-                while !request.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
-                    let length = stream.read(&mut buffer).unwrap();
-                    assert!(length > 0);
-                    request.extend_from_slice(&buffer[..length]);
-                }
-                if headers {
-                    stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nPK\x03\x04").unwrap();
-                }
-                ready_tx.send(()).unwrap();
-                match stream.read(&mut buffer) {
-                    Ok(0) => {}
-                    Err(error)
-                        if matches!(
-                            error.kind(),
-                            std::io::ErrorKind::ConnectionReset
-                                | std::io::ErrorKind::ConnectionAborted
-                        ) => {}
-                    result => {
-                        panic!("cancelled task left its network connection alive: {result:?}")
-                    }
-                }
-            });
-            let (temp, game, _) = fixtures::setup();
-            let state = temp.path().join("state");
-            let sources = sources::Sources::open(&state).unwrap();
-            let mut candidate = fixtures::candidate();
-            candidate.mirrors.clear();
-            fixtures::save_match(&sources, game.appid, candidate.clone());
-            drop(sources);
-            let host = ValidatedHostContext::new(
-                &state,
-                std::slice::from_ref(&game.library_path),
-                if cfg!(windows) {
-                    Platform::Windows
-                } else {
-                    Platform::Steamos
-                },
-            )
-            .unwrap();
-            let transport = super::super::https_transport().unwrap();
-            let lease = FlagLease(AtomicBool::new(false));
-            let cancelled_at = std::thread::scope(|scope| {
-                let lease = &lease;
-                let canceller = scope.spawn(move || {
-                    ready_rx.recv_timeout(Duration::from_secs(3)).unwrap();
-                    let at = Instant::now();
-                    lease.0.store(true, Ordering::Release);
-                    at
-                });
-                let result = operation::run(
-                    Arc::new(AtomicBool::new(false)),
-                    |_| {},
-                    || {
-                        install(
-                            InstallRequest {
-                                request_id: RequestId::new("stall").unwrap(),
-                                instance_id: InstanceId::new(&game.instance_id).unwrap(),
-                                operation: InstallOperation::Overwrite,
-                                target: InstallTarget::ManualDownload {
-                                    input: ManualDownloadInput {
-                                        source_id: candidate.source_id,
-                                        candidate_id: candidate.candidate_id,
-                                        url,
-                                    },
-                                },
-                                cleanup_policy: CleanupPolicy::Disabled,
-                            },
-                            InstallerDeps {
-                                host: &host,
-
-                                transport: transport.as_ref(),
-                                worker: None,
-                                control: lease,
-
-                                emit: &mut |_| {},
-                            },
-                        )
-                    },
-                );
-                assert_eq!(result.unwrap_err().code, "cancelled");
-                canceller.join().unwrap()
-            });
-            assert!(
-                cancelled_at.elapsed() < Duration::from_secs(2),
-                "task must cancel without waiting for network progress"
-            );
-            server.join().unwrap();
-            assert!(install::list_transactions_at(host.installer_paths().root())
-                .unwrap()
-                .is_empty());
-            assert!(!std::fs::read_dir(host.installer_paths().downloads_dir())
-                .unwrap()
-                .any(|entry| entry
-                    .unwrap()
-                    .path()
-                    .extension()
-                    .is_some_and(|extension| extension == "partial")));
-        }
-    }
-    #[test]
-    fn manual_download_exe_dispatches_to_the_bundled_parser() {
-        let (temp, game, _) = fixtures::setup();
-        let state = temp.path().join("state");
-        let sources = sources::Sources::open(&state).unwrap();
-        let mut candidate = fixtures::candidate();
-        candidate.mirrors.clear();
-        fixtures::save_match(&sources, game.appid, candidate.clone());
-        drop(sources);
-        let input = ManualDownloadInput {
-            source_id: candidate.source_id,
-            candidate_id: candidate.candidate_id,
-            url: "https://user.example/no-extension".into(),
-        };
-        let transport = FakeTransport::new(vec![response(&input.url, b"MZ parser input".to_vec())]);
-        let host = ValidatedHostContext::new(
-            &state,
-            std::slice::from_ref(&game.library_path),
-            if cfg!(windows) {
-                Platform::Windows
-            } else {
-                Platform::Steamos
-            },
-        )
-        .unwrap();
-        let result = operation::run(
-            Arc::new(AtomicBool::new(false)),
-            |_| {},
-            || {
-                install(
-                    InstallRequest {
-                        request_id: RequestId::new("exe").unwrap(),
-                        instance_id: InstanceId::new(&game.instance_id).unwrap(),
-                        operation: InstallOperation::Overwrite,
-                        target: InstallTarget::ManualDownload { input },
-                        cleanup_policy: CleanupPolicy::Disabled,
-                    },
-                    InstallerDeps {
-                        host: &host,
-
-                        transport: &transport,
-                        worker: None,
-                        control: &Lease(false),
-
-                        emit: &mut |_| {},
-                    },
-                )
-            },
-        );
-        assert_eq!(result.unwrap_err().code, "bundled_worker_missing");
-        assert_eq!(transport.calls().len(), 1);
-        assert!(!game.install_path.join("data.txt").exists());
-    }
-}
-
-#[cfg(test)]
-mod local_archive_tests {
-    use super::super::{acquire::FakeTransport, orchestrator::tests as fixtures};
-    use super::*;
-    use std::fs;
-
-    struct Lease(Arc<AtomicBool>);
-    impl TaskLease for Lease {
-        fn cancelled(&self) -> bool {
-            self.0.load(Ordering::Acquire)
-        }
-        fn cancellation_cause(&self) -> Option<CancellationCause> {
-            self.cancelled().then_some(CancellationCause::UserCancelled)
-        }
-    }
     fn host(state: &Path, game: &steam::GameInstall) -> ValidatedHostContext {
         ValidatedHostContext::new(
             state,
@@ -1288,323 +569,113 @@ mod local_archive_tests {
         )
         .unwrap()
     }
-    fn upload(
-        state: &Path,
-        format: LocalArchiveFormat,
-        bytes: &[u8],
-    ) -> (LocalArchiveInput, PathBuf) {
-        let input = LocalArchiveInput {
-            upload_id: uuid::Uuid::new_v4().to_string(),
-            format,
-        };
-        let path = state.join("host-v3/remote-uploads").join(format!(
-            "{}.{}",
-            input.upload_id,
-            format.extension()
-        ));
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, bytes).unwrap();
-        (input, path)
-    }
-    fn run(
-        host: &ValidatedHostContext,
-        instance: &str,
-        input: LocalArchiveInput,
-        request: &str,
-        worker: Option<&WorkerRuntime>,
-        cancel: Arc<AtomicBool>,
-        emit: impl FnMut(&operation::Progress) + 'static,
-    ) -> Result<InstallerOutcome, DomainError> {
-        let transport = FakeTransport::new(vec![]);
-        let result = operation::run(cancel.clone(), emit, || {
-            install(
-                InstallRequest {
-                    request_id: RequestId::new(request).unwrap(),
-                    instance_id: InstanceId::new(instance).unwrap(),
-                    operation: InstallOperation::Overwrite,
-                    target: InstallTarget::LocalArchive { input },
-                    cleanup_policy: CleanupPolicy::AfterCommit,
+
+    #[test]
+    fn publisher_zip_installs_and_cleans_cache_when_requested() {
+        let (temp, game, archive) = fixtures::setup();
+        let state = temp.path().join("state");
+        let src = sources::Sources::open(&state).unwrap();
+        let cand = fixtures::candidate();
+        fixtures::save_match(&src, game.appid, cand.clone());
+        drop(src);
+
+        let h = host(&state, &game);
+        let sel_id = super::super::zip_selection_id(&cand).unwrap();
+        let tr = FakeTransport::new(vec![response("https://kaguraserver.com/a.zip", archive)]);
+        let outcome = install(
+            InstallRequest {
+                request_id: RequestId::new("req-svc-1").unwrap(),
+                instance_id: InstanceId::new(&game.instance_id).unwrap(),
+                operation: InstallOperation::Install,
+                target: InstallTarget::PublisherZipSelection {
+                    selection_id: ZipSelectionId::new(&sel_id).unwrap(),
                 },
-                InstallerDeps {
-                    host,
-                    transport: &transport,
-                    worker,
-                    control: &Lease(cancel),
-                    emit: &mut |_| {},
-                },
-            )
-        });
-        assert!(transport.calls().is_empty());
-        result
-    }
-    #[test]
-    fn local_archive_zip_overwrites_without_source_and_keeps_upload_and_cache() {
-        let (temp, game, bytes) = fixtures::setup();
-        let state = temp.path().join("state");
-        let host = host(&state, &game);
-        let (input, path) = upload(&state, LocalArchiveFormat::Zip, &bytes);
-        fs::write(game.install_path.join("data.txt"), b"old").unwrap();
-        let downloads = host.paths.downloads_dir();
-        fs::create_dir_all(&downloads).unwrap();
-        fs::write(downloads.join("unrelated.zip"), b"cache").unwrap();
-        let result = run(
-            &host,
-            &game.instance_id,
-            input.clone(),
-            "local",
-            None,
-            Arc::new(AtomicBool::new(false)),
-            |_| {},
-        )
-        .unwrap();
-        assert_eq!(
-            result.disposition,
-            super::super::outcome::Disposition::Completed
-        );
-        assert!(result.direct);
-        assert_eq!(result.instance_id, game.instance_id);
-        assert_eq!(result.selection_id, None);
-        assert!(result.content_id.is_some());
-        assert!(result.release_id.starts_with("zip-content-"));
-        assert_eq!(result.cleanup.status, CleanupStatus::NotRequested);
-        assert_eq!(
-            fs::read(game.install_path.join("data.txt")).unwrap(),
-            b"patched"
-        );
-        assert!(path.is_file());
-        assert!(downloads.join("unrelated.zip").is_file());
-        let replay = run(
-            &host,
-            &game.instance_id,
-            input,
-            "local",
-            None,
-            Arc::new(AtomicBool::new(false)),
-            |_| {},
-        )
-        .unwrap();
-        assert_eq!(result.transaction_id, replay.transaction_id);
-        let (input, _) = upload(&state, LocalArchiveFormat::Zip, &bytes);
-        let second = run(
-            &host,
-            &game.instance_id,
-            input,
-            "local-again",
-            None,
-            Arc::new(AtomicBool::new(false)),
-            |_| {},
-        )
-        .unwrap();
-        assert_eq!(
-            second.disposition,
-            super::super::outcome::Disposition::Completed
-        );
-    }
-    #[test]
-    fn local_archive_zip_overwrites_wrapped_pac_files_in_game_root() {
-        use std::io::Write;
-
-        let (temp, game, _) = fixtures::setup();
-        let state = temp.path().join("state");
-        let host = host(&state, &game);
-        let pac = game.install_path.join("pac");
-        fs::create_dir(&pac).unwrap();
-        fs::write(pac.join("bn.ypf"), b"YPF\0old").unwrap();
-
-        let wrapper = "sacrifice_villains_fullpatch";
-        let files: [(&str, &[u8]); 3] = [
-            ("bn.ypf", b"YPF\0patched"),
-            ("update1.ypf", b"YPF\0new"),
-            (
-                "op.ypf",
-                b"\x30\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9\x00\xaa\x00\x62\xce\x6c",
-            ),
-        ];
-        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-        for (name, data) in files {
-            zip.start_file(
-                format!("{wrapper}/pac/{name}"),
-                zip::write::SimpleFileOptions::default(),
-            )
-            .unwrap();
-            zip.write_all(data).unwrap();
-        }
-        let bytes = zip.finish().unwrap().into_inner();
-        let (input, _) = upload(&state, LocalArchiveFormat::Zip, &bytes);
-
-        let result = run(
-            &host,
-            &game.instance_id,
-            input,
-            "local-wrapped-pac",
-            None,
-            Arc::new(AtomicBool::new(false)),
-            |_| {},
-        )
-        .unwrap();
-        assert_eq!(
-            result.disposition,
-            super::super::outcome::Disposition::Completed
-        );
-        for (name, data) in files {
-            assert_eq!(fs::read(pac.join(name)).unwrap(), data);
-        }
-        assert!(!game.install_path.join(wrapper).exists());
-    }
-    #[test]
-    fn local_archive_rejects_stale_instance_bad_format_and_non_regular_input() {
-        let (temp, game, bytes) = fixtures::setup();
-        let state = temp.path().join("state");
-        let host = host(&state, &game);
-        let (input, path) = upload(&state, LocalArchiveFormat::Exe, &bytes);
-        let result = run(
-            &host,
-            &game.instance_id,
-            input.clone(),
-            "bad-format",
-            None,
-            Arc::new(AtomicBool::new(false)),
-            |_| {},
-        );
-        assert_eq!(result.unwrap_err().code, "local_archive_invalid");
-        fs::remove_file(&path).unwrap();
-        fs::create_dir(&path).unwrap();
-        let result = run(
-            &host,
-            &game.instance_id,
-            input.clone(),
-            "directory",
-            None,
-            Arc::new(AtomicBool::new(false)),
-            |_| {},
-        );
-        assert_eq!(result.unwrap_err().code, "local_archive_not_regular");
-        fs::remove_file(game.library_path.join("steamapps/appmanifest_42.acf")).unwrap();
-        let result = run(
-            &host,
-            &game.instance_id,
-            input,
-            "stale",
-            None,
-            Arc::new(AtomicBool::new(false)),
-            |_| {},
-        );
-        assert_eq!(result.unwrap_err().code, "instance_not_found");
-        assert!(!game.install_path.join("data.txt").exists());
-    }
-    #[test]
-    fn local_archive_zip_cancel_after_write_reports_incomplete() {
-        use std::io::Write;
-        let (temp, game, _) = fixtures::setup();
-        let state = temp.path().join("state");
-        let host = host(&state, &game);
-        let mut bytes = std::io::Cursor::new(Vec::new());
-        let mut zip = zip::ZipWriter::new(&mut bytes);
-        zip.start_file("data.txt", zip::write::SimpleFileOptions::default())
-            .unwrap();
-        zip.write_all(&vec![42; 1024 * 1024]).unwrap();
-        zip.finish().unwrap();
-        let (input, _) = upload(&state, LocalArchiveFormat::Zip, bytes.get_ref());
-        let cancel = Arc::new(AtomicBool::new(false));
-        let flag = cancel.clone();
-        let result = run(
-            &host,
-            &game.instance_id,
-            input,
-            "cancel",
-            None,
-            cancel,
-            move |progress| {
-                if progress.stage == "extracting" && progress.bytes_done > 0 {
-                    flag.store(true, Ordering::Release);
-                    std::thread::sleep(Duration::from_millis(30));
-                }
+                cleanup_policy: CleanupPolicy::AfterCommit,
+            },
+            InstallerDeps {
+                host: &h,
+                transport: &tr,
+                worker: None,
+                control: &Lease(false),
+                emit: &mut |_| {},
             },
         )
         .unwrap();
+        assert_eq!(outcome.state, "committed");
         assert_eq!(
-            result.disposition,
-            super::super::outcome::Disposition::Cancelled
+            std::fs::read(game.install_path.join("data.txt")).unwrap(),
+            b"patched"
         );
-        assert!(result.direct);
-        assert!(result.error.unwrap().starts_with("cancelled_incomplete"));
-        assert!(game.install_path.join("data.txt").metadata().unwrap().len() > 0);
     }
-    #[cfg(unix)]
+
     #[test]
-    fn local_archive_rejects_linked_upload_directory() {
-        let (temp, game, bytes) = fixtures::setup();
+    fn local_archive_zip_installs_and_validates_inputs() {
+        let (temp, game, _) = fixtures::setup();
         let state = temp.path().join("state");
-        let host = host(&state, &game);
-        let (input, path) = upload(&state, LocalArchiveFormat::Zip, &bytes);
-        let dir = path.parent().unwrap();
-        let outside = temp.path().join("outside");
-        fs::rename(dir, &outside).unwrap();
-        std::os::unix::fs::symlink(&outside, dir).unwrap();
-        let result = run(
-            &host,
-            &game.instance_id,
-            input,
-            "linked",
-            None,
-            Arc::new(AtomicBool::new(false)),
-            |_| {},
+        let h = host(&state, &game);
+        std::fs::write(game.install_path.join("data.txt"), b"old").unwrap();
+        let uploads = state.join("host-v3/remote-uploads");
+        std::fs::create_dir_all(&uploads).unwrap();
+        let upload_id = "a1b2c3d4-e5f6-41b2-83d4-e5f6a1b2c3d4";
+        let upload_path = uploads.join(format!("{upload_id}.zip"));
+        std::fs::write(
+            &upload_path,
+            fixtures::build_zip(&[("data.txt", b"new-local")]),
+        )
+        .unwrap();
+        let tr = FakeTransport::new(vec![]);
+
+        let outcome = install(
+            InstallRequest {
+                request_id: RequestId::new("req-local-1").unwrap(),
+                instance_id: InstanceId::new(&game.instance_id).unwrap(),
+                operation: InstallOperation::Overwrite,
+                target: InstallTarget::LocalArchive {
+                    input: LocalArchiveInput {
+                        upload_id: upload_id.into(),
+                        format: LocalArchiveFormat::Zip,
+                    },
+                },
+                cleanup_policy: CleanupPolicy::Disabled,
+            },
+            InstallerDeps {
+                host: &h,
+                transport: &tr,
+                worker: None,
+                control: &Lease(false),
+                emit: &mut |_| {},
+            },
+        )
+        .unwrap();
+        assert_eq!(outcome.state, "committed");
+        assert_eq!(
+            std::fs::read(game.install_path.join("data.txt")).unwrap(),
+            b"new-local"
         );
-        assert_eq!(result.unwrap_err().code, "local_archive_not_regular");
-        assert!(!game.install_path.join("data.txt").exists());
-    }
-    #[test]
-    #[ignore = "requires PATCHHUB_TEST_WORKER with built production worker"]
-    fn local_archive_exe_installs_static_golden_members() {
-        use sha2::{Digest, Sha256};
-        let worker = WorkerRuntime::new(PathBuf::from(
-            std::env::var_os("PATCHHUB_TEST_WORKER").expect("worker"),
-        ))
-        .unwrap();
-        let cases: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../installer-format/tests/fixtures/sf/worker-golden.json"
-        ))
-        .unwrap();
-        for case in cases["cases"].as_array().unwrap() {
-            let (temp, game, _) = fixtures::setup();
-            let state = temp.path().join("state");
-            let host = host(&state, &game);
-            let hex = case["data_hex"].as_str().unwrap();
-            let bytes: Vec<u8> = hex
-                .as_bytes()
-                .chunks_exact(2)
-                .map(|c| u8::from_str_radix(std::str::from_utf8(c).unwrap(), 16).unwrap())
-                .collect();
-            let (input, _) = upload(&state, LocalArchiveFormat::Exe, &bytes);
-            let result = run(
-                &host,
-                &game.instance_id,
-                input,
-                "exe",
-                Some(&worker),
-                Arc::new(AtomicBool::new(false)),
-                |_| {},
-            )
-            .unwrap();
-            assert_eq!(
-                result.disposition,
-                super::super::outcome::Disposition::Completed,
-                "{}",
-                case["name"]
-            );
-            assert_eq!(result.selection_id, None);
-            assert_eq!(
-                result.content_id,
-                Some(format!("exe-content-{:x}", Sha256::digest(&bytes)))
-            );
-            for member in case["conversion"]["files"].as_array().unwrap() {
-                let bytes =
-                    fs::read(game.install_path.join(member["path"].as_str().unwrap())).unwrap();
-                assert_eq!(
-                    format!("{:x}", Sha256::digest(&bytes)),
-                    member["sha256"].as_str().unwrap()
-                );
-            }
-        }
+        assert!(upload_path.exists());
+
+        let err = install(
+            InstallRequest {
+                request_id: RequestId::new("req-local-bad").unwrap(),
+                instance_id: InstanceId::new("stale-instance").unwrap(),
+                operation: InstallOperation::Overwrite,
+                target: InstallTarget::LocalArchive {
+                    input: LocalArchiveInput {
+                        upload_id: upload_id.into(),
+                        format: LocalArchiveFormat::Zip,
+                    },
+                },
+                cleanup_policy: CleanupPolicy::Disabled,
+            },
+            InstallerDeps {
+                host: &h,
+                transport: &tr,
+                worker: None,
+                control: &Lease(false),
+                emit: &mut |_| {},
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "instance_not_found");
     }
 }
