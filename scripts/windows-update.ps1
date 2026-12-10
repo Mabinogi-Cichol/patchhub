@@ -1,277 +1,150 @@
 [CmdletBinding()]
-param(
-    [ValidateSet('Apply','Recover','Uninstall')][string]$Mode = 'Apply',
-    [Parameter(Mandatory=$true)][string]$Target,
-    [string]$Work = '',
-    [int]$ParentId = 0
-)
+param([ValidateSet('Apply','Recover','Uninstall')][string]$Mode = 'Apply', [Parameter(Mandatory=$true)][string]$Target, [string]$Work = '', [int]$ParentId = 0)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$taskTarget = [IO.Path]::GetFullPath($Target).TrimEnd('\','/')
-# Resolve existing short-name ancestors before appending stage/backup paths.
-if ($Work) { $Work = [IO.Path]::GetFullPath($Work).TrimEnd('\','/') }
-$taskMarker = Join-Path $taskTarget '.patchhub-update.json'
-$taskLockPath = Join-Path $taskTarget '.patchhub-maintenance.lock'
-$taskLock = $null
-$taskChild = $null
-$taskJournal = $null
-
-function Write-Json($Path, $Value) {
-    $taskTemp = "$Path.tmp"
-    [IO.File]::WriteAllText($taskTemp, ($Value | ConvertTo-Json -Depth 20), [Text.UTF8Encoding]::new($false))
-    Move-Item -LiteralPath $taskTemp -Destination $Path -Force
-}
-function Safe-Path($Root, [string]$Relative) {
-    $Root = [IO.Path]::GetFullPath($Root).TrimEnd('\','/')
-    if (-not $Relative -or $Relative.Contains('\') -or $Relative.Contains(':') -or
-        $Relative.StartsWith('/') -or ($Relative.Split('/') | Where-Object { $_ -in @('','..','.') }) -or
-        $Relative -match '[<>"|?*]' -or $Relative.Split('/')[0] -in @('install.ini','uninstall.exe','.patchhub-update.json','.patchhub-maintenance.lock')) {
-        throw "Invalid managed path: $Relative"
+function Norm([string]$P) { [IO.Path]::GetFullPath($P).TrimEnd('\','/') }
+function Write-Json($Path, $Val) { $t = "$Path.tmp"; [IO.File]::WriteAllText($t, ($Val | ConvertTo-Json -Depth 20), [Text.UTF8Encoding]::new($false)); Move-Item -LiteralPath $t -Destination $Path -Force }
+function Read-Json($Path) { Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json }
+function Copy-Managed($Src, $Dst) { New-Item -ItemType Directory -Path (Split-Path -Parent $Dst) -Force | Out-Null; Copy-Item -LiteralPath $Src -Destination $Dst -Force }
+function Safe-Path($Root, [string]$Rel) {
+    $Root = Norm $Root
+    if (-not $Rel -or $Rel.Contains('\') -or $Rel.Contains(':') -or $Rel.StartsWith('/') -or ($Rel.Split('/') | Where-Object { $_ -in @('','..','.') }) -or $Rel -match '[<>"|?*]' -or $Rel.Split('/')[0] -in @('install.ini','uninstall.exe','.patchhub-update.json','.patchhub-maintenance.lock')) { throw "Invalid managed path: $Rel" }
+    $p = [IO.Path]::GetFullPath((Join-Path $Root $Rel))
+    if (-not $p.StartsWith($Root + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { throw 'Path escapes target' }
+    for ($c = $p; $c -and $c.Length -ge $Root.Length; $c = Split-Path -Parent $c) {
+        if ((Test-Path -LiteralPath $c) -and ((Get-Item -LiteralPath $c -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Linked update path: $c" }
     }
-    $taskPath = [IO.Path]::GetFullPath((Join-Path $Root $Relative))
-    if (-not $taskPath.StartsWith($Root.TrimEnd('\','/') + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { throw 'Path escapes target' }
-    $taskCursor = $taskPath
-    while ($taskCursor -and $taskCursor.Length -ge $Root.Length) {
-        if ((Test-Path -LiteralPath $taskCursor) -and ((Get-Item -LiteralPath $taskCursor -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Linked update path: $taskCursor" }
-        $taskCursor = Split-Path -Parent $taskCursor
-    }
-    return $taskPath
+    return $p
 }
 function Read-Manifest($Root) {
-    $taskManifest = Get-Content -LiteralPath (Join-Path $Root 'update-manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($taskManifest.schema -ne 1 -or $taskManifest.version -notmatch '^\d+\.\d+\.\d+([+-].+)?$') { throw 'Invalid update manifest' }
-    $taskSeen = @{}
-    foreach ($taskName in $taskManifest.files) {
-        $null = Safe-Path $Root $taskName
-        if ($taskSeen.ContainsKey($taskName)) { throw "Duplicate managed path: $taskName" }
-        $taskSeen[$taskName] = $true
-    }
-    foreach ($taskRequired in @('patchhub.exe','patchhub-core.exe','patchhub-worker.exe','windows-update.ps1','update-manifest.json')) {
-        if (-not $taskSeen.ContainsKey($taskRequired)) { throw "Missing managed file: $taskRequired" }
-    }
-    return $taskManifest
+    $m = Read-Json (Join-Path $Root 'update-manifest.json')
+    if ($m.schema -ne 1 -or $m.version -notmatch '^\d+\.\d+\.\d+([+-].+)?$') { throw 'Invalid update manifest' }
+    $seen = @{}
+    foreach ($n in $m.files) { $null = Safe-Path $Root $n; if ($seen.ContainsKey($n)) { throw "Duplicate managed path: $n" }; $seen[$n] = $true }
+    foreach ($req in @('patchhub.exe','patchhub-core.exe','patchhub-worker.exe','windows-update.ps1','update-manifest.json')) { if (-not $seen.ContainsKey($req)) { throw "Missing managed file: $req" } }
+    return $m
 }
 function Assert-Idle([switch]$Preparing) {
-    # During preparation the caller and its Core work are still allowed to run.
-    # Other GUI instances must close before we tell the caller it can exit.
-    $taskNames = if ($Preparing) { @('patchhub') } else { @('patchhub','patchhub-core','patchhub-worker') }
-    foreach ($taskProcess in Get-Process -Name $taskNames -ErrorAction SilentlyContinue) {
-        if ($Preparing -and $taskProcess.Id -eq $ParentId) { continue }
-        # Process paths can retain the 8.3 alias used to launch the executable.
-        if ($taskProcess.Path -and [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($taskProcess.Path)).Equals($taskTarget, [StringComparison]::OrdinalIgnoreCase)) {
-            throw "Application still running in target directory: $($taskProcess.ProcessName) (PID $($taskProcess.Id)). Close other PatchHub windows and retry."
-        }
+    $names = if ($Preparing) { @('patchhub') } else { @('patchhub','patchhub-core','patchhub-worker') }
+    foreach ($p in Get-Process -Name $names -ErrorAction SilentlyContinue) {
+        if ($Preparing -and $p.Id -eq $ParentId) { continue }
+        if ($p.Path -and [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($p.Path)).Equals($taskTarget, [StringComparison]::OrdinalIgnoreCase)) { throw "Application still running in target directory: $($p.ProcessName) (PID $($p.Id)). Close other PatchHub windows and retry." }
     }
 }
 function Restore-Update {
     Assert-Idle
-    foreach ($taskEntry in $taskJournal.entries) {
-        $taskPath = Safe-Path $taskTarget $taskEntry.path
-        $taskBackup = Safe-Path (Join-Path $Work 'backup') $taskEntry.path
-        if ($taskEntry.existed) {
-            New-Item -ItemType Directory -Path (Split-Path -Parent $taskPath) -Force | Out-Null
-            Copy-Item -LiteralPath $taskBackup -Destination $taskPath -Force
-        } elseif (Test-Path -LiteralPath $taskPath) { Remove-Item -LiteralPath $taskPath -Force }
+    foreach ($e in $taskJournal.entries) {
+        $p = Safe-Path $taskTarget $e.path; $b = Safe-Path (Join-Path $Work 'backup') $e.path
+        if ($e.existed) { Copy-Managed $b $p } elseif (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force }
     }
-    if ($taskJournal.registry) {
-        Set-ItemProperty -LiteralPath $taskJournal.registry.path -Name DisplayVersion -Value $taskJournal.registry.version
-    }
-    $taskJournal.phase = 'restored'
-    Write-Json (Join-Path $Work 'journal.json') $taskJournal
-}
-function Clear-Transaction {
-    # Work is bound to the persisted transaction; never recursively remove Target.
-    $taskResolvedWork = [IO.Path]::GetFullPath($Work)
-    if ($taskResolvedWork.Equals($taskTarget, [StringComparison]::OrdinalIgnoreCase) -or
-        $taskTarget.StartsWith($taskResolvedWork.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Unsafe transaction cleanup path' }
-    foreach ($taskSub in @('stage','backup')) {
-        $taskSubPath = Join-Path $taskResolvedWork $taskSub
-        if (Test-Path -LiteralPath $taskSubPath) { Remove-Item -LiteralPath $taskSubPath -Recurse -Force }
-    }
-    foreach ($taskName in @('package.zip','ready.json','commit.json')) {
-        $taskFile = Join-Path $taskResolvedWork $taskName
-        if (Test-Path -LiteralPath $taskFile) { Remove-Item -LiteralPath $taskFile -Force }
-    }
-    if (Test-Path -LiteralPath $taskMarker) {
-        $taskSavedMarker = Get-Content -LiteralPath $taskMarker -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ([IO.Path]::GetFullPath($taskSavedMarker.work).TrimEnd('\','/') -eq $Work -and
-            [IO.Path]::GetFullPath($taskSavedMarker.target).TrimEnd('\','/') -eq $taskTarget) { Remove-Item -LiteralPath $taskMarker -Force }
-    }
+    if ($taskJournal.registry) { Set-ItemProperty -LiteralPath $taskJournal.registry.path -Name DisplayVersion -Value $taskJournal.registry.version }
+    $taskJournal.phase = 'restored'; Write-Json (Join-Path $Work 'journal.json') $taskJournal
 }
 function Finish-Transaction($Result) {
     Write-Json (Join-Path (Split-Path -Parent $Work) 'last-update-result.json') (@{work=$Work; target=$taskTarget} + $Result)
-    Clear-Transaction
-    foreach ($taskName in @('request.json','prepared.json','apply.json','abort.json','probe.json','ack.json','journal.json','result.json','windows-update.ps1')) {
-        $taskFile = Join-Path $Work $taskName
-        if (Test-Path -LiteralPath $taskFile) { Remove-Item -LiteralPath $taskFile -Force }
+    $rw = [IO.Path]::GetFullPath($Work)
+    if ($rw.Equals($taskTarget, [StringComparison]::OrdinalIgnoreCase) -or $taskTarget.StartsWith($rw.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Unsafe transaction cleanup path' }
+    foreach ($s in @('stage','backup')) { $sp = Join-Path $rw $s; if (Test-Path -LiteralPath $sp) { Remove-Item -LiteralPath $sp -Recurse -Force } }
+    foreach ($n in @('package.zip','ready.json','commit.json','request.json','prepared.json','apply.json','abort.json','probe.json','ack.json','journal.json','result.json','windows-update.ps1')) {
+        $f = Join-Path $rw $n; if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force }
     }
+    if (Test-Path -LiteralPath $taskMarker) { $sm = Read-Json $taskMarker; if ((Norm $sm.work) -eq $Work -and (Norm $sm.target) -eq $taskTarget) { Remove-Item -LiteralPath $taskMarker -Force } }
     if (-not (Get-ChildItem -LiteralPath $Work -Force | Select-Object -First 1)) { Remove-Item -LiteralPath $Work }
 }
 
+$taskTarget = Norm $Target; if ($Work) { $Work = Norm $Work }
+$taskMarker = Join-Path $taskTarget '.patchhub-update.json'; $taskLockPath = Join-Path $taskTarget '.patchhub-maintenance.lock'
+$taskLock = $taskChild = $taskJournal = $null
 try {
     $taskLock = [IO.File]::Open($taskLockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
     if ($Mode -eq 'Uninstall') {
         if (Test-Path -LiteralPath $taskMarker) { throw 'Recover pending update before uninstalling' }
-        Assert-Idle
-        $taskManifest = Read-Manifest $taskTarget
-        foreach ($taskName in $taskManifest.files) {
-            $taskPath = Safe-Path $taskTarget $taskName
-            if (Test-Path -LiteralPath $taskPath) { Remove-Item -LiteralPath $taskPath -Force }
-        }
-        # Remove only empty parents of managed files; extra user files survive.
-        $taskDirectories = @($taskManifest.files | ForEach-Object {
-            $taskDirectory = Split-Path -Parent (Safe-Path $taskTarget $_)
-            while ($taskDirectory -and $taskDirectory.Length -gt $taskTarget.Length) {
-                $taskDirectory
-                $taskDirectory = Split-Path -Parent $taskDirectory
-            }
-        } | Sort-Object -Unique | Sort-Object Length -Descending)
-        foreach ($taskDirectory in $taskDirectories) {
-            if ((Test-Path -LiteralPath $taskDirectory) -and -not (Get-ChildItem -LiteralPath $taskDirectory -Force | Select-Object -First 1)) { Remove-Item -LiteralPath $taskDirectory }
-        }
+        Assert-Idle; $m = Read-Manifest $taskTarget
+        foreach ($n in $m.files) { $p = Safe-Path $taskTarget $n; if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force } }
+        $dirs = @($m.files | ForEach-Object { for ($d = Split-Path -Parent (Safe-Path $taskTarget $_); $d -and $d.Length -gt $taskTarget.Length; $d = Split-Path -Parent $d) { $d } } | Sort-Object -Unique | Sort-Object Length -Descending)
+        foreach ($d in $dirs) { if ((Test-Path -LiteralPath $d) -and -not (Get-ChildItem -LiteralPath $d -Force | Select-Object -First 1)) { Remove-Item -LiteralPath $d } }
         exit 0
     }
     if ($Mode -eq 'Recover') {
-        if ($ParentId) {
-            $taskParent = Get-Process -Id $ParentId -ErrorAction SilentlyContinue
-            if ($taskParent) { $taskParent.WaitForExit() }
-        }
-        $taskSaved = Get-Content -LiteralPath $taskMarker -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ([IO.Path]::GetFullPath($taskSaved.target).TrimEnd('\','/') -ne $taskTarget) { throw 'Transaction target mismatch' }
-        $Work = [IO.Path]::GetFullPath($taskSaved.work).TrimEnd('\','/')
-        $taskJournal = Get-Content -LiteralPath (Join-Path $Work 'journal.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ([IO.Path]::GetFullPath($taskJournal.target).TrimEnd('\','/') -ne $taskTarget) { throw 'Journal target mismatch' }
+        if ($ParentId -and ($par = Get-Process -Id $ParentId -ErrorAction SilentlyContinue)) { $par.WaitForExit() }
+        $saved = Read-Json $taskMarker; if ((Norm $saved.target) -ne $taskTarget) { throw 'Transaction target mismatch' }
+        $Work = Norm $saved.work; $taskJournal = Read-Json (Join-Path $Work 'journal.json')
+        if ((Norm $taskJournal.target) -ne $taskTarget) { throw 'Journal target mismatch' }
         if ($taskJournal.phase -notin @('committed','restored')) { Restore-Update }
         Finish-Transaction @{state=$taskJournal.phase; message='Update recovery completed'}
         if ($ParentId) { Start-Process -FilePath (Join-Path $taskTarget 'patchhub.exe') -WindowStyle Hidden }
         exit 0
     }
     Assert-Idle -Preparing
-    $taskRequest = Get-Content -LiteralPath (Join-Path $Work 'request.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ([IO.Path]::GetFullPath($taskRequest.target).TrimEnd('\','/') -ne $taskTarget) { throw 'Request target mismatch' }
-    $taskPackage = Join-Path $Work 'package.zip'
-    $taskHashStream = [IO.File]::OpenRead($taskPackage)
-    $taskHasher = [Security.Cryptography.SHA256]::Create()
-    try { $taskHash = [BitConverter]::ToString($taskHasher.ComputeHash($taskHashStream)).Replace('-','').ToLowerInvariant() }
-    finally { $taskHashStream.Dispose(); $taskHasher.Dispose() }
-    if ($taskHash -ne $taskRequest.sha256) { throw 'ZIP SHA-256 mismatch' }
-    $taskStage = Join-Path $Work 'stage'
-    if (Test-Path -LiteralPath $taskStage) { throw 'Transaction stage already exists' }
-    New-Item -ItemType Directory -Path $taskStage | Out-Null
-    $taskArchive = [IO.Compression.ZipFile]::OpenRead($taskPackage)
+    $req = Read-Json (Join-Path $Work 'request.json'); if ((Norm $req.target) -ne $taskTarget) { throw 'Request target mismatch' }
+    $pkg = Join-Path $Work 'package.zip'; $hs = [IO.File]::OpenRead($pkg); $h = [Security.Cryptography.SHA256]::Create()
+    try { $sha = [BitConverter]::ToString($h.ComputeHash($hs)).Replace('-','').ToLowerInvariant() } finally { $hs.Dispose(); $h.Dispose() }
+    if ($sha -ne $req.sha256) { throw 'ZIP SHA-256 mismatch' }
+    $stage = Join-Path $Work 'stage'; if (Test-Path -LiteralPath $stage) { throw 'Transaction stage already exists' }
+    New-Item -ItemType Directory -Path $stage | Out-Null; $arc = [IO.Compression.ZipFile]::OpenRead($pkg)
     try {
-        $taskSeen = @{}
-        foreach ($taskEntry in $taskArchive.Entries) {
-            $taskName = $taskEntry.FullName
-            if ($taskName.EndsWith('/')) { $null = Safe-Path $taskStage $taskName.TrimEnd('/'); continue }
-            $taskPath = Safe-Path $taskStage $taskName
-            if ($taskSeen.ContainsKey($taskName) -or (($taskEntry.ExternalAttributes -shr 16) -band 0xF000) -eq 0xA000) { throw 'Duplicate or linked ZIP entry' }
-            $taskSeen[$taskName] = $true
-            New-Item -ItemType Directory -Path (Split-Path -Parent $taskPath) -Force | Out-Null
-            [IO.Compression.ZipFileExtensions]::ExtractToFile($taskEntry, $taskPath)
+        $seen = @{}
+        foreach ($e in $arc.Entries) {
+            $n = $e.FullName; if ($n.EndsWith('/')) { $null = Safe-Path $stage $n.TrimEnd('/'); continue }
+            $p = Safe-Path $stage $n; if ($seen.ContainsKey($n) -or (($e.ExternalAttributes -shr 16) -band 0xF000) -eq 0xA000) { throw 'Duplicate or linked ZIP entry' }
+            $seen[$n] = $true; New-Item -ItemType Directory -Path (Split-Path -Parent $p) -Force | Out-Null; [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $p)
         }
-    } finally { $taskArchive.Dispose() }
-    $taskOld = Read-Manifest $taskTarget
-    $taskNew = Read-Manifest $taskStage
-    if ($taskNew.version -ne $taskRequest.version) { throw 'Package version does not match frozen Release' }
-    if (@($taskNew.files).Count -ne $taskSeen.Count) { throw 'Unmanaged ZIP entries' }
-    foreach ($taskName in $taskNew.files) {
-        if (-not $taskSeen.ContainsKey($taskName)) { throw "Missing ZIP entry: $taskName" }
-    }
+    } finally { $arc.Dispose() }
+    $oldM = Read-Manifest $taskTarget; $newM = Read-Manifest $stage
+    if ($newM.version -ne $req.version) { throw 'Package version does not match frozen Release' }
+    if (@($newM.files).Count -ne $seen.Count) { throw 'Unmanaged ZIP entries' }
+    foreach ($n in $newM.files) { if (-not $seen.ContainsKey($n)) { throw "Missing ZIP entry: $n" } }
     Write-Json (Join-Path $Work 'prepared.json') @{state='prepared'}
-    # GUI explicitly permits application only after all core work has stopped.
     while (-not (Test-Path -LiteralPath (Join-Path $Work 'apply.json'))) {
         if (Test-Path -LiteralPath (Join-Path $Work 'abort.json')) { throw 'Update cancelled before application' }
         if ($ParentId -and -not (Get-Process -Id $ParentId -ErrorAction SilentlyContinue)) { throw 'Application exited before authorizing update' }
         Start-Sleep -Milliseconds 100
     }
-    if ($ParentId) {
-        $taskParent = Get-Process -Id $ParentId -ErrorAction SilentlyContinue
-        if ($taskParent) {
-            while (-not $taskParent.WaitForExit(100)) {
-                if (Test-Path -LiteralPath (Join-Path $Work 'abort.json')) { throw 'Application cancelled update before exiting' }
-            }
-        }
+    if ($ParentId -and ($par = Get-Process -Id $ParentId -ErrorAction SilentlyContinue)) {
+        while (-not $par.WaitForExit(100)) { if (Test-Path -LiteralPath (Join-Path $Work 'abort.json')) { throw 'Application cancelled update before exiting' } }
     }
     if (Test-Path -LiteralPath (Join-Path $Work 'abort.json')) { throw 'Application cancelled update' }
-    Assert-Idle
-    $taskEntries = @()
-    foreach ($taskName in @(@($taskOld.files) + @($taskNew.files) | Sort-Object -Unique)) {
-        $taskPath = Safe-Path $taskTarget $taskName
-        $taskExists = Test-Path -LiteralPath $taskPath
-        if ($taskExists -and $taskName -notin $taskOld.files) { throw "New file conflicts with unmanaged user file: $taskName" }
-        $taskEntries += @{path=$taskName; existed=$taskExists}
-        if ($taskExists) {
-            $taskBackup = Safe-Path (Join-Path $Work 'backup') $taskName
-            New-Item -ItemType Directory -Path (Split-Path -Parent $taskBackup) -Force | Out-Null
-            Copy-Item -LiteralPath $taskPath -Destination $taskBackup
-        }
+    Assert-Idle; $entries = @()
+    foreach ($n in @(@($oldM.files) + @($newM.files) | Sort-Object -Unique)) {
+        $p = Safe-Path $taskTarget $n; $ex = Test-Path -LiteralPath $p
+        if ($ex -and $n -notin $oldM.files) { throw "New file conflicts with unmanaged user file: $n" }
+        $entries += @{path=$n; existed=$ex}
+        if ($ex) { Copy-Managed $p (Safe-Path (Join-Path $Work 'backup') $n) }
     }
-    $taskRegistry = $null
-    $taskIni = Join-Path $taskTarget 'install.ini'
-    if (Test-Path -LiteralPath $taskIni) {
-        $taskProduct = [regex]::Match((Get-Content -LiteralPath $taskIni -Raw -Encoding UTF8), '(?m)^ProductName=(.+)\r?$').Groups[1].Value.Trim()
-        if ($taskProduct -ne 'PatchHub') { throw 'Invalid installed product identity' }
-        $taskKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$taskProduct"
-        $taskValues = Get-ItemProperty -LiteralPath $taskKey
-        if ([IO.Path]::GetFullPath($taskValues.InstallLocation).TrimEnd('\') -ne $taskTarget) { throw 'Installed location mismatch' }
-        $taskRegistry = @{path=$taskKey; version=$taskValues.DisplayVersion}
+    $reg = $null; $ini = Join-Path $taskTarget 'install.ini'
+    if (Test-Path -LiteralPath $ini) {
+        $prod = [regex]::Match((Get-Content -LiteralPath $ini -Raw -Encoding UTF8), '(?m)^ProductName=(.+)\r?$').Groups[1].Value.Trim()
+        if ($prod -ne 'PatchHub') { throw 'Invalid installed product identity' }
+        $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$prod"; $vals = Get-ItemProperty -LiteralPath $key
+        if ((Norm $vals.InstallLocation) -ne $taskTarget) { throw 'Installed location mismatch' }
+        $reg = @{path=$key; version=$vals.DisplayVersion}
     }
-    $taskJournal = @{target=$taskTarget; phase='applying'; entries=$taskEntries; registry=$taskRegistry}
-    Write-Json (Join-Path $Work 'journal.json') $taskJournal
-    Write-Json $taskMarker @{target=$taskTarget; work=$Work}
-    foreach ($taskName in $taskOld.files) {
-        if ($taskName -notin $taskNew.files) { Remove-Item -LiteralPath (Safe-Path $taskTarget $taskName) -Force -ErrorAction Stop }
-    }
-    foreach ($taskName in $taskNew.files) {
-        if ($taskName -eq 'update-manifest.json') { continue }
-        $taskPath = Safe-Path $taskTarget $taskName
-        New-Item -ItemType Directory -Path (Split-Path -Parent $taskPath) -Force | Out-Null
-        Copy-Item -LiteralPath (Safe-Path $taskStage $taskName) -Destination $taskPath -Force
-    }
-    $taskProbe = Join-Path $Work 'probe.json'
-    Write-Json $taskProbe @{target=$taskTarget; version=$taskNew.version; work=$Work}
-    $taskChild = Start-Process -FilePath (Join-Path $taskTarget 'patchhub.exe') -ArgumentList @('--update-probe', ('"' + $taskProbe + '"')) -PassThru -WindowStyle Hidden
-    while (-not (Test-Path -LiteralPath (Join-Path $Work 'ready.json'))) {
-        if ($taskChild.HasExited) { throw "Updated client initialization failed: $($taskChild.ExitCode)" }
-        Start-Sleep -Milliseconds 100
-    }
-    $taskReady = Get-Content -LiteralPath (Join-Path $Work 'ready.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($taskReady.version -ne $taskNew.version -or $taskReady.pid -ne $taskChild.Id) { throw 'Update probe identity mismatch' }
-    Copy-Item -LiteralPath (Join-Path $taskStage 'update-manifest.json') -Destination (Join-Path $taskTarget 'update-manifest.json') -Force
-    if ($taskRegistry) { Set-ItemProperty -LiteralPath $taskRegistry.path -Name DisplayVersion -Value $taskNew.version }
-    $taskJournal.phase = 'committed'
-    Write-Json (Join-Path $Work 'journal.json') $taskJournal
-    Write-Json (Join-Path $Work 'commit.json') @{state='committed'}
-    # Retain commit until the new process acknowledges it, so cleanup cannot race it.
-    while (-not (Test-Path -LiteralPath (Join-Path $Work 'ack.json'))) {
-        if ($taskChild.HasExited) { throw 'Updated client exited before commit acknowledgement' }
-        Start-Sleep -Milliseconds 100
-    }
-    Finish-Transaction @{state='completed'; version=$taskNew.version}
+    $taskJournal = @{target=$taskTarget; phase='applying'; entries=$entries; registry=$reg}
+    Write-Json (Join-Path $Work 'journal.json') $taskJournal; Write-Json $taskMarker @{target=$taskTarget; work=$Work}
+    foreach ($n in $oldM.files) { if ($n -notin $newM.files) { Remove-Item -LiteralPath (Safe-Path $taskTarget $n) -Force -ErrorAction Stop } }
+    foreach ($n in $newM.files) { if ($n -ne 'update-manifest.json') { Copy-Managed (Safe-Path $stage $n) (Safe-Path $taskTarget $n) } }
+    $probe = Join-Path $Work 'probe.json'; Write-Json $probe @{target=$taskTarget; version=$newM.version; work=$Work}
+    $taskChild = Start-Process -FilePath (Join-Path $taskTarget 'patchhub.exe') -ArgumentList @('--update-probe', ('"' + $probe + '"')) -PassThru -WindowStyle Hidden
+    while (-not (Test-Path -LiteralPath (Join-Path $Work 'ready.json'))) { if ($taskChild.HasExited) { throw "Updated client initialization failed: $($taskChild.ExitCode)" }; Start-Sleep -Milliseconds 100 }
+    $ready = Read-Json (Join-Path $Work 'ready.json'); if ($ready.version -ne $newM.version -or $ready.pid -ne $taskChild.Id) { throw 'Update probe identity mismatch' }
+    Copy-Item -LiteralPath (Join-Path $stage 'update-manifest.json') -Destination (Join-Path $taskTarget 'update-manifest.json') -Force
+    if ($reg) { Set-ItemProperty -LiteralPath $reg.path -Name DisplayVersion -Value $newM.version }
+    $taskJournal.phase = 'committed'; Write-Json (Join-Path $Work 'journal.json') $taskJournal; Write-Json (Join-Path $Work 'commit.json') @{state='committed'}
+    while (-not (Test-Path -LiteralPath (Join-Path $Work 'ack.json'))) { if ($taskChild.HasExited) { throw 'Updated client exited before commit acknowledgement' }; Start-Sleep -Milliseconds 100 }
+    Finish-Transaction @{state='completed'; version=$newM.version}
 } catch {
-    $taskFailure = $_.ToString()
+    $fail = $_.ToString()
     if ($taskJournal -and $taskJournal.phase -eq 'applying') {
-        # A live probe owns executable files. It sees abort and exits normally.
-        if ($taskChild -and -not $taskChild.HasExited) {
-            Write-Json (Join-Path $Work 'abort.json') @{error=$taskFailure}
-            $taskChild.WaitForExit()
-        }
-        try { Restore-Update } catch { $taskFailure += "; Recovery incomplete: $_" }
+        if ($taskChild -and -not $taskChild.HasExited) { Write-Json (Join-Path $Work 'abort.json') @{error=$fail}; $taskChild.WaitForExit() }
+        try { Restore-Update } catch { $fail += "; Recovery incomplete: $_" }
     }
     if ($Work -and (Test-Path -LiteralPath $Work)) {
         if (-not $taskJournal -or $taskJournal.phase -in @('restored','committed')) {
-            Finish-Transaction @{state='failed'; error=$taskFailure}
+            Finish-Transaction @{state='failed'; error=$fail}
             if ($ParentId -and $taskJournal -and $taskJournal.phase -eq 'restored') { Start-Process -FilePath (Join-Path $taskTarget 'patchhub.exe') -WindowStyle Hidden }
-        } else { Write-Json (Join-Path $Work 'result.json') @{state='failed'; error=$taskFailure} }
+        } else { Write-Json (Join-Path $Work 'result.json') @{state='failed'; error=$fail} }
     }
-    [Console]::Error.WriteLine($taskFailure)
-    exit 1
+    [Console]::Error.WriteLine($fail); exit 1
 } finally {
-    if ($taskLock) {
-        $taskLock.Dispose()
-        # Leave the empty lock inode in place. Deleting after release can race a
-        # second installer that has just opened it; uninstall removes it last.
-        if ($Mode -eq 'Uninstall') { Remove-Item -LiteralPath $taskLockPath -Force -ErrorAction SilentlyContinue }
-    }
+    if ($taskLock) { $taskLock.Dispose(); if ($Mode -eq 'Uninstall') { Remove-Item -LiteralPath $taskLockPath -Force -ErrorAction SilentlyContinue } }
 }
