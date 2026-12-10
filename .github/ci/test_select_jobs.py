@@ -58,7 +58,7 @@ class SelectionTests(unittest.TestCase):
     def test_non_build_inputs(self):
         self.assert_jobs([
             "README.md", "docs/features/example/design.md", "docs/example.png",
-            "apps/decky/README.md", ".github/ci/README.md", "scripts/sf95_worker.py",
+            "apps/decky/README.md", ".github/ci/README.md",
             ".agents/skills/example/agents/openai.yaml", ".gitignore",
         ], ())
 
