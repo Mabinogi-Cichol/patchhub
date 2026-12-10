@@ -1,4 +1,4 @@
-use crate::catalog::Artifact;
+use crate::catalog::{valid_hash, Artifact};
 use reqwest::{blocking::Client, redirect::Policy, Url};
 use sha2::{Digest, Sha256};
 use std::{
@@ -16,13 +16,7 @@ fn invalid(code: &str) -> io::Error {
 
 pub fn validate_artifact(artifact: &Artifact) -> io::Result<()> {
     approved_url(&artifact.url, artifact)?;
-    if artifact.size == 0
-        || artifact.sha256.len() != 64
-        || !artifact
-            .sha256
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
+    if artifact.size == 0 || !valid_hash(&artifact.sha256) {
         return Err(invalid("invalid_artifact"));
     }
     for host in &artifact.allowed_redirect_hosts {
@@ -70,15 +64,7 @@ fn no_link(path: &Path) -> io::Result<()> {
         if ancestor.as_os_str().is_empty() {
             continue;
         }
-        let metadata = fs::symlink_metadata(ancestor)?;
-        #[cfg(windows)]
-        let linked = {
-            use std::os::windows::fs::MetadataExt;
-            metadata.file_attributes() & 0x400 != 0
-        };
-        #[cfg(not(windows))]
-        let linked = metadata.file_type().is_symlink();
-        if linked {
+        if crate::detection::linked(&fs::symlink_metadata(ancestor)?) {
             return Err(invalid("linked_download_cache"));
         }
     }
@@ -294,40 +280,19 @@ mod tests {
     fn stream_rejects_html_hash_size_and_cancel() {
         let data = b"PK\x03\x04data";
         let a = artifact(data);
-        let cancelled = AtomicBool::new(true);
-        let active = AtomicBool::new(false);
-        assert!(copy_verified(
-            &mut &data[..],
-            &mut Vec::new(),
-            &a,
-            &cancelled,
-            &mut |_, _| ()
-        )
-        .is_err());
-        copy_verified(&mut &data[..], &mut Vec::new(), &a, &active, &mut |_, _| ()).unwrap();
-        assert!(copy_verified(
-            &mut &b"<html>x!"[..],
-            &mut Vec::new(),
-            &a,
-            &active,
-            &mut |_, _| ()
-        )
-        .is_err());
-        assert!(copy_verified(
-            &mut &b"PK\x03\x04bad!"[..],
-            &mut Vec::new(),
-            &a,
-            &active,
-            &mut |_, _| ()
-        )
-        .is_err());
-        assert!(copy_verified(
-            &mut &data[..4],
-            &mut Vec::new(),
-            &a,
-            &active,
-            &mut |_, _| ()
-        )
-        .is_err());
+        let verify = |mut input: &[u8], cancelled| {
+            copy_verified(
+                &mut input,
+                &mut Vec::new(),
+                &a,
+                &AtomicBool::new(cancelled),
+                &mut |_, _| (),
+            )
+        };
+        verify(data, false).unwrap();
+        assert!(verify(data, true).is_err());
+        for invalid in [b"<html>x!", b"PK\x03\x04bad!", &data[..4]] {
+            assert!(verify(invalid, false).is_err());
+        }
     }
 }

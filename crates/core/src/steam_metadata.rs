@@ -1,7 +1,7 @@
 //! Optional Steam name metadata; failures leave the manifest scan intact.
 use crate::appinfo::{self, ResolvedName};
-use crate::keyvalues::{self, Value};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use crate::keyvalues::{self, field, Value};
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -22,6 +22,14 @@ enum OpenDirError {
 }
 
 impl OpenDirError {
+    #[cfg(any(unix, windows))]
+    fn from_open(error: std::io::Error) -> Self {
+        match error.kind() {
+            std::io::ErrorKind::NotFound => Self::NotFound(error.to_string()),
+            _ => Self::Blocked(error.to_string()),
+        }
+    }
+
     fn into_message(self) -> String {
         match self {
             Self::NotFound(message) | Self::Blocked(message) => message,
@@ -39,13 +47,7 @@ fn open_dir_chain(root: &Path, dirs: &[&str]) -> Result<Vec<File>, OpenDirError>
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(root)
-        .map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                OpenDirError::NotFound(e.to_string())
-            } else {
-                OpenDirError::Blocked(e.to_string())
-            }
-        })?;
+        .map_err(OpenDirError::from_open)?;
     let mut handles = vec![root_file];
     for &dir in dirs {
         let name = CString::new(dir).map_err(|e| OpenDirError::Blocked(e.to_string()))?;
@@ -109,13 +111,7 @@ fn open_windows_dir(path: &Path) -> Result<File, OpenDirError> {
         .share_mode(FILE_SHARE_READ)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
         .open(path)
-        .map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                OpenDirError::NotFound(e.to_string())
-            } else {
-                OpenDirError::Blocked(e.to_string())
-            }
-        })?;
+        .map_err(OpenDirError::from_open)?;
     let metadata = file
         .metadata()
         .map_err(|e| OpenDirError::Blocked(e.to_string()))?;
@@ -224,30 +220,13 @@ fn read_metadata_path<T>(
     Err(last_error)
 }
 
-fn read_metadata<T>(
-    root: &Path,
-    directory: &str,
-    filename: &str,
-    max_bytes: u64,
-    parse: impl FnMut(&mut File) -> Result<T, String>,
-) -> Result<T, String> {
-    read_metadata_path(root, &[directory], filename, max_bytes, parse)
-}
-
-fn field<'a>(object: &'a BTreeMap<String, Value>, key: &str) -> Option<&'a Value> {
-    object
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case(key))
-        .map(|(_, v)| v)
-}
-
 fn normalize_language(value: &str) -> Option<String> {
     let value = value.trim();
     (!value.is_empty()).then(|| value.to_ascii_lowercase())
 }
 
 fn config_language(root: &Path) -> Option<String> {
-    read_metadata(root, "config", "config.vdf", MAX_CONFIG_BYTES, |file| {
+    read_metadata_path(root, &["config"], "config.vdf", MAX_CONFIG_BYTES, |file| {
         let mut bytes = Vec::new();
         file.take(MAX_CONFIG_BYTES + 1)
             .read_to_end(&mut bytes)
@@ -362,45 +341,43 @@ pub(crate) fn names_for_root(
     match list_appinfo_shards(root) {
         ShardedDir::Blocked => HashMap::new(),
         ShardedDir::Present(shards) if !shards.is_empty() => {
-            let mut names = HashMap::new();
-            for shard in &shards {
-                if let Ok(parsed) = read_metadata_path(
-                    root,
-                    &["appcache", "appinfo"],
-                    shard,
-                    MAX_APPINFO_BYTES,
-                    |file| appinfo::parse_names(file, targets, language),
-                ) {
-                    names.extend(parsed);
-                }
-            }
+            let read_shards = |targets| {
+                shards
+                    .iter()
+                    .filter_map(move |shard| {
+                        read_metadata_path(
+                            root,
+                            &["appcache", "appinfo"],
+                            shard,
+                            MAX_APPINFO_BYTES,
+                            |file| appinfo::parse_names(file, targets, language),
+                        )
+                        .ok()
+                    })
+                    .flatten()
+            };
+            let mut names: HashMap<_, _> = read_shards(targets).collect();
             let dlc_targets = collect_missing_dlc_targets(&names, targets);
             if !dlc_targets.is_empty() {
-                for shard in &shards {
-                    if let Ok(parsed) = read_metadata_path(
-                        root,
-                        &["appcache", "appinfo"],
-                        shard,
-                        MAX_APPINFO_BYTES,
-                        |file| appinfo::parse_names(file, &dlc_targets, language),
-                    ) {
-                        names.extend(parsed);
-                    }
-                }
+                names.extend(read_shards(&dlc_targets));
             }
             names
         }
-        ShardedDir::Missing | ShardedDir::Present(_) => {
-            read_metadata(root, "appcache", "appinfo.vdf", MAX_APPINFO_BYTES, |file| {
+        ShardedDir::Missing | ShardedDir::Present(_) => read_metadata_path(
+            root,
+            &["appcache"],
+            "appinfo.vdf",
+            MAX_APPINFO_BYTES,
+            |file| {
                 let mut names = appinfo::parse_names(file, targets, language)?;
                 let dlc_targets = collect_missing_dlc_targets(&names, targets);
                 if !dlc_targets.is_empty() {
                     names.extend(appinfo::parse_names(file, &dlc_targets, language)?);
                 }
                 Ok(names)
-            })
-            .unwrap_or_default()
-        }
+            },
+        )
+        .unwrap_or_default(),
     }
 }
 
@@ -408,186 +385,39 @@ pub(crate) fn names_for_root(
 mod tests {
     use super::*;
 
-    fn config(root: &Path, language: &str) {
+    fn config(root: &Path, lang: &str) {
         fs::create_dir_all(root.join("config")).unwrap();
-        fs::write(
-            root.join("config/config.vdf"),
-            format!(r#""InstallConfigStore" {{ "Software" {{ "Valve" {{ "Steam" {{ "Language" "{language}" }} }} }} }}"#),
-        ).unwrap();
+        fs::write(root.join("config/config.vdf"), format!(r#""InstallConfigStore" {{ "Software" {{ "Valve" {{ "Steam" {{ "Language" "{lang}" }} }} }} }}"#)).unwrap();
     }
-
-    fn registry(root: &Path, language: &str) -> Option<RegistryLanguage> {
+    fn reg(root: &Path, lang: &str) -> Option<RegistryLanguage> {
         Some(RegistryLanguage {
             root: root.to_owned(),
-            language: language.into(),
+            language: lang.into(),
         })
     }
-
-    #[test]
-    fn language_sources_are_normalized_and_scoped_to_the_root() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = fs::canonicalize(temp.path()).unwrap();
-        assert_eq!(
-            language_for_root(&root, registry(&root, " SCHINESE ")).as_deref(),
-            Some("schinese")
-        );
-        config(&root, " TCHINESE ");
-        assert_eq!(
-            language_for_root(&root, registry(&root, "schinese")).as_deref(),
-            Some("tchinese")
-        );
-        config(&root, "  ");
-        assert_eq!(
-            language_for_root(&root, registry(&root, "schinese")).as_deref(),
-            Some("schinese")
-        );
-        fs::write(root.join("config/config.vdf"), b"broken {").unwrap();
-        assert_eq!(
-            language_for_root(&root, registry(&root, "schinese")).as_deref(),
-            Some("schinese")
-        );
-        let other = tempfile::tempdir().unwrap();
-        assert_eq!(
-            language_for_root(&root, registry(other.path(), "schinese")),
-            None
-        );
-        assert_eq!(language_for_root(&root, registry(&root, " ")), None);
-        fs::write(
-            root.join("config/config.vdf"),
-            br#""InstallConfigStore" { "Software" {} }"#,
-        )
-        .unwrap();
-        assert_eq!(
-            language_for_root(&root, registry(&root, "schinese")).as_deref(),
-            Some("schinese")
-        );
-        config(&root, " UNKNOWN_LANGUAGE ");
-        assert_eq!(
-            language_for_root(&root, None).as_deref(),
-            Some("unknown_language")
-        );
-    }
-
-    #[test]
-    fn retries_once_with_a_fresh_handle_and_enforces_file_size_before_parsing() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = fs::canonicalize(temp.path()).unwrap();
-        fs::create_dir(root.join("config")).unwrap();
-        fs::write(root.join("config/config.vdf"), b"abc").unwrap();
-        let mut calls = 0;
-        let value = read_metadata(&root, "config", "config.vdf", 3, |file| {
-            calls += 1;
-            let mut bytes = Vec::new();
-            file.read_to_end(&mut bytes).unwrap();
-            if calls == 1 {
-                Err("transient read failure".into())
-            } else {
-                Ok(bytes)
-            }
-        })
-        .unwrap();
-        assert_eq!(calls, 2);
-        assert_eq!(value, b"abc");
-        calls = 0;
-        assert!(read_metadata(&root, "config", "config.vdf", 3, |_| {
-            calls += 1;
-            Err::<(), _>("always fails".into())
-        })
-        .is_err());
-        assert_eq!(calls, 2);
-        calls = 0;
-        assert!(read_metadata(&root, "config", "config.vdf", 2, |_| {
-            calls += 1;
-            Ok(())
-        })
-        .is_err());
-        assert_eq!(calls, 0);
-    }
-
-    fn directory_link(source: &Path, destination: &Path) {
+    fn dir_link(src: &Path, dst: &Path) {
         #[cfg(unix)]
-        std::os::unix::fs::symlink(source, destination).unwrap();
+        std::os::unix::fs::symlink(src, dst).unwrap();
         #[cfg(windows)]
-        {
-            let output = std::process::Command::new("cmd.exe")
-                .args(["/C", "mklink", "/J"])
-                .arg(destination)
-                .arg(source)
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "{output:?}");
-        }
+        assert!(std::process::Command::new("cmd.exe")
+            .args(["/C", "mklink", "/J"])
+            .arg(dst)
+            .arg(src)
+            .output()
+            .unwrap()
+            .status
+            .success());
     }
-
-    #[test]
-    fn rejects_linked_parent_and_non_regular_final_component() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = fs::canonicalize(temp.path()).unwrap();
-        let outside = tempfile::tempdir().unwrap();
-        fs::write(outside.path().join("config.vdf"), b"outside").unwrap();
-        directory_link(outside.path(), &root.join("config"));
-        assert!(open_metadata(&root, "config", "config.vdf").is_err());
-        fs::create_dir(root.join("appcache")).unwrap();
-        directory_link(outside.path(), &root.join("appcache/appinfo.vdf"));
-        assert!(open_metadata(&root, "appcache", "appinfo.vdf").is_err());
-        directory_link(outside.path(), &root.join("appcache/appinfo"));
-        assert!(matches!(list_appinfo_shards(&root), ShardedDir::Blocked));
-        assert!(names_for_root(&root, &HashSet::from([1227890]), Some("schinese")).is_empty());
+    fn v28(appid: u32, default: &str, zh: &str) -> Vec<u8> {
+        use crate::appinfo::tests::{container, object, payload, text};
+        let data = payload(vec![
+            text("name", default),
+            object("name_localized", vec![text("schinese", zh)]),
+        ]);
+        container(vec![(appid, data)])
     }
-
-    #[cfg(unix)]
-    #[test]
-    fn rejects_final_symlink_and_fifo_without_blocking() {
-        use std::ffi::CString;
-        use std::os::unix::ffi::OsStrExt;
-        let temp = tempfile::tempdir().unwrap();
-        let root = fs::canonicalize(temp.path()).unwrap();
-        fs::create_dir(root.join("config")).unwrap();
-        let target = root.join("outside.vdf");
-        fs::write(&target, b"outside").unwrap();
-        let path = root.join("config/config.vdf");
-        std::os::unix::fs::symlink(&target, &path).unwrap();
-        assert!(open_metadata(&root, "config", "config.vdf").is_err());
-        fs::remove_file(&path).unwrap();
-        let c_path = CString::new(path.as_os_str().as_bytes()).unwrap();
-        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
-        assert!(open_metadata(&root, "config", "config.vdf").is_err());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn held_handles_block_directory_replacement_and_file_writes() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = fs::canonicalize(temp.path()).unwrap();
-        config(&root, "schinese");
-        let opened = open_metadata(&root, "config", "config.vdf").unwrap();
-        assert!(fs::rename(root.join("config"), root.join("moved")).is_err());
-        assert!(fs::write(root.join("config/config.vdf"), b"changed").is_err());
-        drop(opened);
-        fs::rename(root.join("config"), root.join("moved")).unwrap();
-    }
-
-    fn v28_container(entries: Vec<(u32, &str, &str)>) -> Vec<u8> {
-        let mut bytes = 0x0756_4428u32.to_le_bytes().to_vec();
-        bytes.extend_from_slice(&1u32.to_le_bytes());
-        for (appid, default_name, schinese_name) in entries {
-            let mut payload = Vec::new();
-            payload.extend_from_slice(b"\x00appinfo\x00\x00common\x00\x01name\x00");
-            payload.extend_from_slice(default_name.as_bytes());
-            payload.push(0);
-            payload.extend_from_slice(b"\x00name_localized\x00\x01schinese\x00");
-            payload.extend_from_slice(schinese_name.as_bytes());
-            payload.extend_from_slice(b"\x00\x08\x08\x08\x08");
-            bytes.extend_from_slice(&appid.to_le_bytes());
-            bytes.extend_from_slice(&(60 + payload.len() as u32).to_le_bytes());
-            bytes.extend_from_slice(&[0; 60]);
-            bytes.extend_from_slice(&payload);
-        }
-        bytes.extend_from_slice(&0u32.to_le_bytes());
-        bytes
-    }
-
-    fn v2a_shard(bucket: u32, entries: Vec<(u32, &str, &str, Option<u32>)>) -> Vec<u8> {
+    fn v2a(bucket: u32, appid: u32, default: &str, zh: &str, dlc: Option<u32>) -> Vec<u8> {
+        use crate::appinfo::tests::{idx_obj, idx_payload, idx_text, idx_u32, v2a_container};
         let keys = [
             "appinfo",
             "common",
@@ -597,108 +427,169 @@ mod tests {
             "extended",
             "listofdlc",
         ];
-        let mut key_table = Vec::new();
-        for key in keys {
-            key_table.extend_from_slice(key.as_bytes());
-            key_table.push(0);
+        let mut children = vec![idx_obj(
+            1,
+            vec![idx_text(2, default), idx_obj(3, vec![idx_text(4, zh)])],
+        )];
+        if let Some(dlc) = dlc {
+            children.push(idx_obj(5, vec![idx_u32(6, dlc)]));
         }
-        let mut dir = Vec::new();
-        let mut data = Vec::new();
-        for (appid, default_name, schinese_name, dlc) in entries {
-            let mut vdf = Vec::new();
-            vdf.push(0);
-            vdf.extend_from_slice(&0i32.to_le_bytes()); // appinfo
-            vdf.push(0);
-            vdf.extend_from_slice(&1i32.to_le_bytes()); // common
-            vdf.push(1);
-            vdf.extend_from_slice(&2i32.to_le_bytes()); // name
-            vdf.extend_from_slice(default_name.as_bytes());
-            vdf.push(0);
-            vdf.push(0);
-            vdf.extend_from_slice(&3i32.to_le_bytes()); // name_localized
-            vdf.push(1);
-            vdf.extend_from_slice(&4i32.to_le_bytes()); // schinese
-            vdf.extend_from_slice(schinese_name.as_bytes());
-            vdf.extend_from_slice(&[0, 8, 8]); // end name_localized, end common
-            if let Some(dlc_id) = dlc {
-                vdf.push(0);
-                vdf.extend_from_slice(&5i32.to_le_bytes()); // extended
-                vdf.push(2);
-                vdf.extend_from_slice(&6i32.to_le_bytes()); // listofdlc
-                vdf.extend_from_slice(&dlc_id.to_le_bytes());
-                vdf.push(8);
-            }
-            vdf.push(8); // end appinfo
-            vdf.push(8); // end root
-
-            let offset = data.len() as u32;
-            let size = (20 + vdf.len()) as u32;
-            let mut entry = vec![0u8; 80];
-            entry[0..4].copy_from_slice(&appid.to_le_bytes());
-            entry[4..8].copy_from_slice(&offset.to_le_bytes());
-            entry[8..12].copy_from_slice(&size.to_le_bytes());
-            dir.extend_from_slice(&entry);
-            data.extend_from_slice(&[0u8; 20]);
-            data.extend_from_slice(&vdf);
-        }
-        let mut out = Vec::new();
-        out.extend_from_slice(&0x0756_442Au32.to_le_bytes());
-        out.extend_from_slice(&1u32.to_le_bytes());
-        out.extend_from_slice(&bucket.to_le_bytes());
-        out.extend_from_slice(&256u32.to_le_bytes());
-        out.extend_from_slice(&((dir.len() / 80) as u32).to_le_bytes());
-        out.extend_from_slice(&(dir.len() as u32).to_le_bytes());
-        out.extend_from_slice(&(keys.len() as u32).to_le_bytes());
-        out.extend_from_slice(&(key_table.len() as u32).to_le_bytes());
-        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
-        out.extend_from_slice(&0u32.to_le_bytes());
-        out.extend_from_slice(&0u32.to_le_bytes());
-        out.extend_from_slice(&dir);
-        out.extend_from_slice(&key_table);
-        out.extend_from_slice(&data);
-        out
+        v2a_container(bucket, 256, &keys, vec![(appid, idx_payload(children))])
     }
 
     #[test]
-    fn sharded_appinfo_prefers_shards_isolates_corrupt_shards_and_falls_back_to_legacy() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = fs::canonicalize(temp.path()).unwrap();
+    fn language_resolution_retry_and_size_limit() {
+        let (t, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let root = fs::canonicalize(t.path()).unwrap();
+        assert_eq!(
+            language_for_root(&root, reg(&root, " SCHINESE ")).as_deref(),
+            Some("schinese")
+        );
+        config(&root, " TCHINESE ");
+        assert_eq!(
+            language_for_root(&root, reg(&root, "schinese")).as_deref(),
+            Some("tchinese")
+        );
+        for raw in [
+            r#""InstallConfigStore" { "Software" { "Valve" { "Steam" { "Language" "  " } } } }"#,
+            "broken {",
+            r#""InstallConfigStore" { "Software" {} }"#,
+        ] {
+            fs::write(root.join("config/config.vdf"), raw).unwrap();
+            assert_eq!(
+                language_for_root(&root, reg(&root, "schinese")).as_deref(),
+                Some("schinese")
+            );
+        }
+        assert_eq!(
+            language_for_root(&root, reg(other.path(), "schinese")),
+            None
+        );
+        assert_eq!(language_for_root(&root, reg(&root, " ")), None);
+        config(&root, " UNKNOWN_LANGUAGE ");
+        assert_eq!(
+            language_for_root(&root, None).as_deref(),
+            Some("unknown_language")
+        );
+
+        fs::write(root.join("config/config.vdf"), b"abc").unwrap();
+        let mut calls = 0;
+        let val = read_metadata_path(&root, &["config"], "config.vdf", 3, |f| {
+            calls += 1;
+            let mut b = Vec::new();
+            f.read_to_end(&mut b).unwrap();
+            if calls == 1 {
+                Err("transient".into())
+            } else {
+                Ok(b)
+            }
+        })
+        .unwrap();
+        assert_eq!((calls, val.as_slice()), (2, b"abc".as_slice()));
+        calls = 0;
+        assert!(
+            read_metadata_path(&root, &["config"], "config.vdf", 3, |_| {
+                calls += 1;
+                Err::<(), _>("fail".into())
+            })
+            .is_err()
+                && calls == 2
+        );
+        calls = 0;
+        assert!(
+            read_metadata_path(&root, &["config"], "config.vdf", 2, |_| {
+                calls += 1;
+                Ok(())
+            })
+            .is_err()
+                && calls == 0
+        );
+    }
+
+    #[test]
+    fn security_links_and_sharded_appinfo_precedence() {
+        let (t, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let root = fs::canonicalize(t.path()).unwrap();
+        fs::write(out.path().join("config.vdf"), b"outside").unwrap();
+        dir_link(out.path(), &root.join("config"));
+        assert!(open_metadata(&root, "config", "config.vdf").is_err());
         fs::create_dir(root.join("appcache")).unwrap();
+        dir_link(out.path(), &root.join("appcache/appinfo.vdf"));
+        assert!(open_metadata(&root, "appcache", "appinfo.vdf").is_err());
+        dir_link(out.path(), &root.join("appcache/appinfo"));
+        assert!(matches!(list_appinfo_shards(&root), ShardedDir::Blocked));
+        assert!(names_for_root(&root, &HashSet::from([1227890]), Some("schinese")).is_empty());
+
+        let t2 = tempfile::tempdir().unwrap();
+        let r2 = fs::canonicalize(t2.path()).unwrap();
+        fs::create_dir(r2.join("appcache")).unwrap();
         fs::write(
-            root.join("appcache/appinfo.vdf"),
-            v28_container(vec![(42, "Legacy", "老版本中文")]),
+            r2.join("appcache/appinfo.vdf"),
+            v28(42, "Legacy", "老版本中文"),
         )
         .unwrap();
+        let names = || names_for_root(&r2, &HashSet::from([42]), Some("schinese"));
+        assert_eq!(names()[&42].name, "老版本中文");
+        let shards = r2.join("appcache/appinfo");
+        fs::create_dir(&shards).unwrap();
+        assert_eq!(names()[&42].name, "老版本中文");
+        for (file, content) in [
+            (
+                "appinfo_00.vdf",
+                v2a(0, 42, "Sharded Game", "分片中文名", Some(43)),
+            ),
+            (
+                "appinfo_01.vdf",
+                v2a(1, 43, "Sharded DLC", "分片DLC中文", None),
+            ),
+            ("appinfo_02.vdf", b"corrupt".to_vec()),
+            ("ignore_me.vdf", b"corrupt".to_vec()),
+        ] {
+            fs::write(shards.join(file), content).unwrap();
+        }
+        let sh = names();
+        assert_eq!(
+            (
+                sh[&42].name.as_str(),
+                sh[&43].name.as_str(),
+                sh[&42].dlc_appids.as_slice()
+            ),
+            ("分片中文名", "分片DLC中文", &[43][..])
+        );
+        assert!(
+            is_sharded_appinfo_filename("appinfo_0a.vdf")
+                && !is_sharded_appinfo_filename("appinfo_0A.vdf")
+                && !is_sharded_appinfo_filename("appinfo.vdf")
+        );
+    }
 
-        // Missing appcache/appinfo directory reads legacy appinfo.vdf.
-        let legacy = names_for_root(&root, &HashSet::from([42]), Some("schinese"));
-        assert_eq!(legacy[&42].name, "老版本中文");
+    #[cfg(unix)]
+    #[test]
+    fn rejects_final_symlink_and_fifo_without_blocking() {
+        use std::{ffi::CString, os::unix::ffi::OsStrExt};
+        let t = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(t.path()).unwrap();
+        fs::create_dir(root.join("config")).unwrap();
+        let (target, path) = (root.join("outside.vdf"), root.join("config/config.vdf"));
+        fs::write(&target, b"outside").unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        assert!(open_metadata(&root, "config", "config.vdf").is_err());
+        fs::remove_file(&path).unwrap();
+        let c = CString::new(path.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        assert!(open_metadata(&root, "config", "config.vdf").is_err());
+    }
 
-        // Empty appcache/appinfo directory falls back to legacy appinfo.vdf.
-        fs::create_dir(root.join("appcache/appinfo")).unwrap();
-        let empty_dir = names_for_root(&root, &HashSet::from([42]), Some("schinese"));
-        assert_eq!(empty_dir[&42].name, "老版本中文");
-
-        // Once valid sharded files exist, shards win over stale appinfo.vdf and bad shards are isolated.
-        fs::write(
-            root.join("appcache/appinfo/appinfo_00.vdf"),
-            v2a_shard(0, vec![(42, "Sharded Game", "分片中文名", Some(43))]),
-        )
-        .unwrap();
-        fs::write(
-            root.join("appcache/appinfo/appinfo_01.vdf"),
-            v2a_shard(1, vec![(43, "Sharded DLC", "分片DLC中文", None)]),
-        )
-        .unwrap();
-        fs::write(root.join("appcache/appinfo/appinfo_02.vdf"), b"corrupt").unwrap();
-        fs::write(root.join("appcache/appinfo/ignore_me.vdf"), b"corrupt").unwrap();
-
-        let sharded = names_for_root(&root, &HashSet::from([42]), Some("schinese"));
-        assert_eq!(sharded[&42].name, "分片中文名");
-        assert_eq!(sharded[&43].name, "分片DLC中文");
-        assert_eq!(sharded[&42].dlc_appids, vec![43]);
-        assert!(is_sharded_appinfo_filename("appinfo_0a.vdf"));
-        assert!(!is_sharded_appinfo_filename("appinfo_0A.vdf"));
-        assert!(!is_sharded_appinfo_filename("appinfo.vdf"));
+    #[cfg(windows)]
+    #[test]
+    fn held_handles_block_directory_replacement_and_file_writes() {
+        let t = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(t.path()).unwrap();
+        config(&root, "schinese");
+        let opened = open_metadata(&root, "config", "config.vdf").unwrap();
+        assert!(fs::rename(root.join("config"), root.join("moved")).is_err());
+        assert!(fs::write(root.join("config/config.vdf"), b"changed").is_err());
+        drop(opened);
+        fs::rename(root.join("config"), root.join("moved")).unwrap();
     }
 }

@@ -112,81 +112,77 @@ mod tests {
     use std::collections::BTreeMap;
 
     #[test]
-    fn automatic_updates_match_the_cross_host_trigger_fixture() {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+    fn scheduling_triggers_due_times_and_intervals() {
+        let fix: serde_json::Value = serde_json::from_str(include_str!(
             "../../../../packages/contracts/fixtures/automatic-source-scheduling.json"
         ))
         .unwrap();
-        let rule = super::super::builtin::default_builtins().remove(0).rule;
-        let sources: Vec<_> = fixture["sources"]
+        let base = super::super::builtin::default_builtins().remove(0).rule;
+        let sources: Vec<_> = fix["sources"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|entry| {
-                let mut rule = rule.clone();
-                rule.id = entry["id"].as_str().unwrap().into();
-                rule.role = serde_json::from_value(entry["role"].clone()).unwrap();
-                rule.enabled = entry["enabled"].as_bool().unwrap();
+            .map(|e| {
+                let mut r = base.clone();
+                r.id = e["id"].as_str().unwrap().into();
+                r.role = serde_json::from_value(e["role"].clone()).unwrap();
+                r.enabled = e["enabled"].as_bool().unwrap();
                 SourceSummary {
-                    name: rule.id.clone(),
-                    rule,
+                    name: r.id.clone(),
+                    rule: r,
                     origin: "fixture".into(),
-                    status: entry["status"].as_str().unwrap().into(),
+                    status: e["status"].as_str().unwrap().into(),
                     entry_count: 0,
                     cached_at: None,
                     checked_at: None,
                     revision: 0,
                     complete: false,
-                    interval_hours: entry["interval_hours"].as_u64().unwrap(),
-                    next_due_at: entry["next_due_at"].as_u64(),
+                    interval_hours: e["interval_hours"].as_u64().unwrap(),
+                    next_due_at: e["next_due_at"].as_u64(),
                 }
             })
             .collect();
-        let now = fixture["now"].as_u64().unwrap();
-        for (trigger, expected) in [
+        let now = fix["now"].as_u64().unwrap();
+        for (trigger, exp) in [
             (AutomaticUpdateTrigger::OnOpen, "decky_open"),
             (AutomaticUpdateTrigger::Periodic, "periodic"),
         ] {
-            let mut eligible = automatic_updates(&sources, now, trigger);
-            let running = eligible.pop().unwrap();
-            assert_eq!(running.source_id, "running");
-            assert_eq!(serde_json::to_value(eligible).unwrap(), fixture[expected]);
+            let mut el = automatic_updates(&sources, now, trigger);
+            assert_eq!(el.pop().unwrap().source_id, "running");
+            assert_eq!(serde_json::to_value(el).unwrap(), fix[exp]);
         }
-    }
 
-    #[test]
-    fn next_due_at_requires_interval_and_attempt() {
-        assert_eq!(next_due_at(0, 1_000), None);
-        assert_eq!(next_due_at(6, 0), None);
-        assert_eq!(next_due_at(6, 1_000), Some(1_000 + 6 * 3_600));
         assert_eq!(
-            next_due_at(u64::MAX, u64::MAX),
-            Some(u64::MAX),
-            "saturates instead of overflowing"
+            (
+                next_due_at(0, 1_000),
+                next_due_at(6, 0),
+                next_due_at(6, 1_000),
+                next_due_at(u64::MAX, u64::MAX)
+            ),
+            (None, None, Some(1_000 + 6 * 3_600), Some(u64::MAX))
         );
-    }
-
-    #[test]
-    fn is_due_compares_against_the_scheduled_time() {
-        assert!(!is_due(1_000, None));
-        assert!(!is_due(999, Some(1_000)));
-        assert!(is_due(1_000, Some(1_000)));
-        assert!(is_due(1_001, Some(1_000)));
-    }
-
-    #[test]
-    fn interval_hours_reads_settings_and_defaults_to_off() {
-        let settings = SettingsFile {
+        assert!(
+            !is_due(1_000, None)
+                && !is_due(999, Some(1_000))
+                && is_due(1_000, Some(1_000))
+                && is_due(1_001, Some(1_000))
+        );
+        let st = SettingsFile {
             script_sources: BTreeMap::new(),
             schema_version: 2,
             revision: 3,
             enabled: BTreeMap::new(),
-            added: Vec::new(),
+            added: vec![],
             games: BTreeMap::new(),
-            intervals: BTreeMap::from([("patchmoe".to_string(), 24)]),
+            intervals: BTreeMap::from([("patchmoe".into(), 24)]),
             names: BTreeMap::new(),
         };
-        assert_eq!(interval_hours(&settings, "patchmoe"), 24);
-        assert_eq!(interval_hours(&settings, "kagura-cn"), 0);
+        assert_eq!(
+            (
+                interval_hours(&st, "patchmoe"),
+                interval_hours(&st, "kagura-cn")
+            ),
+            (24, 0)
+        );
     }
 }

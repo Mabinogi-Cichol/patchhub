@@ -3,18 +3,8 @@ use super::{
     builtin, invalid, model::*, registry::SourceRegistry, store::SourceStore, Clock, Result,
     DEFAULT_RULES_JSON,
 };
+use crate::detection::linked;
 use std::path::{Path, PathBuf};
-fn linked_metadata(metadata: &std::fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        metadata.file_attributes() & 0x400 != 0
-    }
-    #[cfg(not(windows))]
-    {
-        metadata.file_type().is_symlink()
-    }
-}
 struct SnapshotClock(u64);
 impl Clock for SnapshotClock {
     fn now_unix(&self) -> u64 {
@@ -37,9 +27,7 @@ impl SourceSnapshot {
         let mut absent = false;
         for component in root.ancestors() {
             match std::fs::symlink_metadata(component) {
-                Ok(metadata) if linked_metadata(&metadata) => {
-                    return Err(invalid("linked_source_state"))
-                }
+                Ok(metadata) if linked(&metadata) => return Err(invalid("linked_source_state")),
                 Ok(metadata) if !metadata.is_dir() && component != root => {
                     return Err(invalid("linked_source_state"))
                 }

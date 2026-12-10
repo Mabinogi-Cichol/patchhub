@@ -1,4 +1,5 @@
 //! Read-only posters from the current Steam user's local library cache.
+use crate::detection::linked;
 use crate::{keyvalues, steam, steam_metadata};
 use image::ImageFormat;
 use std::collections::{BTreeMap, BTreeSet};
@@ -42,17 +43,15 @@ pub fn library_posters(roots: &[PathBuf], appids: &[u32]) -> BTreeMap<u32, Poste
             if posters.contains_key(&appid) {
                 continue;
             }
-            let mut candidates = Vec::new();
-            candidates.extend(
-                custom
-                    .iter()
-                    .filter(|file| {
-                        file.file_stem()
-                            .and_then(|s| s.to_str())
-                            .is_some_and(|stem| stem.eq_ignore_ascii_case(&format!("{appid}p")))
-                    })
-                    .cloned(),
-            );
+            let custom_name = format!("{appid}p");
+            let mut candidates: Vec<_> = custom
+                .iter()
+                .filter(|file| {
+                    file.file_stem()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|stem| stem.eq_ignore_ascii_case(&custom_name))
+                })
+                .collect();
             let nested = image_files(&cache.join(appid.to_string()), true);
             for stem in ["library_600x900", "library_capsule"] {
                 for name in language
@@ -61,20 +60,19 @@ pub fn library_posters(roots: &[PathBuf], appids: &[u32]) -> BTreeMap<u32, Poste
                     .into_iter()
                     .chain(std::iter::once(stem.to_owned()))
                 {
-                    candidates.extend(
-                        nested
-                            .iter()
-                            .filter(|file| cache_name(file, &name, appid, false))
-                            .cloned(),
-                    );
-                    candidates.extend(
-                        flat.iter()
-                            .filter(|file| cache_name(file, &name, appid, true))
-                            .cloned(),
-                    );
+                    for (files, is_flat) in [(&nested, false), (&flat, true)] {
+                        candidates.extend(
+                            files
+                                .iter()
+                                .filter(|file| cache_name(file, &name, appid, is_flat)),
+                        );
+                    }
                 }
             }
-            if let Some(poster) = candidates.iter().find_map(|path| read_poster(&root, path)) {
+            if let Some(poster) = candidates
+                .into_iter()
+                .find_map(|path| read_poster(&root, path))
+            {
                 posters.insert(appid, poster);
             }
         }
@@ -131,18 +129,6 @@ fn image_files(directory: &Path, recursive: bool) -> Vec<PathBuf> {
     files
 }
 
-fn linked(metadata: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        metadata.file_attributes() & 0x400 != 0
-    }
-    #[cfg(not(windows))]
-    {
-        metadata.file_type().is_symlink()
-    }
-}
-
 fn read_local(root: &Path, path: &Path) -> Option<Vec<u8>> {
     let relative = path.strip_prefix(root).ok()?;
     let names: Option<Vec<_>> = relative.iter().map(|name| name.to_str()).collect();
@@ -191,27 +177,16 @@ fn current_account(root: &Path) -> Option<u32> {
     }
     let bytes = read_local(root, &root.join("config/loginusers.vdf"))?;
     let document = keyvalues::parse(&bytes).ok()?;
-    let users = document
-        .iter()
-        .find(|(key, _)| key.eq_ignore_ascii_case("users"))?
-        .1
-        .object()?;
-    let recent: Vec<_> = users
-        .iter()
-        .filter_map(|(steam_id, user)| {
-            let user = user.object()?;
-            let recent = user
-                .iter()
-                .find(|(key, _)| key.eq_ignore_ascii_case("MostRecent"))?
-                .1
-                .text()?;
-            (recent == "1").then_some(steam_id)
-        })
-        .collect();
-    if recent.len() != 1 {
+    let users = keyvalues::field(&document, "users")?.object()?;
+    let mut recent = users.iter().filter_map(|(steam_id, user)| {
+        let recent = keyvalues::field(user.object()?, "MostRecent")?.text()?;
+        (recent == "1").then_some(steam_id)
+    });
+    let account = recent.next()?;
+    if recent.next().is_some() {
         return None;
     }
-    recent[0]
+    account
         .parse::<u64>()
         .ok()?
         .checked_sub(76_561_197_960_265_728)?

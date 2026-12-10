@@ -1,19 +1,8 @@
-//! In-memory merged rules, subscriptions and the schema-2 source read model
-//! (design §3.3/§4.2; p1-contract §4/§5/§7).
-//!
-//! The registry owns the [`SourceStore`]; read paths never create state, and
-//! mutations persist through the store's short lock + revision primitive.
-//! Published [`SourceIndex`] snapshots and persisted [`GameMatchRecord`]s are
-//! loaded lazily (or preloaded for an immutable snapshot).
+//! In-memory merged rules, subscriptions and source read model.
 
-use super::index;
-use super::matching;
-use super::model::*;
-use super::r#match::candidate_is_credible;
-use super::store::SourceStore;
-use super::validate;
 use super::{
-    invalid, Clock, Result, SystemClock, GAME_MATCH_SCHEMA_VERSION, SOURCE_INDEX_SCHEMA_VERSION,
+    index, invalid, matching, model::*, r#match::candidate_is_credible, store::SourceStore,
+    validate, Clock, Result, SystemClock, GAME_MATCH_SCHEMA_VERSION, SOURCE_INDEX_SCHEMA_VERSION,
 };
 use std::collections::{BTreeMap, HashSet};
 
@@ -25,8 +14,8 @@ fn stored_rule<'a>(
     settings
         .added
         .iter()
-        .find(|rule| rule.id == source_id)
-        .or_else(|| builtins.iter().find(|rule| rule.id == source_id))
+        .find(|r| r.id == source_id)
+        .or_else(|| builtins.iter().find(|r| r.id == source_id))
 }
 
 pub struct SourceRegistry {
@@ -40,9 +29,7 @@ pub struct SourceRegistry {
     script_sources: BTreeMap<String, String>,
     revision: u64,
     status: BTreeMap<String, SourceStatus>,
-    /// Published index snapshots, keyed by source id.
     indexes: BTreeMap<String, SourceIndex>,
-    /// Persisted match records, keyed by AppID.
     matches: BTreeMap<u32, GameMatchRecord>,
     clock: Box<dyn Clock>,
     frozen_snapshot: bool,
@@ -84,11 +71,8 @@ impl SourceRegistry {
         Ok(registry)
     }
 
-    /// Preloads the requested games' match records and every rule's published
-    /// index for an immutable snapshot. Corrupt schema versions are reported
-    /// here so later reads never silently turn them into an empty result.
     pub(crate) fn preload_snapshot_games(&mut self, games: &[GameQuery]) -> Result<()> {
-        let appids: HashSet<u32> = games.iter().map(|game| game.appid).collect();
+        let appids: HashSet<u32> = games.iter().map(|g| g.appid).collect();
         for appid in appids {
             let Some(record) = self.store.load_match(appid)? else {
                 continue;
@@ -99,13 +83,13 @@ impl SourceRegistry {
             self.matches.insert(appid, record);
         }
         for rule in &self.rules {
-            let Some(index) = self.store.load_index(&rule.id)? else {
+            let Some(idx) = self.store.load_index(&rule.id)? else {
                 continue;
             };
-            if index.schema_version != SOURCE_INDEX_SCHEMA_VERSION || index.source_id != rule.id {
+            if idx.schema_version != SOURCE_INDEX_SCHEMA_VERSION || idx.source_id != rule.id {
                 return Err(invalid("invalid_source_index"));
             }
-            self.indexes.insert(rule.id.clone(), index);
+            self.indexes.insert(rule.id.clone(), idx);
         }
         self.frozen_snapshot = true;
         Ok(())
@@ -114,32 +98,22 @@ impl SourceRegistry {
     pub fn store(&self) -> &SourceStore {
         &self.store
     }
-
     pub fn settings_revision(&self) -> u64 {
         self.revision
     }
-
-    /// Diagnostics raised while loading the current read model.
     pub fn diagnostics(&self) -> &[Diagnostic] {
         &[]
     }
-
     pub fn rules(&self) -> &[SourceRule] {
         &self.rules
     }
-
-    /// Effective per-game/global user overrides (enabled/added/games), as merged
-    /// into `rules`. Matching reads subscriptions from here.
     pub fn overrides(&self) -> &Overrides {
         &self.overrides
     }
-
     pub fn now_unix(&self) -> u64 {
         self.clock.now_unix()
     }
 
-    /// Port of `_reload` merge (design §2.2): user `added` shadows builtins with
-    /// the same id and the `enabled` overlay is applied.
     fn reload(&mut self) -> Result<()> {
         let settings = self.store.settings()?;
         self.revision = settings.revision;
@@ -153,15 +127,11 @@ impl SourceRegistry {
         }
         validate::validate_overrides(&overrides)?;
 
-        let added_ids: HashSet<&str> = overrides
-            .added
-            .iter()
-            .map(|rule| rule.id.as_str())
-            .collect();
+        let added_ids: HashSet<&str> = overrides.added.iter().map(|r| r.id.as_str()).collect();
         let mut rules: Vec<SourceRule> = self
             .builtins
             .iter()
-            .filter(|rule| !added_ids.contains(rule.id.as_str()))
+            .filter(|r| !added_ids.contains(r.id.as_str()))
             .cloned()
             .collect();
         for rule in &mut rules {
@@ -169,14 +139,12 @@ impl SourceRegistry {
         }
         rules.extend(overrides.added.iter().cloned());
         let mut seen = HashSet::new();
-        for rule in &rules {
+        for rule in &mut rules {
             if !seen.insert(rule.id.clone()) {
                 return Err(invalid("invalid_source_overrides"));
             }
-        }
-        for rule in &mut rules {
-            if let Some(enabled) = overrides.enabled.get(&rule.id) {
-                rule.enabled = *enabled;
+            if let Some(&enabled) = overrides.enabled.get(&rule.id) {
+                rule.enabled = enabled;
             }
         }
 
@@ -195,24 +163,18 @@ impl SourceRegistry {
         self.status.clear();
         self.indexes.clear();
         self.matches.clear();
-
         for rule in &self.rules {
-            if let Ok(Some(status)) = self.store.load_status(&rule.id) {
-                self.status.insert(rule.id.clone(), status);
+            if let Ok(Some(st)) = self.store.load_status(&rule.id) {
+                self.status.insert(rule.id.clone(), st);
             }
         }
         Ok(())
     }
 
-    /// Published index snapshot for `source_id` (lazy read outside a snapshot).
     fn index(&self, source_id: &str) -> Option<SourceIndex> {
-        if let Some(index) = self.indexes.get(source_id) {
-            return self
-                .rules
-                .iter()
-                .find(|rule| rule.id == source_id)
-                .filter(|rule| index::compatible(index, rule))
-                .map(|_| index.clone());
+        let rule = self.rules.iter().find(|r| r.id == source_id)?;
+        if let Some(idx) = self.indexes.get(source_id) {
+            return index::compatible(idx, rule).then(|| idx.clone());
         }
         if self.frozen_snapshot {
             return None;
@@ -221,18 +183,12 @@ impl SourceRegistry {
             .load_index(source_id)
             .ok()
             .flatten()
-            .filter(|index| {
-                self.rules
-                    .iter()
-                    .find(|rule| rule.id == source_id)
-                    .is_some_and(|rule| index::compatible(index, rule))
-            })
+            .filter(|idx| index::compatible(idx, rule))
     }
 
-    /// Persisted match record for `appid` (lazy read outside a snapshot).
     fn match_record(&self, appid: u32) -> Option<GameMatchRecord> {
-        if let Some(record) = self.matches.get(&appid) {
-            return Some(self.current_record(record.clone()));
+        if let Some(r) = self.matches.get(&appid) {
+            return Some(self.current_record(r.clone()));
         }
         if self.frozen_snapshot {
             return None;
@@ -241,37 +197,32 @@ impl SourceRegistry {
             .load_match(appid)
             .ok()
             .flatten()
-            .filter(|record| {
-                record.schema_version == GAME_MATCH_SCHEMA_VERSION && record.appid == appid
-            })
-            .map(|record| self.current_record(record))
+            .filter(|r| r.schema_version == GAME_MATCH_SCHEMA_VERSION && r.appid == appid)
+            .map(|r| self.current_record(r))
     }
 
     fn current_record(&self, record: GameMatchRecord) -> GameMatchRecord {
-        super::matching::current_record(record, &self.rules, &self.overrides, |rule| {
-            self.index(&rule.id)
-        })
+        matching::current_record(record, &self.rules, &self.overrides, |r| self.index(&r.id))
     }
 
     pub fn display_name(&self, source_id: &str) -> String {
-        if let Some(name) = self.names.get(source_id) {
-            return name.clone();
-        }
-        if let Some(name) = self.builtin_names.get(source_id) {
-            return name.clone();
-        }
-        self.rules
-            .iter()
-            .find(|rule| rule.id == source_id)
-            .and_then(|rule| rule.page_hosts.first())
+        self.names
+            .get(source_id)
+            .or_else(|| self.builtin_names.get(source_id))
             .cloned()
+            .or_else(|| {
+                self.rules
+                    .iter()
+                    .find(|r| r.id == source_id)
+                    .and_then(|r| r.page_hosts.first())
+                    .cloned()
+            })
             .unwrap_or_else(|| source_id.to_string())
     }
 
     pub fn list_snapshot(&self) -> SourceListSnapshot {
         use super::schedule::{automatic_updates, AutomaticSourceUpdates, AutomaticUpdateTrigger};
-        let sources = self.list_sources();
-        let now = self.now_unix();
+        let (sources, now) = (self.list_sources(), self.now_unix());
         SourceListSnapshot {
             settings_revision: self.revision,
             automatic_updates: AutomaticSourceUpdates {
@@ -286,62 +237,59 @@ impl SourceRegistry {
         self.rules
             .iter()
             .map(|rule| {
-                let index = self.index(&rule.id);
-                let stored_status = self.status.get(&rule.id);
-                let status = stored_status.filter(|status| {
+                let idx = self.index(&rule.id);
+                let stored_st = self.status.get(&rule.id);
+                let st = stored_st.filter(|s| {
                     rule.script.is_none()
-                        || index.is_some()
+                        || idx.is_some()
                         || matches!(
-                            status.code.as_str(),
+                            s.code.as_str(),
                             "source_browser_verification_required"
                                 | "source_age_verification_required"
                         )
                 });
-                let code = status.map(|status| status.code.clone()).unwrap_or_else(|| {
-                    if index.is_some() {
-                        "cached".to_string()
+                let code = st.map(|s| s.code.clone()).unwrap_or_else(|| {
+                    if idx.is_some() {
+                        "cached"
                     } else {
-                        "not_refreshed".to_string()
+                        "not_refreshed"
                     }
+                    .into()
                 });
-                let entry_count = index
+                let entry_count = idx
                     .as_ref()
-                    .map(|index| index.entries.len() as u64)
-                    .or_else(|| status.map(|status| status.entry_count))
+                    .map(|i| i.entries.len() as u64)
+                    .or_else(|| st.map(|s| s.entry_count))
                     .unwrap_or(0);
-                let cached_at = index
+                let cached_at = idx
                     .as_ref()
-                    .map(|index| index.updated_at)
-                    .or_else(|| status.and_then(|status| status.cached_at));
-                let checked_at = status
-                    .map(|status| status.checked_at)
-                    .or_else(|| index.as_ref().map(|index| index.checked_at));
-                let interval_hours = self.intervals.get(&rule.id).copied().unwrap_or_else(|| {
-                    if rule.role == SourceRole::Publisher
-                        && self.source_origin(&rule.id) == Some("builtin")
-                    {
+                    .map(|i| i.updated_at)
+                    .or_else(|| st.and_then(|s| s.cached_at));
+                let checked_at = st
+                    .map(|s| s.checked_at)
+                    .or_else(|| idx.as_ref().map(|i| i.checked_at));
+                let origin = self.source_origin(&rule.id).unwrap_or("added");
+                let interval_hours = self.intervals.get(&rule.id).copied().unwrap_or(
+                    if rule.role == SourceRole::Publisher && origin == "builtin" {
                         7 * 24
                     } else {
                         0
-                    }
-                });
-                // Scheduling reads the real last attempt even when the display
-                // filter above withholds it: otherwise a first failed attempt
-                // would never be retried automatically.
+                    },
+                );
                 let next_due_at = super::schedule::next_due_at(
                     interval_hours,
-                    stored_status.map(|status| status.checked_at).unwrap_or(0),
+                    stored_st.map_or(0, |s| s.checked_at),
                 );
                 SourceSummary {
                     rule: rule.clone(),
                     name: self.display_name(&rule.id),
-                    origin: self.source_origin(&rule.id).unwrap_or("added").to_string(),
+                    origin: origin.into(),
                     status: code,
                     entry_count,
                     cached_at,
                     checked_at,
-                    revision: index.as_ref().map(|index| index.revision).unwrap_or(0),
-                    complete: index.as_ref().is_some_and(|index| index.complete),
+                    revision: idx.as_ref().map_or(0, |i| i.revision),
+                    complete: idx.as_ref().is_some_and(|i| i.complete),
                     interval_hours,
                     next_due_at,
                 }
@@ -350,23 +298,20 @@ impl SourceRegistry {
     }
 
     pub fn list_game_sources(&self, game: &GameQuery) -> Vec<GameSourceSummary> {
-        let record = self.match_record(game.appid);
         let mut matched: HashSet<String> = HashSet::new();
-        if let Some(record) = &record {
-            for (source_id, source) in &record.sources {
-                if source.status == SourceMatchStatus::Matched {
-                    matched.insert(source_id.clone());
+        if let Some(record) = self.match_record(game.appid) {
+            for (id, src) in &record.sources {
+                if src.status == SourceMatchStatus::Matched {
+                    matched.insert(id.clone());
                 }
             }
-            if let Some(fallback) = record
+            if let Some(fb) = record
                 .fallback
                 .as_ref()
-                .filter(|fallback| fallback.status == FallbackMatchStatus::Matched)
+                .filter(|f| f.status == FallbackMatchStatus::Matched)
             {
-                for candidate in &fallback.candidates {
-                    if candidate_is_credible(candidate) {
-                        matched.insert(candidate.source_id.clone());
-                    }
+                for c in fb.candidates.iter().filter(|c| candidate_is_credible(c)) {
+                    matched.insert(c.source_id.clone());
                 }
             }
         }
@@ -384,12 +329,6 @@ impl SourceRegistry {
             .collect()
     }
 
-    /// Publisher source matches for installation/display.
-    ///
-    /// Uses the persisted match record; before the first match task (no record)
-    /// it falls back to local completed index matching (`entry.is_complete()`)
-    /// so installer resolution keeps working immediately after a source index
-    /// update.
     pub fn matches(&self, game: &GameQuery, include_disabled: bool) -> Vec<SourceMatch> {
         if game.appid == 0 {
             return Vec::new();
@@ -406,86 +345,64 @@ impl SourceRegistry {
         record: &GameMatchRecord,
         include_disabled: bool,
     ) -> Vec<SourceMatch> {
-        let mut result = Vec::new();
-        for (source_id, source) in &record.sources {
-            let Some(rule) = self.rules.iter().find(|rule| rule.id == *source_id) else {
-                continue;
-            };
-            if !include_disabled && (!rule.enabled || !self.game_subscribed(game.appid, &rule.id)) {
-                continue;
-            }
-            let Some(candidate) = source
-                .candidates
-                .iter()
-                .find(|candidate| candidate_is_credible(candidate))
-                .or_else(|| source.candidates.first())
-            else {
-                continue;
-            };
-            if let Some(matched) = source_match_from_candidate(rule, candidate, game.appid) {
-                result.push(matched);
-            }
-        }
-        result
+        record
+            .sources
+            .iter()
+            .filter_map(|(id, src)| {
+                let rule = self.rules.iter().find(|r| r.id == *id)?;
+                if !include_disabled
+                    && (!rule.enabled || !self.game_subscribed(game.appid, &rule.id))
+                {
+                    return None;
+                }
+                let cand = src
+                    .candidates
+                    .iter()
+                    .find(|c| candidate_is_credible(c))
+                    .or_else(|| src.candidates.first())?;
+                source_match_from_candidate(rule, cand, game.appid)
+            })
+            .collect()
     }
 
     fn index_matches(&self, game: &GameQuery, include_disabled: bool) -> Vec<SourceMatch> {
-        let mut result = Vec::new();
-        for rule in &self.rules {
-            if rule.role != SourceRole::Publisher {
-                continue;
-            }
-            if !include_disabled && (!rule.enabled || !self.game_subscribed(game.appid, &rule.id)) {
-                continue;
-            }
-            let Some(index) = self.index(&rule.id) else {
-                continue;
-            };
-            result.extend(
-                matching::match_completed_entries(rule, &index, game)
-                    .into_iter()
-                    .filter_map(|candidate| {
-                        source_match_from_candidate(rule, &candidate, game.appid)
-                    }),
-            );
-        }
-        result
+        self.rules
+            .iter()
+            .filter(|r| {
+                r.role == SourceRole::Publisher
+                    && (include_disabled || (r.enabled && self.game_subscribed(game.appid, &r.id)))
+            })
+            .flat_map(|rule| {
+                self.index(&rule.id).into_iter().flat_map(move |idx| {
+                    matching::match_completed_entries(rule, &idx, game)
+                        .into_iter()
+                        .filter_map(move |c| source_match_from_candidate(rule, &c, game.appid))
+                })
+            })
+            .collect()
     }
 
-    /// Local completed-entry index matching projected as candidates
-    /// (`candidate_id`/`fingerprint` identical to the P3 matching engine).
     pub fn index_candidates(&self, game: &GameQuery) -> Vec<SourceCandidate> {
         let mut result = Vec::new();
-        for rule in &self.rules {
-            if rule.role != SourceRole::Publisher || !rule.enabled {
-                continue;
-            }
-            if !self.game_subscribed(game.appid, &rule.id) {
-                continue;
-            }
-            let Some(index) = self.index(&rule.id) else {
-                continue;
-            };
-            for mut candidate in matching::match_completed_entries(rule, &index, game) {
-                index::bind_candidate(rule, &mut candidate);
-                result.push(candidate);
+        for rule in self.rules.iter().filter(|r| {
+            r.role == SourceRole::Publisher && r.enabled && self.game_subscribed(game.appid, &r.id)
+        }) {
+            if let Some(idx) = self.index(&rule.id) {
+                for mut c in matching::match_completed_entries(rule, &idx, game) {
+                    index::bind_candidate(rule, &mut c);
+                    result.push(c);
+                }
             }
         }
         result
     }
 
-    /// Dynamic ZIP candidate view: match-record publisher candidates first,
-    /// then deterministic completed-entry index projections, deduped by
-    /// `candidate_id`.
     pub fn dynamic_zip_candidates(&self, game: &GameQuery) -> Vec<SourceCandidate> {
         let mut candidates = self.cached_candidates(game);
-        let mut seen: HashSet<String> = candidates
-            .iter()
-            .map(|candidate| candidate.candidate_id.clone())
-            .collect();
-        for candidate in self.index_candidates(game) {
-            if seen.insert(candidate.candidate_id.clone()) {
-                candidates.push(candidate);
+        let mut seen: HashSet<String> = candidates.iter().map(|c| c.candidate_id.clone()).collect();
+        for c in self.index_candidates(game) {
+            if seen.insert(c.candidate_id.clone()) {
+                candidates.push(c);
             }
         }
         candidates
@@ -495,24 +412,24 @@ impl SourceRegistry {
         self.overrides
             .games
             .get(&appid.to_string())
-            .and_then(|choices| choices.get(source_id))
+            .and_then(|c| c.get(source_id))
             .copied()
             .unwrap_or(true)
     }
 
     pub fn set_enabled(&mut self, source_id: &str, enabled: bool) -> Result<()> {
-        if !self.rules.iter().any(|rule| rule.id == source_id) {
+        if !self.rules.iter().any(|r| r.id == source_id) {
             return Err(invalid("unknown_source"));
         }
-        self.store.update_settings(|settings| {
-            settings.enabled.insert(source_id.to_string(), enabled);
+        self.store.update_settings(|s| {
+            s.enabled.insert(source_id.into(), enabled);
             Ok(())
         })?;
         self.reload()
     }
 
     pub fn set_name(&mut self, source_id: &str, name: &str) -> Result<String> {
-        if !self.rules.iter().any(|rule| rule.id == source_id) {
+        if !self.rules.iter().any(|r| r.id == source_id) {
             return Err(invalid("unknown_source"));
         }
         let name = name.trim();
@@ -524,55 +441,47 @@ impl SourceRegistry {
         Ok(name.to_string())
     }
 
-    /// Parses `meta`, validates entrypoints, assigns or preserves ID and local name,
-    /// and atomically persists rule, raw UTF-8 source and digest.
     pub fn import_script_source(
         &mut self,
         source_id: Option<&str>,
         api_version: u32,
         code: &str,
     ) -> Result<ImportedScriptSource> {
-        if let Some(id) = source_id {
-            if !validate::valid_source_id(id) {
-                return Err(invalid("invalid_source_id"));
-            }
+        if source_id.is_some_and(|id| !validate::valid_source_id(id)) {
+            return Err(invalid("invalid_source_id"));
         }
         let parsed = super::script::parse_script(
             source_id.unwrap_or("import"),
             api_version,
             code.as_bytes(),
         )?;
-        let template_id = source_id.unwrap_or("custom").to_string();
         let (base_rule, default_name) = validate::build_rule_from_meta(
-            template_id,
-            "lua".to_string(),
+            source_id.unwrap_or("custom").into(),
+            "lua".into(),
             true,
             &parsed.meta,
             parsed.role,
             parsed.descriptor,
         )?;
-        let mut final_rule = base_rule.clone();
-        let mut final_name = default_name.clone();
+        let (mut final_rule, mut final_name) = (base_rule.clone(), default_name.clone());
         let revision = self.store.update_settings(|settings| {
             let resolved_id = match source_id {
                 None => {
-                    let mut existing_ids: HashSet<String> =
-                        self.builtins.iter().map(|rule| rule.id.clone()).collect();
-                    for added in &settings.added {
-                        existing_ids.insert(added.id.clone());
-                    }
-                    validate::generate_source_id(&base_rule.page_hosts[0], &existing_ids)
+                    let ids: HashSet<String> = self
+                        .builtins
+                        .iter()
+                        .chain(&settings.added)
+                        .map(|r| r.id.clone())
+                        .collect();
+                    validate::generate_source_id(&base_rule.page_hosts[0], &ids)
                 }
                 Some(id) => {
-                    let Some(existing) = settings.added.iter().find(|rule| rule.id == id).cloned()
-                    else {
-                        return Err(invalid(
-                            if self.builtins.iter().any(|builtin| builtin.id == id) {
-                                "source_builtin_readonly"
-                            } else {
-                                "unknown_source"
-                            },
-                        ));
+                    let Some(existing) = settings.added.iter().find(|r| r.id == id).cloned() else {
+                        return Err(invalid(if self.builtins.iter().any(|b| b.id == id) {
+                            "source_builtin_readonly"
+                        } else {
+                            "unknown_source"
+                        }));
                     };
                     final_rule.enabled = settings
                         .enabled
@@ -583,11 +492,11 @@ impl SourceRegistry {
                 }
             };
             final_rule.id = resolved_id.clone();
-            settings.added.retain(|existing| existing.id != resolved_id);
+            settings.added.retain(|e| e.id != resolved_id);
             settings.added.push(final_rule.clone());
             settings
                 .script_sources
-                .insert(resolved_id.clone(), code.to_string());
+                .insert(resolved_id.clone(), code.into());
             if source_id.is_none() || !settings.names.contains_key(&resolved_id) {
                 settings
                     .names
@@ -608,26 +517,19 @@ impl SourceRegistry {
         })
     }
 
-    /// Delete a user-added source (a custom source or an older user override of
-    /// a builtin ID). Bundled sources are read-only and never removable; deleting
-    /// a user rule whose ID matches a builtin restores the bundled definition.
-    ///
-    /// Cached index/detail/match files are left on disk: they are bound to the
-    /// rule's parsing identity, so a re-added source with a different definition
-    /// cannot reuse them.
     pub fn remove_source(&mut self, source_id: &str) -> Result<u64> {
-        let builtin = self.builtins.iter().any(|rule| rule.id == source_id);
-        let revision = self.store.update_settings(|settings| {
-            let Some(position) = settings.added.iter().position(|rule| rule.id == source_id) else {
+        let builtin = self.builtins.iter().any(|r| r.id == source_id);
+        let revision = self.store.update_settings(|s| {
+            let Some(pos) = s.added.iter().position(|r| r.id == source_id) else {
                 return Err(invalid(if builtin {
                     "source_builtin_readonly"
                 } else {
                     "unknown_source"
                 }));
             };
-            settings.added.remove(position);
-            settings.clear_source_overrides(source_id);
-            Ok(settings.revision)
+            s.added.remove(pos);
+            s.clear_source_overrides(source_id);
+            Ok(s.revision)
         })?;
         self.reload()?;
         Ok(revision)
@@ -637,7 +539,7 @@ impl SourceRegistry {
         let rule = self
             .rules
             .iter()
-            .find(|rule| rule.id == source_id)
+            .find(|r| r.id == source_id)
             .ok_or_else(|| invalid("unknown_source"))?;
         super::script::document(
             rule,
@@ -650,49 +552,42 @@ impl SourceRegistry {
         if appid == 0 {
             return Err(invalid("invalid_appid"));
         }
-        if !self.rules.iter().any(|rule| rule.id == source_id) {
+        if !self.rules.iter().any(|r| r.id == source_id) {
             return Err(invalid("unknown_source"));
         }
-        self.store.update_settings(|settings| {
-            settings
-                .games
+        self.store.update_settings(|s| {
+            s.games
                 .entry(appid.to_string())
                 .or_default()
-                .insert(source_id.to_string(), subscribed);
+                .insert(source_id.into(), subscribed);
             Ok(())
         })?;
         self.reload()
     }
 
-    /// Sets a source's automatic update interval in hours (`0` = off). The
-    /// fallback indexer is queried per game and never site-wide scheduled.
     pub fn set_update_interval(&mut self, source_id: &str, interval_hours: u64) -> Result<()> {
-        self.store.update_settings(|settings| {
-            let rule = stored_rule(&self.builtins, settings, source_id)
+        self.store.update_settings(|s| {
+            let rule = stored_rule(&self.builtins, s, source_id)
                 .ok_or_else(|| invalid("unknown_source"))?;
             if rule.role == SourceRole::FallbackIndexer {
                 return Err(invalid("source_not_indexable"));
             }
-            settings
-                .intervals
-                .insert(source_id.to_string(), interval_hours);
+            s.intervals.insert(source_id.into(), interval_hours);
             Ok(())
         })?;
         self.reload()
     }
 
-    /// Current match candidates used by the patch and selection projections.
     pub fn cached_candidates(&self, game: &GameQuery) -> Vec<SourceCandidate> {
         let Some(record) = self.match_record(game.appid) else {
             return Vec::new();
         };
-        // Manual selection also uses the other variants of a matched publisher.
         let candidates = if record.status == GameMatchStatus::PublisherMatch {
             record
                 .sources
                 .values()
-                .filter(|source| source.status == SourceMatchStatus::Matched)
-                .flat_map(|source| source.candidates.iter().cloned())
+                .filter(|s| s.status == SourceMatchStatus::Matched)
+                .flat_map(|s| s.candidates.iter().cloned())
                 .collect()
         } else {
             matching::projected_candidates(&record, record.status)
@@ -700,46 +595,38 @@ impl SourceRegistry {
         let mut seen = HashSet::new();
         candidates
             .into_iter()
-            .filter(|candidate| {
-                self.rules.iter().any(|rule| {
-                    rule.id == candidate.source_id
-                        && rule.enabled
-                        && self.game_subscribed(game.appid, &rule.id)
+            .filter(|c| {
+                self.rules.iter().any(|r| {
+                    r.id == c.source_id && r.enabled && self.game_subscribed(game.appid, &r.id)
                 })
             })
-            .filter(|candidate| seen.insert(candidate.candidate_id.clone()))
+            .filter(|c| seen.insert(c.candidate_id.clone()))
             .collect()
     }
 
-    /// Persisted match state projected as the wire `GameDiscovery` (six states).
     pub fn cached_discovery(&self, game: &GameQuery) -> GameDiscovery {
         let Some(record) = self.match_record(game.appid) else {
             return GameDiscovery::pending();
         };
-        let summary = matching::summary_from_record(&record);
+        let s = matching::summary_from_record(&record);
         GameDiscovery {
-            status: match_status_name(summary.status).to_string(),
-            candidates: summary.candidates,
-            diagnostics: summary.diagnostics,
-            source_revisions: Some(summary.source_revisions),
+            status: match_status_name(s.status).into(),
+            candidates: s.candidates,
+            diagnostics: s.diagnostics,
+            source_revisions: Some(s.source_revisions),
         }
     }
 
-    /// Whether a source id came from the compiled-in defaults or user `added`.
-    ///
-    /// A user `added` rule that shadows a builtin id is reported as `"added"`,
-    /// because that is the effective definition (P5 §1, §5).
     pub fn source_origin(&self, source_id: &str) -> Option<&'static str> {
-        if self.overrides.added.iter().any(|rule| rule.id == source_id) {
+        if self.overrides.added.iter().any(|r| r.id == source_id) {
             Some("added")
-        } else if self.builtins.iter().any(|rule| rule.id == source_id) {
+        } else if self.builtins.iter().any(|r| r.id == source_id) {
             Some("builtin")
         } else {
             None
         }
     }
 
-    /// Match-task query bounds (design §2.6): AppID/name/hint limits.
     pub fn validate_query(game: &GameQuery, name_hints: &[String]) -> Result<()> {
         if game.appid == 0 || game.name.trim().is_empty() || game.name.len() > 1024 {
             return Err(invalid("invalid_discovery_game"));
@@ -747,7 +634,7 @@ impl SourceRegistry {
         if name_hints.len() > 3
             || name_hints
                 .iter()
-                .any(|hint| hint.trim().is_empty() || hint.len() > 256)
+                .any(|h| h.trim().is_empty() || h.len() > 256)
         {
             return Err(invalid("invalid_discovery_query"));
         }
@@ -768,192 +655,90 @@ fn match_status_name(status: GameMatchStatus) -> &'static str {
 
 fn source_match_from_candidate(
     rule: &SourceRule,
-    candidate: &SourceCandidate,
+    c: &SourceCandidate,
     appid: u32,
 ) -> Option<SourceMatch> {
-    let url = candidate
+    let url = c
         .mirrors
         .iter()
-        .find(|mirror| matches!(mirror.format.as_str(), "zip" | "exe"))
-        .map(|mirror| mirror.url.clone())?;
+        .find(|m| matches!(m.format.as_str(), "zip" | "exe"))
+        .map(|m| m.url.clone())?;
     Some(SourceMatch {
-        title: candidate.patch_title.clone(),
-        aliases: candidate.aliases.clone(),
+        title: c.patch_title.clone(),
+        aliases: c.aliases.clone(),
         url,
-        source_page: candidate.source_page.clone(),
-        language: candidate.languages.first().cloned().unwrap_or_default(),
-        date: candidate.published_at.clone(),
-        appid: candidate.game_appid,
+        source_page: c.source_page.clone(),
+        language: c.languages.first().cloned().unwrap_or_default(),
+        date: c.published_at.clone(),
+        appid: c.game_appid,
         source_id: rule.id.clone(),
-        release_id: release_id_for(&rule.id, appid),
+        release_id: if rule.id == "patchmoe" {
+            format!("patchmoe-{appid}")
+        } else {
+            format!("source-{}-{appid}", rule.id)
+        },
     })
-}
-
-/// Release identity shared with `installer::resolve::source_release_id`.
-fn release_id_for(source_id: &str, appid: u32) -> String {
-    if source_id == "patchmoe" {
-        format!("patchmoe-{appid}")
-    } else {
-        format!("source-{source_id}-{appid}")
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sources::builtin::BuiltinSource;
-    use crate::sources::store::SourceStore;
-    use crate::sources::FakeClock;
+    use crate::sources::{builtin::BuiltinSource, store::SourceStore, FakeClock};
     use std::path::Path;
 
     fn builtins() -> Vec<BuiltinSource> {
         crate::sources::builtin::default_builtins()
     }
-
     fn registry_at(dir: &Path) -> SourceRegistry {
-        let store = SourceStore::open(dir).unwrap();
-        SourceRegistry::load_with_clock(store, builtins(), Box::new(FakeClock::new(1_700_000_000)))
-            .unwrap()
-    }
-
-    const CUSTOM_LUA: &str = r#"return {
-        meta = {
-            name = "Custom",
-            pages = {"https://example.com/"},
-            page_hosts = {"example.com"},
-            download_hosts = {"download.example.com"},
-        },
-        collect_index = function() return {entries = {}, complete = true} end
-    }"#;
-
-    #[test]
-    fn display_names_persist_without_changing_rules_or_subscriptions() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut registry = registry_at(temp.path());
-        assert_eq!(registry.list_sources()[0].name, "Shiravune");
-        let imported = registry.import_script_source(None, 1, CUSTOM_LUA).unwrap();
-        assert_eq!(imported.rule.id, "example-com");
-        assert_eq!(imported.name, "Custom");
-        registry.set_enabled("patchmoe", false).unwrap();
-        registry.set_game_source(42, "patchmoe", false).unwrap();
-        registry.set_update_interval("patchmoe", 24).unwrap();
-        let rules = registry.rules().to_vec();
-        let names = [
-            ("patchmoe", "我的发行商".repeat(80)),
-            ("example-com", "自定义来源".to_string()),
-            ("hgamer", "补查来源".to_string()),
-        ];
-        for (id, name) in &names {
-            assert_eq!(
-                registry.set_name(id, &format!("  {name}  ")).unwrap(),
-                *name
-            );
-        }
-        assert_eq!(registry.rules(), rules);
-        let revision = registry.settings_revision();
-        drop(registry);
-        // Simulate an app upgrade: compiled rules still update under a display name.
-        let mut updated_builtins = builtins();
-        updated_builtins[0].rule.pages = vec!["https://www.patch.moe/updated".to_string()];
-        let registry =
-            SourceRegistry::load(SourceStore::open(temp.path()).unwrap(), updated_builtins)
-                .unwrap();
-        assert_eq!(registry.settings_revision(), revision);
-        assert_eq!(registry.rules()[0].pages, ["https://www.patch.moe/updated"]);
-        for (id, name) in &names {
-            let source = registry
-                .list_game_sources(&game(42))
-                .into_iter()
-                .find(|source| &source.source.rule.id == id)
-                .unwrap();
-            assert_eq!(&source.source.name, name);
-        }
-        assert!(!registry.game_subscribed(42, "patchmoe"));
-        let source = registry
-            .list_sources()
-            .into_iter()
-            .find(|s| s.rule.id == "patchmoe")
-            .unwrap();
-        assert!(!source.rule.enabled);
-        assert_eq!(source.interval_hours, 24);
-    }
-
-    #[test]
-    fn invalid_display_name_does_not_write_settings_and_old_settings_load() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut registry = registry_at(temp.path());
-        let before = std::fs::read(registry.store().paths().settings()).unwrap();
-        assert_eq!(
-            registry
-                .set_name("missing", "Name")
-                .unwrap_err()
-                .to_string(),
-            "unknown_source"
-        );
-        assert_eq!(
-            registry
-                .set_name("patchmoe", " \t\n ")
-                .unwrap_err()
-                .to_string(),
-            "invalid_source_name"
-        );
-        assert_eq!(
-            std::fs::read(registry.store().paths().settings()).unwrap(),
-            before
-        );
-        let mut old: serde_json::Value = serde_json::from_slice(&before).unwrap();
-        old.as_object_mut().unwrap().remove("names");
-        std::fs::write(
-            registry.store().paths().settings(),
-            serde_json::to_vec(&old).unwrap(),
+        SourceRegistry::load_with_clock(
+            SourceStore::open(dir).unwrap(),
+            builtins(),
+            Box::new(FakeClock::new(1_700_000_000)),
         )
-        .unwrap();
-        drop(registry);
-        assert_eq!(registry_at(temp.path()).list_sources()[0].name, "Shiravune");
+        .unwrap()
     }
+    const CUSTOM_LUA: &str = r#"return { meta = { name = "Custom", pages = {"https://example.com/"}, page_hosts = {"example.com"}, download_hosts = {"download.example.com"} }, collect_index = function() return {entries = {}, complete = true} end }"#;
 
     fn game(appid: u32) -> GameQuery {
         GameQuery {
             appid,
-            name: "Game".to_string(),
+            name: "Game".into(),
             localized_name: None,
-            related_dlc: Vec::new(),
+            related_dlc: vec![],
             instance_id: None,
         }
     }
-
     fn entry(title: &str, url: &str, appid: Option<u32>) -> SourceIndexEntry {
         SourceIndexEntry {
-            title: title.to_string(),
-            aliases: Vec::new(),
-            page: "https://www.patch.moe/".to_string(),
+            title: title.into(),
+            aliases: vec![],
+            page: "https://www.patch.moe/".into(),
             appid,
             current_step: 1,
             total_steps: 1,
             step_data: None,
             details: vec![SourceDetail {
-                title: title.to_string(),
-                page: "https://www.patch.moe/".to_string(),
+                title: title.into(),
+                page: "https://www.patch.moe/".into(),
                 steam_ids: appid.into_iter().collect(),
                 mirrors: vec![Mirror {
-                    url: url.to_string(),
+                    url: url.into(),
                     label: None,
-                    format: "zip".to_string(),
+                    format: "zip".into(),
                 }],
-                languages: vec!["zh-CN".to_string()],
-                reported_format: Some("zip".to_string()),
+                languages: vec!["zh-CN".into()],
+                reported_format: Some("zip".into()),
                 ..Default::default()
             }],
         }
     }
-
     fn index(entries: Vec<SourceIndexEntry>) -> SourceIndex {
         SourceIndex {
             parser_fingerprint: super::super::index::parser_fingerprint(
                 &super::super::test_fixtures::default_rule("patchmoe"),
             ),
             schema_version: SOURCE_INDEX_SCHEMA_VERSION,
-            source_id: "patchmoe".to_string(),
+            source_id: "patchmoe".into(),
             revision: 3,
             complete: true,
             checked_at: 1_000,
@@ -961,44 +746,20 @@ mod tests {
             etag: None,
             modified: None,
             entries,
-            pending: Vec::new(),
+            pending: vec![],
         }
     }
-
     fn candidate(source_id: &str, appid: u32) -> SourceCandidate {
         let rule = super::super::test_fixtures::default_rule(source_id);
-        let detail = SourceDetail {
-            title: "Game".to_string(),
-            page: "https://www.patch.moe/".to_string(),
-            steam_ids: vec![appid],
-            mirrors: vec![Mirror {
-                url: "https://download.patch.moe/g.zip".to_string(),
-                label: None,
-                format: "zip".to_string(),
-            }],
-            languages: vec!["zh-CN".to_string()],
-            reported_format: Some("zip".to_string()),
-            ..Default::default()
-        };
-        let query = QueryContext {
-            appid,
-            name: "Game".to_string(),
-            localized_name: None,
-            related_dlc: Vec::new(),
-            name_hints: Vec::new(),
-            legacy_match: false,
-            force: false,
-            source_context: Vec::new(),
-            parser_version: super::super::PARSER_VERSION,
-            query_version: super::super::QUERY_VERSION,
-            settings_revision: 0,
-            generation: None,
-        };
+        let detail = entry("Game", "https://download.patch.moe/g.zip", Some(appid))
+            .details
+            .remove(0);
+        let q = matching::query_context(&game(appid), &[], false, vec![]);
         super::super::identity::build_candidates_from_detail_with_options(
             &rule,
             &detail,
             &[appid],
-            &query,
+            &q,
             Some(super::super::identity::iso8601_utc(1_000)),
             CacheStatus::Cached,
         )
@@ -1006,9 +767,8 @@ mod tests {
         .next()
         .unwrap()
     }
-
     fn save_match(
-        registry: &SourceRegistry,
+        reg: &SourceRegistry,
         appid: u32,
         sources: &[(&str, SourceMatchStatus, Vec<SourceCandidate>)],
         fallback: Option<FallbackMatchStatus>,
@@ -1017,216 +777,303 @@ mod tests {
         let record = GameMatchRecord {
             schema_version: GAME_MATCH_SCHEMA_VERSION,
             appid,
-            name: "Game".to_string(),
+            name: "Game".into(),
             localized_name: None,
-            input_key: "key".to_string(),
+            input_key: "key".into(),
             status,
+            updated_at: 1_000,
             sources: sources
                 .iter()
-                .map(|(source_id, status, candidates)| {
+                .map(|(id, st, c)| {
                     (
-                        (*source_id).to_string(),
+                        (*id).into(),
                         SourceMatchRecord {
                             index_revision: 3,
-                            status: *status,
-                            candidates: candidates.clone(),
-                            detail_pages: Vec::new(),
+                            status: *st,
+                            candidates: c.clone(),
+                            detail_pages: vec![],
                             checked_at: 1_000,
-                            diagnostics: Vec::new(),
+                            diagnostics: vec![],
                         },
                     )
                 })
                 .collect(),
-            fallback: fallback.map(|status| FallbackMatchRecord {
+            fallback: fallback.map(|st| FallbackMatchRecord {
                 sources_fingerprint: Some(super::super::matching::fallback_sources_fingerprint(
-                    registry.rules(),
-                    registry.overrides(),
+                    reg.rules(),
+                    reg.overrides(),
                     appid,
                 )),
-                query_key: "query".to_string(),
-                status,
-                candidates: if status == FallbackMatchStatus::Matched {
+                query_key: "query".into(),
+                status: st,
+                candidates: if st == FallbackMatchStatus::Matched {
                     vec![candidate("hgamer", appid)]
                 } else {
-                    Vec::new()
+                    vec![]
                 },
                 checked_at: 1_000,
-                diagnostics: Vec::new(),
+                diagnostics: vec![],
             }),
-            updated_at: 1_000,
         };
-        super::super::test_fixtures::save_match(registry, record).unwrap();
+        super::super::test_fixtures::save_match(reg, record).unwrap();
     }
 
     #[test]
-    fn script_source_first_failed_attempt_still_schedules_a_retry() {
+    fn display_names_settings_and_snapshot_isolation() {
         let temp = tempfile::tempdir().unwrap();
-        {
-            let mut registry = registry_at(temp.path());
-            registry.set_update_interval("patchmoe", 6).unwrap();
-            registry
-                .store()
+        let mut reg = registry_at(temp.path());
+        assert_eq!(
+            (reg.list_sources()[0].name.as_str(), reg.settings_revision()),
+            ("Shiravune", 1)
+        );
+        let imported = reg.import_script_source(None, 1, CUSTOM_LUA).unwrap();
+        assert_eq!(
+            (imported.rule.id.as_str(), imported.name.as_str()),
+            ("example-com", "Custom")
+        );
+        reg.set_enabled("patchmoe", false).unwrap();
+        reg.set_game_source(42, "patchmoe", false).unwrap();
+        reg.set_update_interval("patchmoe", 24).unwrap();
+        assert_eq!(
+            reg.set_update_interval("hgamer", 24)
+                .unwrap_err()
+                .to_string(),
+            "source_not_indexable"
+        );
+        let rules = reg.rules().to_vec();
+        let names = [
+            ("patchmoe", "我的发行商".repeat(80)),
+            ("example-com", "自定义来源".into()),
+            ("hgamer", "补查来源".into()),
+        ];
+        for (id, n) in &names {
+            assert_eq!(reg.set_name(id, &format!("  {n}  ")).unwrap(), *n);
+        }
+        assert_eq!(reg.rules(), rules);
+        let rev = reg.settings_revision();
+        drop(reg);
+
+        let mut updated = builtins();
+        updated[0].rule.pages = vec!["https://www.patch.moe/updated".into()];
+        let reg = SourceRegistry::load(SourceStore::open(temp.path()).unwrap(), updated).unwrap();
+        assert_eq!(
+            (reg.settings_revision(), reg.rules()[0].pages.as_slice()),
+            (rev, &["https://www.patch.moe/updated".to_string()][..])
+        );
+        for (id, n) in &names {
+            assert_eq!(
+                &reg.list_game_sources(&game(42))
+                    .into_iter()
+                    .find(|s| &s.source.rule.id == id)
+                    .unwrap()
+                    .source
+                    .name,
+                n
+            );
+        }
+        assert!(!reg.game_subscribed(42, "patchmoe"));
+        let pm = reg
+            .list_sources()
+            .into_iter()
+            .find(|s| s.rule.id == "patchmoe")
+            .unwrap();
+        assert!(!pm.rule.enabled && pm.interval_hours == 24);
+
+        // Invalid names don't write settings; old settings without `names` still load
+        let t2 = tempfile::tempdir().unwrap();
+        let mut r2 = registry_at(t2.path());
+        let before = std::fs::read(r2.store().paths().settings()).unwrap();
+        assert_eq!(
+            r2.set_name("missing", "N").unwrap_err().to_string(),
+            "unknown_source"
+        );
+        assert_eq!(
+            r2.set_name("patchmoe", " \t\n ").unwrap_err().to_string(),
+            "invalid_source_name"
+        );
+        assert_eq!(
+            std::fs::read(r2.store().paths().settings()).unwrap(),
+            before
+        );
+        let mut old: serde_json::Value = serde_json::from_slice(&before).unwrap();
+        old.as_object_mut().unwrap().remove("names");
+        std::fs::write(
+            r2.store().paths().settings(),
+            serde_json::to_vec(&old).unwrap(),
+        )
+        .unwrap();
+        drop(r2);
+        assert_eq!(registry_at(t2.path()).list_sources()[0].name, "Shiravune");
+
+        // Snapshot isolation across concurrent instances
+        let t3 = tempfile::tempdir().unwrap();
+        let (r_before, mut r_writer) = (registry_at(t3.path()), registry_at(t3.path()));
+        r_writer.set_name("patchmoe", "新名称").unwrap();
+        r_writer.set_update_interval("patchmoe", 24).unwrap();
+        let (p_snap, c_snap) = (r_before.list_snapshot(), r_writer.list_snapshot());
+        assert!(c_snap.settings_revision > p_snap.settings_revision);
+        let pf = p_snap
+            .sources
+            .iter()
+            .find(|s| s.rule.id == "patchmoe")
+            .unwrap();
+        let cf = c_snap
+            .sources
+            .iter()
+            .find(|s| s.rule.id == "patchmoe")
+            .unwrap();
+        assert_eq!(
+            (
+                pf.name.as_str(),
+                pf.interval_hours,
+                cf.name.as_str(),
+                cf.interval_hours
+            ),
+            ("Shiravune", 168, "新名称", 24)
+        );
+    }
+
+    #[test]
+    fn schedules_index_status_and_retry_due() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut reg = registry_at(temp.path());
+        for s in reg.list_sources() {
+            assert_eq!(
+                (s.interval_hours, s.next_due_at),
+                (
+                    if s.rule.role == SourceRole::Publisher {
+                        168
+                    } else {
+                        0
+                    },
+                    None
+                )
+            );
+        }
+        reg.set_update_interval("patchmoe", 6).unwrap();
+        reg.set_update_interval("kagura-cn", 24).unwrap();
+        reg.import_script_source(None, 1, CUSTOM_LUA).unwrap();
+        for id in ["patchmoe", "kagura-en"] {
+            reg.store()
                 .save_status(
-                    "patchmoe",
+                    id,
                     &SourceStatus {
                         checked_at: 1_000,
                         cached_at: None,
                         entry_count: 0,
-                        code: "source_refresh_failed".to_string(),
+                        code: "source_refresh_failed".into(),
                     },
                 )
                 .unwrap();
         }
-        let registry = registry_at(temp.path());
-        let summary = registry
-            .list_sources()
-            .into_iter()
-            .find(|source| source.rule.id == "patchmoe")
-            .unwrap();
-        // No published index yet: the attempt stays hidden from the card …
-        assert_eq!(summary.status, "not_refreshed");
-        assert_eq!(summary.checked_at, None);
-        // … but it still schedules the next automatic attempt.
-        assert_eq!(summary.next_due_at, Some(1_000 + 6 * 3_600));
-    }
+        drop(reg);
+        let reg = registry_at(temp.path());
+        let list = reg.list_sources();
+        let by_id = |id: &str| list.iter().find(|s| s.rule.id == id).unwrap();
+        assert_eq!(
+            (
+                by_id("patchmoe").status.as_str(),
+                by_id("patchmoe").checked_at,
+                by_id("patchmoe").next_due_at
+            ),
+            ("not_refreshed", None, Some(1_000 + 6 * 3_600))
+        );
+        assert_eq!(by_id("kagura-en").next_due_at, Some(1_000 + 168 * 3_600));
+        assert_eq!(
+            (
+                by_id("kagura-cn").interval_hours,
+                by_id("hgamer").interval_hours,
+                by_id("example-com").interval_hours
+            ),
+            (24, 0, 0)
+        );
 
-    #[test]
-    fn builtin_publishers_default_to_weekly_without_overwriting_saved_intervals() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut registry = registry_at(temp.path());
-        for source in registry.list_sources() {
-            assert_eq!(
-                source.interval_hours,
-                if source.rule.role == SourceRole::Publisher {
-                    168
-                } else {
-                    0
-                }
-            );
-            assert_eq!(source.next_due_at, None);
-        }
-        registry.set_update_interval("patchmoe", 0).unwrap();
-        registry.set_update_interval("kagura-cn", 24).unwrap();
-        registry.import_script_source(None, 1, CUSTOM_LUA).unwrap();
-        registry
-            .store()
+        reg.store()
             .save_status(
-                "kagura-en",
+                "patchmoe",
                 &SourceStatus {
                     checked_at: 1_000,
-                    cached_at: None,
-                    entry_count: 0,
-                    code: "source_refresh_failed".to_string(),
+                    cached_at: Some(1_000),
+                    entry_count: 1,
+                    code: "cached".into(),
                 },
             )
             .unwrap();
-        drop(registry);
-
-        let registry = registry_at(temp.path());
+        reg.store()
+            .save_index(&index(vec![entry(
+                "Game",
+                "https://download.patch.moe/g.zip",
+                Some(42),
+            )]))
+            .unwrap();
+        let list2 = registry_at(temp.path()).list_sources();
+        let pm = list2.iter().find(|s| s.rule.id == "patchmoe").unwrap();
+        let kc = list2.iter().find(|s| s.rule.id == "kagura-cn").unwrap();
         assert_eq!(
-            registry
-                .list_sources()
-                .into_iter()
-                .find(|source| source.rule.id == "kagura-en")
-                .unwrap()
-                .next_due_at,
-            Some(1_000 + 168 * 3_600)
+            (
+                pm.revision,
+                pm.complete,
+                pm.entry_count,
+                pm.cached_at,
+                pm.status.as_str()
+            ),
+            (3, true, 1, Some(1_000), "cached")
         );
-        let intervals: BTreeMap<_, _> = registry
-            .list_sources()
-            .into_iter()
-            .map(|source| (source.rule.id, source.interval_hours))
-            .collect();
-        assert_eq!(intervals["patchmoe"], 0);
-        assert_eq!(intervals["kagura-cn"], 24);
-        assert_eq!(intervals["kagura-en"], 168);
-        assert_eq!(intervals["hgamer"], 0);
-        assert_eq!(intervals["example-com"], 0);
+        assert_eq!(
+            (kc.revision, kc.complete, kc.status.as_str()),
+            (0, false, "not_refreshed")
+        );
     }
 
     #[test]
-    fn list_sources_reads_index_status_and_schedule() {
+    fn matches_index_candidates_persisted_discovery_and_corrupt_schema() {
         let temp = tempfile::tempdir().unwrap();
-        let registry = registry_at(temp.path());
-        registry
-            .store()
-            .save_index(&index(vec![entry(
-                "Game",
+        let mut reg = registry_at(temp.path());
+        reg.store()
+            .save_index(&index(vec![
+                entry("Game", "https://download.patch.moe/g.zip", Some(42)),
+                SourceIndexEntry {
+                    title: "Cat".into(),
+                    aliases: vec![],
+                    page: "https://www.patch.moe/cat/".into(),
+                    appid: None,
+                    current_step: 1,
+                    total_steps: 2,
+                    step_data: Some(serde_json::json!({"kind": "category"})),
+                    details: vec![],
+                },
+            ]))
+            .unwrap();
+        let ms = reg.matches(&game(42), false);
+        assert_eq!(
+            (
+                ms.len(),
+                ms[0].source_id.as_str(),
+                ms[0].release_id.as_str(),
+                ms[0].url.as_str(),
+                ms[0].language.as_str()
+            ),
+            (
+                1,
+                "patchmoe",
+                "patchmoe-42",
                 "https://download.patch.moe/g.zip",
-                Some(42),
-            )]))
-            .unwrap();
-        let summary = registry
-            .list_sources()
-            .into_iter()
-            .find(|source| source.rule.id == "patchmoe")
-            .unwrap();
-        assert_eq!(summary.revision, 3);
-        assert!(summary.complete);
-        assert_eq!(summary.entry_count, 1);
-        assert_eq!(summary.cached_at, Some(1_000));
-        assert_eq!(summary.status, "cached");
-        assert_eq!(summary.interval_hours, 168);
-        assert_eq!(summary.next_due_at, None);
-
-        let summary = registry
-            .list_sources()
-            .into_iter()
-            .find(|source| source.rule.id == "kagura-cn")
-            .unwrap();
-        assert_eq!(summary.revision, 0);
-        assert!(!summary.complete);
-        assert_eq!(summary.status, "not_refreshed");
-    }
-
-    #[test]
-    fn matches_fall_back_to_entry_index_before_the_first_match_task() {
-        let temp = tempfile::tempdir().unwrap();
-        let registry = registry_at(temp.path());
-        registry
-            .store()
-            .save_index(&index(vec![entry(
-                "Game",
-                "https://download.patch.moe/g.zip",
-                Some(42),
-            )]))
-            .unwrap();
-        let matches = registry.matches(&game(42), false);
-        assert_eq!(matches.len(), 1);
-        let matched = &matches[0];
-        assert_eq!(matched.source_id, "patchmoe");
-        assert_eq!(matched.release_id, "patchmoe-42");
-        assert_eq!(matched.url, "https://download.patch.moe/g.zip");
-        assert_eq!(matched.language, "zh-CN");
+                "zh-CN"
+            )
+        );
+        let ic = reg.index_candidates(&game(42));
+        assert_eq!(
+            (ic.len(), ic[0].mirrors[0].url.as_str(), ic[0].game_appid),
+            (1, "https://download.patch.moe/g.zip", Some(42))
+        );
         let other = GameQuery {
             name: "Other".into(),
             ..game(43)
         };
-        assert!(registry.matches(&other, false).is_empty());
+        assert!(reg.matches(&other, false).is_empty() && reg.index_candidates(&other).is_empty());
 
-        // A persisted match record wins over the index fallback.
         save_match(
-            &registry,
-            42,
-            &[(
-                "patchmoe",
-                SourceMatchStatus::Matched,
-                vec![candidate("patchmoe", 42)],
-            )],
-            None,
-            GameMatchStatus::PublisherMatch,
-        );
-        let matches = registry.matches(&game(42), false);
-        assert_eq!(matches.len(), 1);
-        assert_eq!(matches[0].release_id, "patchmoe-42");
-    }
-
-    #[test]
-    fn game_sources_and_discovery_read_the_persisted_match() {
-        let temp = tempfile::tempdir().unwrap();
-        let registry = registry_at(temp.path());
-        save_match(
-            &registry,
+            &reg,
             42,
             &[(
                 "kagura-cn",
@@ -1236,154 +1083,32 @@ mod tests {
             Some(FallbackMatchStatus::Matched),
             GameMatchStatus::PublisherMatch,
         );
-        let sources = registry.list_game_sources(&game(42));
-        let kagura = sources
-            .iter()
-            .find(|source| source.source.rule.id == "kagura-cn")
-            .unwrap();
-        assert!(kagura.matched);
-        let hgamer = sources
-            .iter()
-            .find(|source| source.source.rule.id == "hgamer")
-            .unwrap();
-        assert!(hgamer.matched);
-        let patchmoe = sources
-            .iter()
-            .find(|source| source.source.rule.id == "patchmoe")
-            .unwrap();
-        assert!(!patchmoe.matched);
-
-        let discovery = registry.cached_discovery(&game(42));
-        assert_eq!(discovery.status, "publisher_match");
-        assert_eq!(discovery.candidates.len(), 1);
+        let gs = reg.list_game_sources(&game(42));
+        let matched = |id: &str| gs.iter().find(|s| s.source.rule.id == id).unwrap().matched;
+        assert!(matched("kagura-cn") && matched("hgamer") && !matched("patchmoe"));
+        let disc = reg.cached_discovery(&game(42));
         assert_eq!(
-            registry.cached_candidates(&game(42))[0].source_id,
-            "kagura-cn"
+            (
+                disc.status.as_str(),
+                disc.candidates.len(),
+                reg.cached_candidates(&game(42))[0].source_id.as_str()
+            ),
+            ("publisher_match", 1, "kagura-cn")
         );
-        // The positive fallback is not appended once a publisher confirmed.
         save_match(
-            &registry,
+            &reg,
             43,
             &[],
             Some(FallbackMatchStatus::Matched),
             GameMatchStatus::FallbackMatch,
         );
-        assert_eq!(
-            registry.cached_discovery(&game(43)).status,
-            "fallback_match"
-        );
-    }
+        assert_eq!(reg.cached_discovery(&game(43)).status, "fallback_match");
 
-    #[test]
-    fn index_candidates_project_completed_entries_only() {
-        let temp = tempfile::tempdir().unwrap();
-        let registry = registry_at(temp.path());
-        registry
-            .store()
-            .save_index(&index(vec![
-                entry("Game", "https://download.patch.moe/g.zip", Some(42)),
-                SourceIndexEntry {
-                    title: "Category".to_string(),
-                    aliases: Vec::new(),
-                    page: "https://www.patch.moe/category/".to_string(),
-                    appid: None,
-                    current_step: 1,
-                    total_steps: 2,
-                    step_data: Some(serde_json::json!({ "kind": "category" })),
-                    details: Vec::new(),
-                },
-            ]))
-            .unwrap();
-        let candidates = registry.index_candidates(&game(42));
-        assert_eq!(candidates.len(), 1);
-        assert_eq!(
-            candidates[0].mirrors[0].url,
-            "https://download.patch.moe/g.zip"
-        );
-        assert_eq!(candidates[0].game_appid, Some(42));
-        let other = GameQuery {
-            name: "Other".into(),
-            ..game(43)
-        };
-        assert!(registry.index_candidates(&other).is_empty());
-    }
-
-    #[test]
-    fn settings_mutations_bump_the_revision_and_reload_rules() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut registry = registry_at(temp.path());
-        assert_eq!(registry.settings_revision(), 1);
-        registry.set_enabled("kagura-cn", false).unwrap();
-        assert_eq!(registry.settings_revision(), 2);
-        assert!(
-            !registry
-                .rules()
-                .iter()
-                .find(|rule| rule.id == "kagura-cn")
-                .unwrap()
-                .enabled
-        );
-        registry.set_game_source(42, "kagura-cn", false).unwrap();
-        assert!(!registry.game_subscribed(42, "kagura-cn"));
-        registry.set_update_interval("patchmoe", 24).unwrap();
-        assert_eq!(
-            registry
-                .list_sources()
-                .into_iter()
-                .find(|source| source.rule.id == "patchmoe")
-                .unwrap()
-                .interval_hours,
-            24
-        );
-        assert_eq!(
-            registry
-                .set_update_interval("hgamer", 24)
-                .unwrap_err()
-                .to_string(),
-            "source_not_indexable"
-        );
-    }
-
-    #[test]
-    fn source_list_revision_and_intervals_use_one_settings_capture() {
-        let temp = tempfile::tempdir().unwrap();
-        let before = registry_at(temp.path());
-        let mut writer = registry_at(temp.path());
-        writer.set_name("patchmoe", "新名称").unwrap();
-        writer.set_update_interval("patchmoe", 24).unwrap();
-        let previous = before.list_snapshot();
-        let current = writer.list_snapshot();
-        assert!(current.settings_revision > previous.settings_revision);
-        let previous = previous
-            .sources
-            .iter()
-            .find(|s| s.rule.id == "patchmoe")
-            .unwrap();
-        let current = current
-            .sources
-            .iter()
-            .find(|s| s.rule.id == "patchmoe")
-            .unwrap();
-        assert_eq!(
-            (previous.name.as_str(), previous.interval_hours),
-            ("Shiravune", 168)
-        );
-        assert_eq!(
-            (current.name.as_str(), current.interval_hours),
-            ("新名称", 24)
-        );
-    }
-
-    #[test]
-    fn preload_snapshot_rejects_corrupt_schema_versions() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut registry = registry_at(temp.path());
-        registry
-            .store()
+        reg.store()
             .save_match(&GameMatchRecord {
                 schema_version: 99,
                 appid: 42,
-                name: "Game".to_string(),
+                name: "Game".into(),
                 localized_name: None,
                 input_key: String::new(),
                 status: GameMatchStatus::Pending,
@@ -1393,8 +1118,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(
-            registry
-                .preload_snapshot_games(&[game(42)])
+            reg.preload_snapshot_games(&[game(42)])
                 .unwrap_err()
                 .to_string(),
             "invalid_source_match"

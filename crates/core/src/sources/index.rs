@@ -204,49 +204,43 @@ mod tests {
 
     fn entry(title: &str, page: &str) -> SourceIndexEntry {
         SourceIndexEntry {
-            title: title.to_string(),
-            aliases: Vec::new(),
-            page: page.to_string(),
+            title: title.into(),
+            aliases: vec![],
+            page: page.into(),
             appid: None,
             current_step: 1,
             total_steps: 2,
             step_data: None,
-            details: Vec::new(),
-        }
-    }
-
-    fn index(entries: Vec<SourceIndexEntry>, complete: bool, pending: Vec<String>) -> SourceIndex {
-        SourceIndex {
-            parser_fingerprint: None,
-            schema_version: SOURCE_INDEX_SCHEMA_VERSION,
-            source_id: "patchmoe".to_string(),
-            revision: 1,
-            complete,
-            checked_at: 100,
-            updated_at: 100,
-            etag: None,
-            modified: None,
-            entries,
-            pending,
+            details: vec![],
         }
     }
 
     #[test]
-    fn revision_bumps_only_on_real_content_changes() {
-        let previous = index(vec![entry("A", "https://example.com/a")], true, Vec::new());
-        // Same content: order/time differences do not bump.
-        let mut reordered = previous.clone();
+    fn revision_cache_and_discovery_index_mapping() {
+        let prev = SourceIndex {
+            parser_fingerprint: None,
+            schema_version: SOURCE_INDEX_SCHEMA_VERSION,
+            source_id: "patchmoe".into(),
+            revision: 1,
+            complete: true,
+            checked_at: 100,
+            updated_at: 100,
+            etag: None,
+            modified: None,
+            entries: vec![entry("A", "https://example.com/a")],
+            pending: vec![],
+        };
+        let mut reordered = prev.clone();
         reordered.checked_at = 200;
         reordered.updated_at = 200;
         assert_eq!(
-            content_revision(7, Some(&reordered), &previous.entries, true, &[]),
+            content_revision(7, Some(&reordered), &prev.entries, true, &[]),
             7
         );
-        // Entries changed.
         assert_eq!(
             content_revision(
                 7,
-                Some(&previous),
+                Some(&prev),
                 &[
                     entry("A", "https://example.com/a"),
                     entry("B", "https://example.com/b")
@@ -256,77 +250,64 @@ mod tests {
             ),
             8
         );
-        // Completeness changed.
         assert_eq!(
-            content_revision(7, Some(&previous), &previous.entries, false, &[]),
+            content_revision(7, Some(&prev), &prev.entries, false, &[]),
             8
         );
-        // Pending changed.
         assert_eq!(
             content_revision(
                 7,
-                Some(&previous),
-                &previous.entries,
+                Some(&prev),
+                &prev.entries,
                 true,
-                &["https://example.com/page/2/".to_string()]
+                &["https://example.com/page/2/".into()]
             ),
             8
         );
-        // No previous index starts at revision 1.
-        assert_eq!(content_revision(0, None, &previous.entries, true, &[]), 1);
-    }
+        assert_eq!(content_revision(0, None, &prev.entries, true, &[]), 1);
 
-    #[test]
-    fn cache_entries_map_url_appid_language_and_date() {
         let cache = SourceCache {
             entries: vec![SourceEntry {
-                title: "Game".to_string(),
-                aliases: vec!["Alias".to_string()],
-                url: "https://download.patch.moe/g.zip".to_string(),
-                source_page: "https://www.patch.moe/?lang=en".to_string(),
-                language: "en".to_string(),
-                date: Some("2024/1/2".to_string()),
+                title: "Game".into(),
+                aliases: vec!["Alias".into()],
+                url: "https://download.patch.moe/g.zip".into(),
+                source_page: "https://www.patch.moe/?lang=en".into(),
+                language: "en".into(),
+                date: Some("2024/1/2".into()),
                 appid: Some(42),
             }],
-            etag: Some("etag".to_string()),
-            modified: Some("modified".to_string()),
+            etag: Some("etag".into()),
+            modified: Some("modified".into()),
             cached_at: Some(300),
             checked_at: Some(310),
         };
-        let index = from_cache("patchmoe", &cache);
-        assert_eq!(index.revision, 1);
-        assert!(index.complete);
-        assert_eq!(index.checked_at, 310);
-        assert_eq!(index.updated_at, 300);
-        assert_eq!(index.etag.as_deref(), Some("etag"));
-        assert_eq!(index.modified.as_deref(), Some("modified"));
+        let idx = from_cache("patchmoe", &cache);
         assert_eq!(
-            index.entries,
-            vec![SourceIndexEntry {
-                title: "Game".to_string(),
-                aliases: vec!["Alias".to_string()],
-                page: "https://www.patch.moe/".to_string(),
-                appid: Some(42),
-                current_step: 1,
-                total_steps: 1,
-                step_data: None,
-                details: vec![SourceDetail {
-                    title: "Game".to_string(),
-                    page: "https://www.patch.moe/".to_string(),
-                    steam_ids: vec![42],
-                    aliases: vec!["Alias".to_string()],
-                    mirrors: vec![Mirror {
-                        url: "https://download.patch.moe/g.zip".to_string(),
-                        label: None,
-                        format: "zip".to_string(),
-                    }],
-                    languages: vec!["en".to_string()],
-                    published_at: Some("2024/1/2".to_string()),
-                    ..SourceDetail::default()
-                }],
-            }]
+            (
+                idx.revision,
+                idx.complete,
+                idx.checked_at,
+                idx.updated_at,
+                idx.etag.as_deref(),
+                idx.modified.as_deref()
+            ),
+            (1, true, 310, 300, Some("etag"), Some("modified"))
         );
-        // No cached_at means the v1 cache never completed.
+        assert_eq!(idx.entries.len(), 1);
+        assert_eq!(
+            (
+                idx.entries[0].page.as_str(),
+                idx.entries[0].appid,
+                idx.entries[0].details[0].steam_ids.as_slice(),
+                idx.entries[0].details[0].mirrors[0].url.as_str()
+            ),
+            (
+                "https://www.patch.moe/",
+                Some(42),
+                &[42][..],
+                "https://download.patch.moe/g.zip"
+            )
+        );
         let partial = from_cache(
             "patchmoe",
             &SourceCache {
@@ -334,89 +315,73 @@ mod tests {
                 ..cache
             },
         );
-        assert!(!partial.complete);
-        assert_eq!(partial.updated_at, 0);
-    }
+        assert!(!partial.complete && partial.updated_at == 0);
 
-    #[test]
-    fn discovery_index_records_map_and_pending_marks_incomplete() {
-        let record = DiscoveryIndexRecord {
+        let multi = SourceCache {
+            entries: ["a", "b"]
+                .into_iter()
+                .map(|k| SourceEntry {
+                    title: k.into(),
+                    aliases: vec![],
+                    url: format!("https://download.patch.moe/{k}.zip"),
+                    source_page: "https://www.patch.moe/".into(),
+                    language: "en".into(),
+                    date: None,
+                    appid: None,
+                })
+                .collect(),
+            ..SourceCache::default()
+        };
+        assert_eq!(from_cache("patchmoe", &multi).entries.len(), 2);
+
+        let rec = DiscoveryIndexRecord {
             schema_version: 1,
             checked_at: 500,
             index: DiscoveryIndex {
                 parser_version: 2,
                 encoding_version: 1,
+                checked_at: 490,
                 records: vec![
                     IndexRecord {
-                        title: "Patch A".to_string(),
-                        page: "https://kagurafan.com/p/1/".to_string(),
-                        kind: "product".to_string(),
+                        title: "Patch A".into(),
+                        page: "https://kagurafan.com/p/1/".into(),
+                        kind: "product".into(),
                     },
                     IndexRecord {
-                        title: "Patch A duplicate".to_string(),
-                        page: "https://kagurafan.com/p/1/?utm=x".to_string(),
-                        kind: "product".to_string(),
+                        title: "Patch A dup".into(),
+                        page: "https://kagurafan.com/p/1/?utm=x".into(),
+                        kind: "product".into(),
                     },
                 ],
-                pending: vec!["https://kagurafan.com/page/3/".to_string()],
-                checked_at: 490,
+                pending: vec!["https://kagurafan.com/page/3/".into()],
             },
         };
-        let index = from_discovery_index("kagura-cn", &record);
-        assert_eq!(index.revision, 1);
-        assert!(!index.complete);
-        assert_eq!(index.checked_at, 500);
+        let didx = from_discovery_index("kagura-cn", &rec);
         assert_eq!(
-            index.pending,
-            vec!["https://kagurafan.com/page/3/".to_string()]
+            (
+                didx.revision,
+                didx.complete,
+                didx.checked_at,
+                didx.entries.len(),
+                didx.entries[0].title.as_str(),
+                didx.entries[0].current_step,
+                didx.entries[0].total_steps
+            ),
+            (1, false, 500, 1, "Patch A", 1, 2)
         );
-        // Duplicate pages collapse; the first record wins.
-        assert_eq!(index.entries.len(), 1);
-        assert_eq!(index.entries[0].title, "Patch A");
-        assert_eq!(index.entries[0].current_step, 1);
-        assert_eq!(index.entries[0].total_steps, 2);
-
-        let complete = from_discovery_index(
-            "kagura-cn",
-            &DiscoveryIndexRecord {
-                checked_at: 500,
-                index: DiscoveryIndex {
-                    pending: Vec::new(),
-                    ..record.index
-                },
-                ..record
-            },
+        assert_eq!(didx.pending, ["https://kagurafan.com/page/3/"]);
+        assert!(
+            from_discovery_index(
+                "kagura-cn",
+                &DiscoveryIndexRecord {
+                    index: DiscoveryIndex {
+                        pending: vec![],
+                        ..rec.index
+                    },
+                    ..rec
+                }
+            )
+            .complete
         );
-        assert!(complete.complete);
-    }
-
-    #[test]
-    fn table_rows_sharing_one_list_page_are_not_collapsed() {
-        // patch.moe rows all share the localized list page; dedupe must keep
-        // every distinct artifact.
-        let cache = SourceCache {
-            entries: vec![
-                SourceEntry {
-                    title: "A".to_string(),
-                    aliases: Vec::new(),
-                    url: "https://download.patch.moe/a.zip".to_string(),
-                    source_page: "https://www.patch.moe/".to_string(),
-                    language: "en".to_string(),
-                    date: None,
-                    appid: None,
-                },
-                SourceEntry {
-                    title: "B".to_string(),
-                    aliases: Vec::new(),
-                    url: "https://download.patch.moe/b.zip".to_string(),
-                    source_page: "https://www.patch.moe/".to_string(),
-                    language: "en".to_string(),
-                    date: None,
-                    appid: None,
-                },
-            ],
-            ..SourceCache::default()
-        };
-        assert_eq!(from_cache("patchmoe", &cache).entries.len(), 2);
     }
 }

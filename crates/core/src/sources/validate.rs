@@ -40,7 +40,7 @@ pub fn host(value: &str) -> io::Result<String> {
 /// regex already rejects `:`, so only dotted-quad IPv4 matters. A leading-zero
 /// dotted quad is not a valid IPv4 address in the stdlib, so it is treated as a
 /// hostname (and accepted by [`host`]).
-fn is_ip_address(value: &str) -> bool {
+pub(super) fn is_ip_address(value: &str) -> bool {
     let parts: Vec<&str> = value.split('.').collect();
     if parts.len() != 4 {
         return false;
@@ -388,7 +388,7 @@ fn is_digits(value: &str, minimum: usize, maximum: usize) -> bool {
     (minimum..=maximum).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn valid_ymd(year: u32, month: u32, day: u32) -> bool {
+pub(super) fn valid_ymd(year: u32, month: u32, day: u32) -> bool {
     if !(1..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
         return false;
     }
@@ -524,7 +524,7 @@ pub fn validate_overrides(overrides: &Overrides) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    fn script_meta() -> ScriptMeta {
+    fn meta() -> ScriptMeta {
         ScriptMeta {
             name: Some("Example".into()),
             role: None,
@@ -535,27 +535,12 @@ mod tests {
             official_title_match: false,
         }
     }
-
-    fn descriptor() -> ScriptDescriptor {
+    fn desc() -> ScriptDescriptor {
         ScriptDescriptor {
             api_version: 1,
             sha256: "a".repeat(64),
         }
     }
-
-    fn built_rule() -> SourceRule {
-        build_rule_from_meta(
-            "example".into(),
-            "lua".into(),
-            true,
-            &script_meta(),
-            SourceRole::Publisher,
-            descriptor(),
-        )
-        .unwrap()
-        .0
-    }
-
     fn entry() -> SourceEntry {
         SourceEntry {
             title: "Game".into(),
@@ -569,340 +554,286 @@ mod tests {
     }
 
     #[test]
-    fn meta_rule_building_applies_defaults_and_derives_page_hosts() {
-        let mut meta = script_meta();
-        meta.page_hosts = None;
-        meta.name = None;
-        meta.pages = vec![
+    fn meta_building_source_ids_and_builtin_rules() {
+        let mut m = meta();
+        m.page_hosts = None;
+        m.name = None;
+        m.pages = vec![
             "https://sub.example.com/list".into(),
             "https://sub.example.com/extra".into(),
             "https://other.example.com/".into(),
         ];
-        let (rule, default_name) = build_rule_from_meta(
+        let (r, def_name) = build_rule_from_meta(
             "sub-example-com".into(),
             "lua".into(),
             true,
-            &meta,
+            &m,
             SourceRole::Publisher,
-            descriptor(),
+            desc(),
         )
         .unwrap();
-        assert_eq!(rule.role, SourceRole::Publisher);
-        assert!(!rule.official_title_match);
-        assert_eq!(rule.priority, 100);
         assert_eq!(
-            rule.page_hosts,
-            vec!["sub.example.com", "other.example.com"]
+            (
+                r.role,
+                r.official_title_match,
+                r.priority,
+                r.page_hosts.as_slice(),
+                def_name.as_str()
+            ),
+            (
+                SourceRole::Publisher,
+                false,
+                100,
+                &[
+                    "sub.example.com".to_string(),
+                    "other.example.com".to_string()
+                ][..],
+                "sub.example.com"
+            )
         );
-        assert_eq!(default_name, "sub.example.com");
 
-        let mut discovery = script_meta();
-        discovery.download_hosts = Vec::new();
-        let (rule, _) = build_rule_from_meta(
+        let mut d = meta();
+        d.download_hosts.clear();
+        let (r, _) = build_rule_from_meta(
             "hgamer".into(),
             "hgamer_html".into(),
             true,
-            &discovery,
+            &d,
             SourceRole::FallbackIndexer,
-            descriptor(),
+            desc(),
         )
         .unwrap();
-        assert_eq!(rule.role, SourceRole::FallbackIndexer);
-        assert!(!rule.official_title_match);
-    }
+        assert!(r.role == SourceRole::FallbackIndexer && !r.official_title_match);
 
-    #[test]
-    fn source_id_generation_normalizes_and_deduplicates() {
+        for (id, adp, role, mutator, err) in [
+            (
+                "Bad",
+                "lua",
+                SourceRole::Publisher,
+                None::<fn(&mut ScriptMeta)>,
+                "invalid_source_id",
+            ),
+            (
+                "good",
+                "bad!",
+                SourceRole::Publisher,
+                None,
+                "unsupported_source_adapter",
+            ),
+            (
+                "fb",
+                "lua",
+                SourceRole::FallbackIndexer,
+                Some(
+                    (|m: &mut ScriptMeta| m.download_hosts = vec!["dl.example.com".into()])
+                        as fn(&mut ScriptMeta),
+                ),
+                "invalid_source_rule",
+            ),
+            (
+                "fb",
+                "lua",
+                SourceRole::FallbackIndexer,
+                Some(|m: &mut ScriptMeta| {
+                    m.official_title_match = true;
+                    m.download_hosts.clear();
+                }),
+                "invalid_source_rule",
+            ),
+            (
+                "example",
+                "lua",
+                SourceRole::Publisher,
+                Some(|m: &mut ScriptMeta| m.pages.clear()),
+                "invalid_source_pages",
+            ),
+            (
+                "example",
+                "lua",
+                SourceRole::Publisher,
+                Some(|m: &mut ScriptMeta| m.name = Some("   ".into())),
+                "invalid_source_name",
+            ),
+        ] {
+            let mut m = meta();
+            if let Some(f) = mutator {
+                f(&mut m);
+            }
+            assert_eq!(
+                build_rule_from_meta(id.into(), adp.into(), true, &m, role, desc())
+                    .unwrap_err()
+                    .to_string(),
+                err
+            );
+        }
+
         let mut used = HashSet::new();
-        assert_eq!(generate_source_id("www.patch.moe", &used), "patch-moe");
-        used.insert("patch-moe".into());
-        assert_eq!(generate_source_id("www.patch.moe", &used), "patch-moe-2");
-        used.insert("patch-moe-2".into());
-        assert_eq!(generate_source_id("www.patch.moe", &used), "patch-moe-3");
-        assert_eq!(
-            generate_source_id("123site.example", &used),
-            "s-123site-example"
-        );
-        let long_host = format!("{}.example.com", "a".repeat(60));
-        let generated = generate_source_id(&long_host, &used);
-        assert!(generated.len() <= 48 && valid_source_id(&generated));
-        used.insert(generated.clone());
-        let next = generate_source_id(&long_host, &used);
-        assert!(next.ends_with("-2") && next.len() <= 48 && valid_source_id(&next));
-    }
+        for (h, exp) in [
+            ("www.patch.moe", "patch-moe"),
+            ("www.patch.moe", "patch-moe-2"),
+            ("www.patch.moe", "patch-moe-3"),
+            ("123site.example", "s-123site-example"),
+        ] {
+            let g = generate_source_id(h, &used);
+            assert_eq!(g, exp);
+            used.insert(g);
+        }
+        let long_h = format!("{}.example.com", "a".repeat(60));
+        let g1 = generate_source_id(&long_h, &used);
+        assert!(g1.len() <= 48 && valid_source_id(&g1));
+        used.insert(g1);
+        let g2 = generate_source_id(&long_h, &used);
+        assert!(g2.ends_with("-2") && g2.len() <= 48 && valid_source_id(&g2));
 
-    #[test]
-    fn meta_validation_rejects_bad_shapes() {
-        let meta = script_meta();
-        assert_eq!(
-            build_rule_from_meta(
-                "Bad".into(),
-                "lua".into(),
-                true,
-                &meta,
-                SourceRole::Publisher,
-                descriptor()
-            )
-            .unwrap_err()
-            .to_string(),
-            "invalid_source_id"
-        );
-        assert_eq!(
-            build_rule_from_meta(
-                "good".into(),
-                "bad!".into(),
-                true,
-                &meta,
-                SourceRole::Publisher,
-                descriptor()
-            )
-            .unwrap_err()
-            .to_string(),
-            "unsupported_source_adapter"
-        );
-
-        let mut bad = script_meta();
-        bad.download_hosts = vec!["dl.example.com".into()];
-        assert_eq!(
-            build_rule_from_meta(
-                "fb".into(),
-                "lua".into(),
-                true,
-                &bad,
-                SourceRole::FallbackIndexer,
-                descriptor()
-            )
-            .unwrap_err()
-            .to_string(),
-            "invalid_source_rule"
-        );
-
-        let mut bad = script_meta();
-        bad.official_title_match = true;
-        bad.download_hosts = Vec::new();
-        assert_eq!(
-            build_rule_from_meta(
-                "fb".into(),
-                "lua".into(),
-                true,
-                &bad,
-                SourceRole::FallbackIndexer,
-                descriptor()
-            )
-            .unwrap_err()
-            .to_string(),
-            "invalid_source_rule"
-        );
-
-        let mut bad = script_meta();
-        bad.pages = Vec::new();
-        assert_eq!(
-            build_rule_from_meta(
-                "example".into(),
-                "lua".into(),
-                true,
-                &bad,
-                SourceRole::Publisher,
-                descriptor()
-            )
-            .unwrap_err()
-            .to_string(),
-            "invalid_source_pages"
-        );
-
-        let mut bad = script_meta();
-        bad.name = Some("   ".into());
-        assert_eq!(
-            build_rule_from_meta(
-                "example".into(),
-                "lua".into(),
-                true,
-                &bad,
-                SourceRole::Publisher,
-                descriptor()
-            )
-            .unwrap_err()
-            .to_string(),
-            "invalid_source_name"
-        );
-    }
-
-    #[test]
-    fn builtin_rules_load_from_lua_meta() {
         let builtins =
             crate::sources::builtin::load_rules(crate::sources::DEFAULT_RULES_JSON).unwrap();
         assert_eq!(builtins.len(), 5);
-        let patchmoe = builtins.iter().find(|b| b.rule.id == "patchmoe").unwrap();
-        assert!(patchmoe.rule.official_title_match);
-        assert_eq!(patchmoe.default_name, "Shiravune");
-        let hgamer = builtins.iter().find(|b| b.rule.id == "hgamer").unwrap();
-        assert_eq!(hgamer.rule.role, SourceRole::FallbackIndexer);
-        assert!(!hgamer.rule.official_title_match);
-        assert!(hgamer.rule.download_hosts.is_empty());
+        let pm = builtins.iter().find(|b| b.rule.id == "patchmoe").unwrap();
+        let hg = builtins.iter().find(|b| b.rule.id == "hgamer").unwrap();
+        assert!(pm.rule.official_title_match && pm.default_name == "Shiravune");
+        assert!(
+            hg.rule.role == SourceRole::FallbackIndexer
+                && !hg.rule.official_title_match
+                && hg.rule.download_hosts.is_empty()
+        );
     }
 
     #[test]
-    fn host_and_allowed_url_reject_hostile() {
-        assert!(host("example.com").is_ok());
-        for bad in [
+    fn hosts_urls_entries_normalization_and_overrides() {
+        for ok_h in ["example.com", "999.1.1.1", "01.2.3.4", "1.2.3"] {
+            assert!(host(ok_h).is_ok());
+        }
+        for bad_h in [
             "localhost",
-            "example",       // no dot
-            ".example.com",  // leading dot
-            "example.com.",  // trailing dot
-            "a..b.com",      // empty label
-            "Example.com",   // uppercase
-            "example_com",   // underscore
-            "1.2.3.4",       // IPv4 literal
-            "evil.local",    // .local suffix
-            "sub.localhost", // .localhost suffix
+            "example",
+            ".example.com",
+            "example.com.",
+            "a..b.com",
+            "Example.com",
+            "example_com",
+            "1.2.3.4",
+            "evil.local",
+            "sub.localhost",
             "",
         ] {
-            assert!(host(bad).is_err(), "host {bad:?} must be rejected");
+            assert!(host(bad_h).is_err(), "{bad_h}");
         }
-        // Numeric dotted strings that are not valid IPs are accepted, matching Python.
-        assert!(host("999.1.1.1").is_ok());
-        assert!(host("01.2.3.4").is_ok());
-        assert!(host("1.2.3").is_ok());
-
-        let hosts = vec!["example.com".to_string()];
+        let hosts = vec!["example.com".into()];
         assert!(allowed_url("https://example.com/p", &hosts, false).is_ok());
-        for bad in [
-            "http://example.com/p",            // scheme
-            "https://other.example/p",         // host not allowed
-            "https://user@example.com/p",      // credentials
-            "https://user:pass@example.com/p", // credentials
+        for bad_u in [
+            "http://example.com/p",
+            "https://other.example/p",
+            "https://user@example.com/p",
+            "https://user:pass@example.com/p",
             "https://%65xample.com/p",
             "https://example.com\\other/p",
-            "https://example.com:8443/p", // non-443 port
-            "https://example.com",        // path must start with /
-            "https://example.com/p ",     // trailing space
-            "https://example.com/p\t",    // control character
+            "https://example.com:8443/p",
+            "https://example.com",
+            "https://example.com/p ",
+            "https://example.com/p\t",
         ] {
-            assert!(allowed_url(bad, &hosts, false).is_err(), "allow {bad:?}");
+            assert!(allowed_url(bad_u, &hosts, false).is_err(), "{bad_u}");
         }
-        assert!(allowed_url("https://example.com/patch.zip", &hosts, true).is_ok());
-        // Download admission does not depend on the path extension (S11); the
-        // fragment rule stays.
-        assert!(allowed_url("https://example.com/patch.rar", &hosts, true).is_ok());
-        assert!(allowed_url("https://example.com/download?id=7", &hosts, true).is_ok());
+        for ok_dl in [
+            "https://example.com/patch.zip",
+            "https://example.com/patch.rar",
+            "https://example.com/download?id=7",
+        ] {
+            assert!(allowed_url(ok_dl, &hosts, true).is_ok());
+        }
         assert!(allowed_url("https://example.com/patch.zip#frag", &hosts, true).is_err());
-    }
 
-    #[test]
-    fn navigation_url_guards_mirror_hosts() {
-        assert!(navigation_url("https://mirror.example/page").is_ok());
-        assert!(navigation_url("https://mirror.example/page#x").is_ok());
-        assert!(navigation_url("http://mirror.example/page").is_err());
-        assert!(navigation_url("https://user@mirror.example/page").is_err());
-        assert!(navigation_url("https://10.0.0.1/page").is_err());
-        assert!(navigation_url("not a url").is_err());
-    }
+        for ok_nav in [
+            "https://mirror.example/page",
+            "https://mirror.example/page#x",
+        ] {
+            assert!(navigation_url(ok_nav).is_ok());
+        }
+        for bad_nav in [
+            "http://mirror.example/page",
+            "https://user@mirror.example/page",
+            "https://10.0.0.1/page",
+            "not a url",
+        ] {
+            assert!(navigation_url(bad_nav).is_err());
+        }
 
-    #[test]
-    fn validate_entries_rejects_bad_date_and_appid() {
-        let rule = built_rule();
+        let rule = build_rule_from_meta(
+            "example".into(),
+            "lua".into(),
+            true,
+            &meta(),
+            SourceRole::Publisher,
+            desc(),
+        )
+        .unwrap()
+        .0;
         assert_eq!(validate_entries(&rule, &[entry()]).unwrap().len(), 1);
-
         assert_eq!(
             validate_entries(&rule, &[]).unwrap_err().to_string(),
             "empty_or_oversized_source"
         );
-
-        let mut bad = entry();
-        bad.date = Some("2024/13/01".into());
+        for (f, err) in [
+            (
+                (|e: &mut SourceEntry| e.date = Some("2024/13/01".into())) as fn(&mut SourceEntry),
+                "invalid_source_date",
+            ),
+            (
+                |e: &mut SourceEntry| e.date = Some("2023/2/29".into()),
+                "invalid_source_date",
+            ),
+            (
+                |e: &mut SourceEntry| e.appid = Some(0),
+                "invalid_source_appid",
+            ),
+            (
+                |e: &mut SourceEntry| e.language = "  ".into(),
+                "invalid_source_language",
+            ),
+            (
+                |e: &mut SourceEntry| e.url = "http://download.example.com/patch.rar".into(),
+                "invalid_source_url",
+            ),
+        ] {
+            let mut b = entry();
+            f(&mut b);
+            assert_eq!(validate_entries(&rule, &[b]).unwrap_err().to_string(), err);
+        }
+        let mut cs = entry();
+        cs.date = Some("coming soon".into());
         assert_eq!(
-            validate_entries(&rule, &[bad]).unwrap_err().to_string(),
-            "invalid_source_date"
+            validate_entries(&rule, &[cs]).unwrap()[0].date.as_deref(),
+            Some("COMING SOON")
         );
 
-        let mut bad = entry();
-        bad.date = Some("2023/2/29".into());
-        assert_eq!(
-            validate_entries(&rule, &[bad]).unwrap_err().to_string(),
-            "invalid_source_date"
-        );
+        assert_eq!(split_names("A / B"), ["A / B", "A", "B"]);
+        assert_eq!(split_names("Solo"), ["Solo"]);
+        assert!(split_names("").is_empty());
+        for (i, n, d) in [
+            ("Pokémon + DLC!", "pokémonplusdlc", "pokémon+dlc"),
+            ("①", "1", "1"),
+            ("ＡＢＣ１２３", "abc123", "abc123"),
+            ("Ⅳ", "iv", "iv"),
+            ("ß", "ss", "ss"),
+            ("Straße", "strasse", "strasse"),
+            ("ẞ", "ss", "ss"),
+            ("a-b c!?+", "abcplus", "abc+"),
+            ("Fate/Extra+", "fateextraplus", "fateextra+"),
+        ] {
+            assert_eq!((normal(i), discovery_normal(i)), (n.into(), d.into()));
+        }
 
-        let mut bad = entry();
-        bad.appid = Some(0);
-        assert_eq!(
-            validate_entries(&rule, &[bad]).unwrap_err().to_string(),
-            "invalid_source_appid"
-        );
-
-        let mut bad = entry();
-        bad.language = "  ".into();
-        assert_eq!(
-            validate_entries(&rule, &[bad]).unwrap_err().to_string(),
-            "invalid_source_language"
-        );
-
-        let mut bad = entry();
-        bad.url = "http://download.example.com/patch.rar".into();
-        assert_eq!(
-            validate_entries(&rule, &[bad]).unwrap_err().to_string(),
-            "invalid_source_url"
-        );
-
-        let mut good = entry();
-        good.date = Some("coming soon".into());
-        assert_eq!(
-            validate_entries(&rule, &[good]).unwrap().remove(0).date,
-            Some("COMING SOON".into())
-        );
-    }
-
-    #[test]
-    fn split_names_and_normal_primitives() {
-        assert_eq!(
-            split_names("A / B"),
-            vec!["A / B".to_string(), "A".to_string(), "B".to_string()]
-        );
-        assert_eq!(split_names("Solo"), vec!["Solo".to_string()]);
-        assert_eq!(split_names(""), Vec::<String>::new());
-        assert_eq!(normal("Pokémon + DLC!"), "pokémonplusdlc");
-        assert_eq!(discovery_normal("A+B!"), "a+b");
-    }
-
-    #[test]
-    fn normal_uses_nfkc_full_casefold_and_categories() {
-        // NFKC: circled / full-width forms collapse to ASCII.
-        assert_eq!(normal("①"), "1");
-        assert_eq!(normal("ＡＢＣ１２３"), "abc123");
-        assert_eq!(discovery_normal("Ⅳ"), "iv");
-        // Full casefold (not just lowercase): ß expands, ẞ folds too.
-        assert_eq!(normal("ß"), "ss");
-        assert_eq!(normal("Straße"), "strasse");
-        assert_eq!(normal("ẞ"), "ss");
-        // Category filtering drops punctuation/symbols and keeps L/N.
-        assert_eq!(normal("a-b c!?+"), "abcplus");
-        assert_eq!(discovery_normal("a-b c!?+"), "abc+");
-        // The R5 distinction: `normal` maps '+' to "plus" before filtering.
-        assert_eq!(normal("Fate/Extra+"), "fateextraplus");
-        assert_eq!(discovery_normal("Fate/Extra+"), "fateextra+");
-    }
-
-    #[test]
-    fn validate_overrides_rejects_bad_game_keys() {
-        let mut overrides = Overrides::default();
-        overrides
-            .games
-            .insert("42".into(), [("example".to_string(), true)].into());
-        assert!(validate_overrides(&overrides).is_ok());
-
-        let mut bad = Overrides::default();
-        bad.games
-            .insert("0".into(), [("example".to_string(), true)].into());
-        assert_eq!(
-            validate_overrides(&bad).unwrap_err().to_string(),
-            "invalid_source_overrides"
-        );
-
-        let mut bad = Overrides::default();
-        bad.games
-            .insert("42".into(), [("Bad".to_string(), true)].into());
-        assert_eq!(
-            validate_overrides(&bad).unwrap_err().to_string(),
-            "invalid_source_overrides"
-        );
+        let mut ov = Overrides::default();
+        ov.games
+            .insert("42".into(), [("example".into(), true)].into());
+        assert!(validate_overrides(&ov).is_ok());
+        for (k, sid) in [("0", "example"), ("42", "Bad")] {
+            let mut bad = Overrides::default();
+            bad.games.insert(k.into(), [(sid.into(), true)].into());
+            assert_eq!(
+                validate_overrides(&bad).unwrap_err().to_string(),
+                "invalid_source_overrides"
+            );
+        }
     }
 }

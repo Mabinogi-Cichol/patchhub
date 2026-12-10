@@ -5,7 +5,7 @@ use crate::{
     catalog::{self, PatchMatch, Platform, SupportLevel},
     detection,
     install::{self, TransactionSnapshot},
-    installer,
+    installer::{self, resolve::MirrorKind},
     sources::{self, snapshot::SourceSnapshot},
     steam,
 };
@@ -37,6 +37,13 @@ impl DomainError {
         Self {
             code: code.into(),
             detail: Some(detail.into()),
+        }
+    }
+
+    fn from_resolve(error: installer::resolve::ResolveError) -> Self {
+        Self {
+            code: error.code,
+            detail: error.detail,
         }
     }
 
@@ -125,15 +132,13 @@ pub struct HostCapabilities {
 }
 impl Default for HostCapabilities {
     fn default() -> Self {
+        let available = LinkCapability {
+            available: true,
+            blockers: vec![],
+        };
         Self {
-            zip: LinkCapability {
-                available: true,
-                blockers: vec![],
-            },
-            exe: LinkCapability {
-                available: true,
-                blockers: vec![],
-            },
+            zip: available.clone(),
+            exe: available,
         }
     }
 }
@@ -246,7 +251,7 @@ pub struct PreviewReport {
     pub changes: Vec<ProposedChange>,
     pub diagnostics: Vec<ProjectionDiagnostic>,
 }
-fn query(game: &steam::GameInstall) -> sources::GameQuery {
+pub(crate) fn query(game: &steam::GameInstall) -> sources::GameQuery {
     sources::GameQuery {
         appid: game.appid,
         name: game.name.clone(),
@@ -293,38 +298,37 @@ fn game<'a>(
         .ok_or_else(|| DomainError::code("instance_not_found"))
 }
 fn diagnostics(inputs: &ProjectionInputs<'_>) -> Vec<ProjectionDiagnostic> {
-    let mut diagnostics: Vec<_> = inputs
+    let entry = |code: &String, path: &PathBuf, message: &String| ProjectionDiagnostic {
+        code: code.clone(),
+        path: Some(path.clone()),
+        message: message.clone(),
+        instance_id: None,
+    };
+    inputs
         .steam
         .diagnostics
         .iter()
-        .map(|d| ProjectionDiagnostic {
-            code: d.code.clone(),
-            path: Some(d.path.clone()),
-            message: d.message.clone(),
-            instance_id: None,
-        })
-        .collect();
-    diagnostics.extend(
-        inputs
-            .transactions
-            .diagnostics()
-            .iter()
-            .map(|d| ProjectionDiagnostic {
-                code: d.code.clone(),
-                path: Some(d.path.clone()),
-                message: d.message.clone(),
-                instance_id: None,
-            }),
-    );
-    if let Some(snapshot) = inputs.sources {
-        diagnostics.extend(snapshot.diagnostics().iter().map(|d| ProjectionDiagnostic {
-            code: d.code.clone(),
-            path: None,
-            message: d.detail.clone().unwrap_or_default(),
-            instance_id: None,
-        }));
-    }
-    diagnostics
+        .map(|d| entry(&d.code, &d.path, &d.message))
+        .chain(
+            inputs
+                .transactions
+                .diagnostics()
+                .iter()
+                .map(|d| entry(&d.code, &d.path, &d.message)),
+        )
+        .chain(
+            inputs
+                .sources
+                .into_iter()
+                .flat_map(|snapshot| snapshot.diagnostics())
+                .map(|d| ProjectionDiagnostic {
+                    code: d.code.clone(),
+                    path: None,
+                    message: d.detail.clone().unwrap_or_default(),
+                    instance_id: None,
+                }),
+        )
+        .collect()
 }
 pub fn scan(inputs: ProjectionInputs<'_>) -> Result<ScanReport, DomainError> {
     validate(&inputs)?;
@@ -360,13 +364,11 @@ fn project_batch_impl(
     instances: &[String],
 ) -> Result<Vec<InstanceProjection>, DomainError> {
     let mut seen = HashSet::new();
-    let mut result = Vec::new();
-    for instance in instances {
-        if seen.insert(instance) {
-            result.push(project_instance_impl(inputs, instance)?);
-        }
-    }
-    Ok(result)
+    instances
+        .iter()
+        .filter(|&instance| seen.insert(instance))
+        .map(|instance| project_instance_impl(inputs, instance))
+        .collect()
 }
 pub fn project_instance(
     inputs: &ProjectionInputs<'_>,
@@ -386,50 +388,40 @@ fn project_instance_impl(
     let (source_summaries, matches, discovery) = if let Some(snapshot) = inputs.sources {
         let registry = snapshot.registry();
         let query = query(game);
+        let candidates = registry.dynamic_zip_candidates(&query);
         let mut choices = Vec::new();
-        for candidate in registry.dynamic_zip_candidates(&query) {
-            let automatic = if candidate.mirrors.iter().any(|m| m.format == "zip") {
-                installer::zip_selection_id(&candidate)
+        for candidate in &candidates {
+            let (automatic, kind) = if candidate.mirrors.iter().any(|m| m.format == "zip") {
+                (installer::zip_selection_id(candidate), MirrorKind::Zip)
             } else {
-                installer::exe_resolve::exe_selection_id(&candidate)
+                (
+                    installer::exe_resolve::exe_selection_id(candidate),
+                    MirrorKind::Exe,
+                )
             };
-            if let Some(id) = &automatic {
-                choices.push((candidate.clone(), id.clone(), false));
-            }
-            let usable = automatic.as_ref().is_some_and(|id| {
-                if id.starts_with("zip-") {
-                    installer::resolve_zip(registry, &query, id).is_ok()
-                } else {
-                    installer::exe_resolve::resolve_exe(registry, &query, id).is_ok()
-                }
-            });
-            let artifacts: HashSet<_> = candidate
+            let usable = if let Some(id) = automatic {
+                let usable =
+                    installer::resolve::resolve_selection(registry, &query, &id, kind).is_ok();
+                choices.push((candidate, id, false));
+                usable
+            } else {
+                false
+            };
+            let archive_count = candidate
                 .mirrors
                 .iter()
                 .filter(|m| matches!(m.format.as_str(), "zip" | "exe"))
-                .map(|m| {
-                    (
-                        m.format.as_str(),
-                        m.url.rsplit('/').next().unwrap_or(&m.url),
-                    )
-                })
-                .collect();
-            if !usable
-                || artifacts.len() > 1
-                || candidate
-                    .mirrors
-                    .iter()
-                    .filter(|m| matches!(m.format.as_str(), "zip" | "exe"))
-                    .count()
-                    > 1
-            {
-                for mirror in &candidate.mirrors {
-                    if let Some(id) =
-                        installer::manual_selection::selection_id(&candidate, &query, mirror)
-                    {
-                        choices.push((candidate.clone(), id, true));
-                    }
-                }
+                .count();
+            if !usable || archive_count > 1 {
+                choices.extend(
+                    candidate
+                        .mirrors
+                        .iter()
+                        .filter_map(|mirror| {
+                            installer::manual_selection::selection_id(candidate, &query, mirror)
+                        })
+                        .map(|id| (candidate, id, true)),
+                );
             }
         }
         for (candidate, selection_id, manual) in choices {
@@ -444,7 +436,7 @@ fn project_instance_impl(
             }
             let has_zip = selection_id.starts_with("zip-");
             let mut blockers =
-                installer::resolve::source_admission_blockers(registry, &candidate, game.appid);
+                installer::resolve::source_admission_blockers(registry, candidate, game.appid);
             // Resolve the exact selection, including URL and mirror ambiguity.
             // Admission alone does not prove a usable automatic input.
             let resolved = if manual {
@@ -454,10 +446,13 @@ fn project_instance_impl(
                     &selection_id,
                     if has_zip { "zip" } else { "exe" },
                 )
-            } else if has_zip {
-                installer::resolve_zip(registry, &query, &selection_id)
             } else {
-                installer::exe_resolve::resolve_exe(registry, &query, &selection_id)
+                let kind = if has_zip {
+                    MirrorKind::Zip
+                } else {
+                    MirrorKind::Exe
+                };
+                installer::resolve::resolve_selection(registry, &query, &selection_id, kind)
             };
             let mut automatic = instance_blockers.clone();
             automatic.extend(
@@ -465,18 +460,20 @@ fn project_instance_impl(
                     .iter()
                     .map(|code| ActionBlocker::from_domain(&DomainError::code(code))),
             );
-            let download_url = resolved.as_ref().ok().map(|r| r.download_url.clone());
+            let download_url = match resolved {
+                Ok(resolved) => Some(resolved.download_url),
+                Err(error) => {
+                    blockers.push(error.code.clone());
+                    automatic.push(ActionBlocker::from_domain(&DomainError::from_resolve(
+                        error,
+                    )));
+                    None
+                }
+            };
             let download_label = download_url
                 .as_ref()
                 .and_then(|url| candidate.mirrors.iter().find(|m| &m.url == url))
                 .and_then(|m| m.label.clone());
-            if let Err(error) = resolved {
-                blockers.push(error.code.clone());
-                automatic.push(ActionBlocker::from_domain(&DomainError {
-                    code: error.code,
-                    detail: error.detail,
-                }));
-            }
             let link = if has_zip {
                 &inputs.capabilities.zip
             } else {
@@ -499,9 +496,9 @@ fn project_instance_impl(
                 source_id: Some(candidate.source_id.clone()),
                 candidate_id: Some(candidate.candidate_id.clone()),
                 release_id,
-                selection_id: Some(selection_id.clone()),
-                name: candidate.patch_title,
-                source_page: candidate.source_page,
+                selection_id: Some(selection_id),
+                name: candidate.patch_title.clone(),
+                source_page: candidate.source_page.clone(),
                 support_level: if has_zip {
                     SupportLevel::PublisherZip
                 } else {
@@ -580,17 +577,26 @@ fn receipt_evidence(
     release: &str,
     selection: Option<&str>,
 ) -> bool {
-    inputs.transactions.transactions().iter().any(|t| {
-        t.instance_id == game.instance_id
-            && t.state == "committed"
-            && (t.release_id == release
-                || selection.is_some_and(|s| t.selection_id.as_deref() == Some(s)))
-    })
+    inputs
+        .transactions
+        .transactions()
+        .iter()
+        .any(|t| matches_receipt(t, game, release, selection))
 }
+
+fn matches_receipt(
+    transaction: &install::Transaction,
+    game: &steam::GameInstall,
+    release: &str,
+    selection: Option<&str>,
+) -> bool {
+    transaction.instance_id == game.instance_id
+        && transaction.state == "committed"
+        && (transaction.release_id == release
+            || selection.is_some_and(|s| transaction.selection_id.as_deref() == Some(s)))
+}
+
 fn capability_blockers(link: &LinkCapability) -> Vec<ActionBlocker> {
-    if link.available && link.blockers.is_empty() {
-        return vec![];
-    }
     let mut blockers: Vec<_> = link
         .blockers
         .iter()
@@ -624,12 +630,7 @@ fn latest_plan<'a>(
         .transactions
         .transactions()
         .iter()
-        .filter(|t| {
-            t.instance_id == game.instance_id
-                && t.state == "committed"
-                && (t.release_id == release
-                    || selection.is_some_and(|s| t.selection_id.as_deref() == Some(s)))
-        })
+        .filter(|t| matches_receipt(t, game, release, selection))
         .max_by_key(|t| (t.updated_at, &t.transaction_id))?;
     transaction_plan(inputs.transactions, game, transaction)
 }
@@ -703,12 +704,7 @@ pub fn preview(
                                 }
                             }
                         }
-                    } else if inputs.transactions.transactions().iter().any(|t| {
-                        t.instance_id == game.instance_id
-                            && t.state == "committed"
-                            && (t.release_id == selection.release_id
-                                || t.selection_id.as_deref() == Some(&id))
-                    }) {
+                    } else if receipt_evidence(inputs, game, &selection.release_id, Some(&id)) {
                         report.diagnostics.push(ProjectionDiagnostic {
                             code: "committed_plan_unreadable".into(),
                             path: None,
@@ -727,12 +723,8 @@ pub fn preview(
             let snapshot = inputs
                 .sources
                 .ok_or_else(|| DomainError::code("selection_not_found"))?;
-            installer::exe_resolve::resolve_exe(snapshot.registry(), &query(game), &id).map_err(
-                |e| DomainError {
-                    code: e.code,
-                    detail: e.detail,
-                },
-            )?;
+            installer::exe_resolve::resolve_exe(snapshot.registry(), &query(game), &id)
+                .map_err(DomainError::from_resolve)?;
             report.selection_id = Some(id);
         }
     }
