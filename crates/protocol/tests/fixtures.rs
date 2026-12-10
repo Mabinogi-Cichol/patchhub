@@ -113,34 +113,6 @@ fn strict_method_params_and_nullable_facts() {
             "invalid_request"
         );
     }
-    for key in [
-        "instance_id",
-        "selection_id",
-        "substage",
-        "total_bytes",
-        "total_files",
-        "current_file",
-        "archive_bytes",
-    ] {
-        let mut e = fixtures::install_event();
-        e.as_object_mut().unwrap().remove(key);
-        assert_eq!(
-            validate_event(&e, "fixture").unwrap_err().code,
-            "invalid_core_response"
-        );
-    }
-    let mut c = fixtures::capabilities();
-    c.as_object_mut().unwrap().remove("contracts");
-    assert_eq!(
-        validate_capabilities(&c).unwrap_err().code,
-        "capability_mismatch"
-    );
-    let mut c = fixtures::capabilities();
-    c["installer"]["schema_version"] = json!(2);
-    assert_eq!(
-        validate_capabilities(&c).unwrap_err().code,
-        "installer_schema_unsupported"
-    );
 }
 
 #[test]

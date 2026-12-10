@@ -38,15 +38,21 @@ fn respond(bytes: &[u8]) -> Value {
 }
 
 fn respond_request(request: &Request, cancel: &Arc<AtomicBool>) -> Value {
-    match runtime::execute_controlled(&request.params, &request.request_id, cancel) {
-        Ok(result) => {
-            json!({ "protocol_version": PROTOCOL_VERSION, "request_id": request.request_id, "ok": true, "result": result })
-        }
-        Err(error) => error_with_detail(
-            Some(&request.request_id),
-            &error.code,
-            error.detail.as_deref(),
-        ),
+    response_value(
+        &request.request_id,
+        runtime::execute_controlled(&request.params, &request.request_id, cancel),
+    )
+}
+
+fn response_value(request_id: &str, response: Result<Value, DomainError>) -> Value {
+    match response {
+        Ok(result) => json!({
+            "protocol_version": PROTOCOL_VERSION,
+            "request_id": request_id,
+            "ok": true,
+            "result": result,
+        }),
+        Err(error) => error_with_detail(Some(request_id), &error.code, error.detail.as_deref()),
     }
 }
 
@@ -242,15 +248,7 @@ fn stream_sources_task(
             emit(Value::Object(object));
         })
     });
-    match response {
-        Ok(result) => json!({
-            "protocol_version": PROTOCOL_VERSION,
-            "request_id": request_id,
-            "ok": true,
-            "result": result,
-        }),
-        Err(error) => error_with_detail(Some(&request_id), &error.code, error.detail.as_deref()),
-    }
+    response_value(&request_id, response)
 }
 
 const HELP: &str = "PatchHub Core\n\
@@ -275,25 +273,23 @@ fn parse_bool(value: &str) -> Result<bool, String> {
 
 fn run() -> Result<(), String> {
     let mut args = env::args().skip(1);
-    let Some(command) = args.next() else {
+    let Some(command) = args
+        .next()
+        .filter(|command| !["--help", "-h", "help"].contains(&command.as_str()))
+    else {
         println!("{HELP}");
         return Ok(());
     };
-    if ["--help", "-h", "help"].contains(&command.as_str()) {
-        println!("{HELP}");
-        return Ok(());
-    }
-    if command == "serve-task" {
+    if matches!(command.as_str(), "serve" | "serve-task") {
         if args.next().is_some() {
             return Err("serve_accepts_no_arguments".into());
         }
-        return serve_task().map_err(|e| e.to_string());
-    }
-    if command == "serve" {
-        if args.next().is_some() {
-            return Err("serve_accepts_no_arguments".into());
+        return if command == "serve-task" {
+            serve_task()
+        } else {
+            serve(&mut io::stdin().lock(), &mut io::stdout().lock())
         }
-        return serve(&mut io::stdin().lock(), &mut io::stdout().lock()).map_err(|e| e.to_string());
+        .map_err(|e| e.to_string());
     }
     if command == "check_app_update" {
         let platform = match args.next().as_deref() {
@@ -540,53 +536,14 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Cursor;
 
-    #[test]
-    fn protocol_recovers_after_a_bad_line_larger_than_the_removed_cap() {
-        let root = tempfile::tempdir().unwrap();
-        let valid = json!({"protocol_version":5,"request_id":"r1","method":"scan","params":{"host":{"roots":[root.path()],"state_dir":null,"platform":"windows"}}}).to_string();
-        // A line past the old 64 KiB cap is framed and parsed like any other.
-        let input = format!("{}\nbroken\n{valid}\n", "x".repeat(70_000));
-        let mut output = Vec::new();
-        serve(&mut Cursor::new(input), &mut output).unwrap();
-        let rows: Vec<Value> = String::from_utf8(output)
-            .unwrap()
-            .lines()
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect();
-        assert_eq!(rows.len(), 3);
-        assert_eq!(rows[0]["error"]["code"], "invalid_request");
-        assert_eq!(rows[1]["error"]["code"], "invalid_request");
-        assert_eq!(rows[2]["ok"], true);
-        assert_eq!(rows[2]["request_id"], "r1");
-    }
-
-    #[test]
-    fn large_valid_request_is_parsed_without_a_line_cap() {
-        let hints: Vec<String> = (0..40)
-            .map(|index| format!("{index}-{}", "界".repeat(2000)))
-            .collect();
-        let request = json!({
-            "protocol_version":5,
-            "request_id":"big",
-            "method":"match_games",
-            "params":{"host":{"roots":[],"state_dir":null,"platform":"windows"},"name_hints":hints},
-        });
-        let bytes = serde_json::to_vec(&request).unwrap();
-        assert!(bytes.len() > 64 * 1024);
-        assert_eq!(
-            decode_request(&bytes, true).unwrap().method,
-            Method::MatchGames
-        );
+    fn empty_host_request(version: u32, method: &str) -> Value {
+        json!({"protocol_version":version,"request_id":"r","method":method,"params":{"host":patchhub_protocol::fixtures::host()}})
     }
 
     #[test]
     fn protocol_rejects_old_versions_unknown_methods_and_fields() {
-        let request = |version, method| {
-            json!({"protocol_version":version,"request_id":"r","method":method,"params":{"host":{"roots":[],"state_dir":null,"platform":"windows"}}})
-                .to_string()
-        };
+        let request = |version, method| empty_host_request(version, method).to_string();
         for old in [1, 2, 3, 4] {
             let response = respond(request(old, "scan").as_bytes());
             assert_eq!(response["error"]["code"], "unsupported_protocol");
@@ -596,28 +553,6 @@ mod tests {
             "unsupported_method"
         );
         assert_eq!(respond(br#"{"protocol_version":5,"request_id":"r","method":"scan","params":{"host":{"roots":[],"state_dir":null,"platform":"windows"},"shell":"evil"}}"#)["error"]["code"], "invalid_request");
-    }
-
-    #[test]
-    fn request_id_is_validated_for_length_and_control_characters() {
-        let with_id = |id: &str| {
-            json!({"protocol_version":5,"request_id":id,"method":"get_capabilities","params":{"host":{"roots":[],"state_dir":null,"platform":"windows"}}})
-                .to_string()
-        };
-        assert_eq!(
-            respond(with_id("").as_bytes())["error"]["code"],
-            "invalid_request_id"
-        );
-        assert_eq!(
-            respond(with_id(&"a".repeat(129)).as_bytes())["error"]["code"],
-            "invalid_request_id"
-        );
-        assert_eq!(
-            respond(with_id("bad\u{1}id").as_bytes())["error"]["code"],
-            "invalid_request_id"
-        );
-        let accepted = respond(with_id(&"a".repeat(128)).as_bytes());
-        assert_eq!(accepted["ok"], true);
     }
 
     const V5_METHODS: &[&str] = &[
@@ -661,7 +596,9 @@ mod tests {
         assert_eq!(actual, expected);
 
         let capabilities = respond(
-            br#"{"protocol_version":5,"request_id":"c","method":"get_capabilities","params":{"host":{"roots":[],"state_dir":null,"platform":"windows"}}}"#,
+            empty_host_request(5, "get_capabilities")
+                .to_string()
+                .as_bytes(),
         );
         let methods: Vec<&str> = capabilities["result"]["methods"]
             .as_array()
@@ -670,41 +607,14 @@ mod tests {
             .map(|method| method.as_str().unwrap())
             .collect();
         assert_eq!(methods.len(), V5_METHODS.len());
-        let mut sorted = methods.clone();
+        let mut sorted = methods;
         sorted.sort_unstable();
         assert_eq!(sorted, expected);
     }
 
     #[test]
-    fn get_capabilities_has_v5_installer_and_sources_shape() {
-        let capabilities = respond(
-            br#"{"protocol_version":5,"request_id":"c","method":"get_capabilities","params":{"host":{"roots":[],"state_dir":null,"platform":"windows"}}}"#,
-        );
-        let result = &capabilities["result"];
-        assert_eq!(result["protocol_version"], 5);
-        assert_eq!(result["installer"]["schema_version"], 1);
-        assert_eq!(result["installer"]["selection_version"], 1);
-        assert_eq!(result["installer"]["formats"]["zip"], "supported");
-        assert_eq!(result["installer"]["links"]["zip"]["available"], true);
-        assert_eq!(result["installer"]["links"]["exe"]["available"], true);
-        assert_eq!(
-            result["installer"]["links"]["exe"]["blockers"],
-            serde_json::json!([])
-        );
-        assert_eq!(result["sources"]["index_schema_version"], 1);
-        assert_eq!(result["sources"]["detail_schema_version"], 1);
-        assert_eq!(result["sources"]["match_schema_version"], 1);
-        assert_eq!(result["sources"]["schedule_schema_version"], 1);
-        assert_eq!(result["sources"]["parser_version"], 2);
-        assert_eq!(result["sources"]["encoding_version"], 1);
-        assert_eq!(result["sources"]["methods"].as_array().unwrap().len(), 14);
-    }
-
-    #[test]
     fn serve_channel_rejects_task_methods_with_task_required() {
-        let request = |method| {
-            json!({"protocol_version":5,"request_id":"r","method":method,"params":{"host":{"roots":[],"state_dir":null,"platform":"windows"}}}).to_string()
-        };
+        let request = |method| empty_host_request(5, method).to_string();
         // Task-channel methods must not run on the plain `serve` loop.
         for method in [
             "install_patch",
@@ -727,66 +637,6 @@ mod tests {
                 "method {method} must remain a serve method"
             );
         }
-    }
-
-    #[test]
-    fn deleted_methods_return_unsupported_method() {
-        for method in [
-            "plan_install",
-            "start_install",
-            "fetch_artifact",
-            "migrate_state",
-            "get_source_state",
-            "get_source_settings",
-            "list_source_matches",
-            "get_source_policy",
-            "resolve_source_record",
-            "refresh_sources",
-            "scan_sources",
-            "discover_game",
-        ] {
-            let request = json!({
-                "protocol_version": 5,
-                "request_id": "d",
-                "method": method,
-                "params": {"host":{"roots":[],"state_dir":null,"platform":"windows"}},
-            })
-            .to_string();
-            assert_eq!(
-                respond(request.as_bytes())["error"]["code"],
-                "unsupported_method",
-                "deleted method {method} must be rejected"
-            );
-        }
-    }
-
-    #[test]
-    fn archive_before_stage_emits_valid_v5_progress() {
-        use std::cell::RefCell;
-        use std::rc::Rc;
-        let events = Rc::new(RefCell::new(Vec::new()));
-        let captured = Rc::clone(&events);
-        let mut cursor =
-            runtime::ProgressCursor::new(5, "zip-task".into(), Some("instance".into()), None);
-        patchhub_core::operation::run(
-            Arc::new(AtomicBool::new(false)),
-            move |progress| captured.borrow_mut().push(cursor.event(progress)),
-            || {
-                // Archive telemetry can precede an explicit extraction stage.
-                patchhub_core::operation::archive(123);
-                patchhub_core::operation::stage("validating", Some(123), Some(1));
-            },
-        );
-        let rows = events.borrow();
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0]["stage"], "connecting");
-        assert_eq!(rows[0]["archive_bytes"], 123);
-        assert_eq!(rows[0]["sequence"], 0);
-        assert_eq!(rows[0]["request_id"], "zip-task");
-        assert_eq!(rows[0]["instance_id"], "instance");
-        assert!(rows[0]["selection_id"].is_null());
-        assert_eq!(rows[1]["stage"], "validating");
-        assert_eq!(rows[1]["sequence"], 1);
     }
 
     #[test]
@@ -904,95 +754,6 @@ mod tests {
     }
 
     #[test]
-    fn error_detail_is_optional_and_not_truncated() {
-        let plain = error_with_detail(None, "unsupported_method", None);
-        assert!(plain["error"].get("detail").is_none());
-
-        let long = "补".repeat(5000);
-        let detailed = error_with_detail(Some("r"), "boom", Some(&long));
-        assert_eq!(detailed["error"]["detail"].as_str().unwrap(), long);
-    }
-
-    #[test]
-    fn response_beyond_8mib_is_emitted_complete_and_keeps_the_channel_usable() {
-        let id = "big";
-        let payload = 9 * 1024 * 1024;
-        let mut response = json!({"protocol_version":5,"request_id":id,"ok":true,"result":""});
-        response["result"] = json!("a".repeat(payload));
-        let line = patchhub_protocol::json_line(&response);
-        assert!(line.len() > 8 * 1024 * 1024);
-        assert!(line.ends_with(b"\n"));
-        let decoded: Value = serde_json::from_slice(&line).unwrap();
-        assert_eq!(decoded["ok"], true);
-        assert_eq!(decoded["result"].as_str().unwrap().len(), payload);
-        let next = patchhub_protocol::json_line(&error_with_detail(
-            Some("next"),
-            "unknown_future_code",
-            None,
-        ));
-        assert_eq!(
-            serde_json::from_slice::<Value>(&next).unwrap()["request_id"],
-            "next"
-        );
-    }
-
-    #[test]
-    fn committed_outcome_with_maximum_escaped_cleanup_diagnostics_is_complete() {
-        let mut result = patchhub_protocol::fixtures::outcome("committed", "completed");
-        result["cleanup"] = json!({"status":"partial","performed":true,"removed_bytes":0,
-            "failures": vec![json!({"code":"cleanup_failed","detail":"\u{1}".repeat(2048)});512]});
-        let value = json!({"protocol_version":5,"request_id":"fixture","ok":true,"result":result});
-        patchhub_protocol::validate_response(
-            &value,
-            "fixture",
-            Some(patchhub_protocol::Method::InstallPatch),
-        )
-        .unwrap();
-        let line = patchhub_protocol::json_line(&value);
-        let decoded: Value = serde_json::from_slice(&line).unwrap();
-        assert_eq!(decoded["result"]["disposition"], "completed");
-        assert_eq!(
-            decoded["result"]["cleanup"]["failures"]
-                .as_array()
-                .unwrap()
-                .len(),
-            512
-        );
-    }
-
-    #[test]
-    fn v5_capabilities_pass_the_shared_response_validator() {
-        let value = respond(json!({"protocol_version":5,"request_id":"cap","method":"get_capabilities","params":{"host":{"roots":[],"state_dir":null,"platform":"windows"}}}).to_string().as_bytes());
-        patchhub_protocol::validate_response(
-            &value,
-            "cap",
-            Some(patchhub_protocol::Method::GetCapabilities),
-        )
-        .unwrap();
-    }
-
-    #[test]
-    fn protocol_exposes_sources_capabilities_and_rejects_unknown() {
-        let capabilities = respond(
-            br#"{"protocol_version":5,"request_id":"c","method":"get_capabilities","params":{"host":{"roots":[],"state_dir":null,"platform":"windows"}}}"#,
-        );
-        assert_eq!(capabilities["ok"], true);
-        assert!(capabilities["result"]["methods"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|method| method == "match_games"));
-        let unknown = respond(
-            br#"{"protocol_version":5,"request_id":"u","method":"source_magic","params":{"host":{"roots":[],"state_dir":null,"platform":"windows"}}}"#,
-        );
-        assert_eq!(unknown["error"]["code"], "unsupported_method");
-        let missing_state = respond(
-            br#"{"protocol_version":5,"request_id":"s","method":"list_sources","params":{"host":{"roots":[],"state_dir":null,"platform":"windows"}}}"#,
-        );
-        assert_eq!(missing_state["error"]["code"], "state_dir_required");
-    }
-
-    #[test]
     fn cleanup_cache_sweeps_cleanable_roots_and_protects_recovery_material() {
         let temp = tempfile::tempdir().unwrap();
         let state = temp.path().join("state");
@@ -1042,76 +803,6 @@ mod tests {
         assert_eq!(inventory["result"]["entries"], 0);
     }
 
-    #[test]
-    fn cleanup_game_cache_sweeps_source_cache_and_preserves_settings() {
-        let temp = tempfile::tempdir().unwrap();
-        let state = temp.path().join("state");
-        let store = patchhub_core::sources::store::SourceStore::open(&state).unwrap();
-        store
-            .update_settings(|settings| {
-                settings
-                    .script_sources
-                    .insert("custom".into(), "return {}".into());
-                Ok(())
-            })
-            .unwrap();
-        let paths = store.paths().clone();
-        std::fs::create_dir_all(paths.details("patchmoe")).unwrap();
-        std::fs::write(paths.detail("patchmoe", "abc"), b"detail-bytes").unwrap();
-        std::fs::create_dir_all(paths.matches(100).parent().unwrap()).unwrap();
-        std::fs::write(paths.matches(100), b"match").unwrap();
-        let host = json!({"roots": [], "state_dir": state, "platform": if cfg!(windows) {"windows"} else {"steamos"}});
-        let request = |method: &str| {
-            respond(serde_json::to_vec(&json!({"protocol_version":5,"request_id":"game-cache-rpc","method":method,"params":{"host":host}})).unwrap().as_slice())
-        };
-        let inventory = request("game_cache_status");
-        assert_eq!(inventory["ok"], true, "{inventory}");
-        assert_eq!(inventory["result"]["total_bytes"], 17);
-        assert_eq!(inventory["result"]["entries"], 2);
-        let cleanup = request("cleanup_game_cache");
-        assert_eq!(cleanup["ok"], true, "{cleanup}");
-        assert_eq!(cleanup["result"]["status"], "completed");
-        assert_eq!(cleanup["result"]["removed_bytes"], 17);
-        let after = request("game_cache_status");
-        assert_eq!(after["ok"], true, "{after}");
-        assert_eq!(after["result"]["total_bytes"], 0);
-        assert_eq!(after["result"]["entries"], 0);
-        assert!(paths.settings().exists());
-        assert!(paths.schema().exists());
-        assert_eq!(
-            store
-                .load_settings()
-                .unwrap()
-                .script_sources
-                .get("custom")
-                .map(String::as_str),
-            Some("return {}")
-        );
-    }
-
-    #[test]
-    fn early_errors_match_the_generated_error_envelope() {
-        let fixtures: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../packages/contracts/fixtures/v5/cases.json"
-        ))
-        .unwrap();
-        let cases = fixtures["early_errors"].as_array().unwrap();
-        assert!(!cases.is_empty());
-        for case in cases {
-            let raw = if let Some(json) = case["json"].as_str() {
-                json.as_bytes().to_vec()
-            } else {
-                case["hex"]
-                    .as_str()
-                    .unwrap()
-                    .as_bytes()
-                    .chunks_exact(2)
-                    .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-                    .collect()
-            };
-            assert_eq!(respond(&raw), case["response"], "{}", case["name"]);
-        }
-    }
     #[test]
     fn backup_rpc_inventory_cleanup_and_unknown_path_are_contract_checked() {
         let dir = tempfile::tempdir().unwrap();

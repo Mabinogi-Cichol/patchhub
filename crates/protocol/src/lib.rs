@@ -64,121 +64,100 @@ impl From<DomainError> for ProtocolError {
 pub fn validate_id(s: &str, max: usize) -> bool {
     !s.is_empty() && s.len() <= max && !s.chars().any(char::is_control)
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum Method {
-    GetCapabilities,
-    Scan,
-    SteamLibraryArtwork,
-    ProjectInstances,
-    Preview,
-    InstallPatch,
-    ListTransactions,
-    Recover,
-    DiscardPlan,
-    CleanupCache,
-    CacheStatus,
-    GameCacheStatus,
-    CleanupGameCache,
-    BackupStatus,
-    CleanupBackups,
-    ListSources,
-    SourceUpdateTargets,
-    ListGameSources,
-    SetSourceEnabled,
-    SetSourceName,
-    SetGameSource,
-    ImportScriptSource,
-    GetScriptSource,
-    GetScriptSourcePrompt,
-    SetSourceUpdateInterval,
-    UpdateSource,
-    MatchGames,
-    RematchGame,
-    RemoveSource,
+// Keep the ordered wire method, input type and result schema in one place.
+macro_rules! methods {
+    (
+        general { $($name:ident($params:ident) => $wire:literal, $result:ident;)* }
+        sources { $($source:ident($source_params:ident) => $source_wire:literal, $source_result:ident;)* }
+    ) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+        #[serde(rename_all = "snake_case")]
+        pub enum Method { $($name,)* $($source,)* }
+
+        pub const ALL_METHODS: [Method; 29] = [$(Method::$name,)* $(Method::$source,)*];
+        pub const METHODS: [&str; 29] = [$($wire,)* $($source_wire,)*];
+        pub const SOURCE_METHODS: [&str; 14] = [$($source_wire,)*];
+
+        #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
+        #[serde(tag = "method", content = "params", rename_all = "snake_case")]
+        pub enum RequestParams { $($name($params),)* $($source($source_params),)* }
+
+        impl Method {
+            pub fn as_str(self) -> &'static str {
+                match self { $(Self::$name => $wire,)* $(Self::$source => $source_wire,)* }
+            }
+
+            fn decode_result(self, value: &Value) -> Result<(), ProtocolError> {
+                match self {
+                    $(Self::$name => decode_result::<$result>(value),)*
+                    $(Self::$source => decode_result::<$source_result>(value),)*
+                }
+            }
+
+            fn params_schema_name(self) -> &'static str {
+                match self {
+                    $(Self::$name => stringify!($params),)*
+                    $(Self::$source => stringify!($source_params),)*
+                }
+            }
+        }
+
+        impl RequestParams {
+            pub fn host(&self) -> &HostInputs {
+                match self { $(Self::$name(p) => &p.host,)* $(Self::$source(p) => &p.host,)* }
+            }
+        }
+
+        pub fn result_schema_name(method: Method) -> &'static str {
+            match method {
+                $(Method::$name => stringify!($result),)*
+                $(Method::$source => stringify!($source_result),)*
+            }
+        }
+    };
 }
-pub const ALL_METHODS: [Method; 29] = [
-    Method::GetCapabilities,
-    Method::Scan,
-    Method::SteamLibraryArtwork,
-    Method::ProjectInstances,
-    Method::Preview,
-    Method::InstallPatch,
-    Method::ListTransactions,
-    Method::Recover,
-    Method::DiscardPlan,
-    Method::CleanupCache,
-    Method::CacheStatus,
-    Method::GameCacheStatus,
-    Method::CleanupGameCache,
-    Method::BackupStatus,
-    Method::CleanupBackups,
-    Method::ListSources,
-    Method::SourceUpdateTargets,
-    Method::ListGameSources,
-    Method::SetSourceEnabled,
-    Method::SetSourceName,
-    Method::SetGameSource,
-    Method::ImportScriptSource,
-    Method::GetScriptSource,
-    Method::GetScriptSourcePrompt,
-    Method::SetSourceUpdateInterval,
-    Method::UpdateSource,
-    Method::MatchGames,
-    Method::RematchGame,
-    Method::RemoveSource,
-];
-pub const METHODS: [&str; 29] = [
-    "get_capabilities",
-    "scan",
-    "steam_library_artwork",
-    "project_instances",
-    "preview",
-    "install_patch",
-    "list_transactions",
-    "recover",
-    "discard_plan",
-    "cleanup_cache",
-    "cache_status",
-    "game_cache_status",
-    "cleanup_game_cache",
-    "backup_status",
-    "cleanup_backups",
-    "list_sources",
-    "source_update_targets",
-    "list_game_sources",
-    "set_source_enabled",
-    "set_source_name",
-    "set_game_source",
-    "import_script_source",
-    "get_script_source",
-    "get_script_source_prompt",
-    "set_source_update_interval",
-    "update_source",
-    "match_games",
-    "rematch_game",
-    "remove_source",
-];
-pub const SOURCE_METHODS: [&str; 14] = [
-    "list_sources",
-    "source_update_targets",
-    "list_game_sources",
-    "set_source_enabled",
-    "set_source_name",
-    "set_game_source",
-    "import_script_source",
-    "get_script_source",
-    "get_script_source_prompt",
-    "set_source_update_interval",
-    "update_source",
-    "match_games",
-    "rematch_game",
-    "remove_source",
-];
-impl Method {
-    pub fn as_str(self) -> &'static str {
-        METHODS[ALL_METHODS.iter().position(|m| *m == self).unwrap()]
+
+type Transactions = Vec<Transaction>;
+type TransactionRecords = Vec<TransactionRecord>;
+type GameSources = Vec<GameSourceSummary>;
+
+methods! {
+    general {
+        GetCapabilities(HostParams) => "get_capabilities", Capabilities;
+        Scan(HostParams) => "scan", ScanReport;
+        SteamLibraryArtwork(SteamLibraryArtworkParams) => "steam_library_artwork", SteamLibraryArtworkResult;
+        ProjectInstances(ProjectInstancesParams) => "project_instances", ProjectInstancesResult;
+        Preview(PreviewParams) => "preview", PreviewReport;
+        InstallPatch(InstallPatchParams) => "install_patch", InstallerOutcome;
+        ListTransactions(HostParams) => "list_transactions", TransactionRecords;
+        Recover(HostParams) => "recover", Transactions;
+        DiscardPlan(DiscardPlanParams) => "discard_plan", Transaction;
+        CleanupCache(HostParams) => "cleanup_cache", CleanupResult;
+        CacheStatus(HostParams) => "cache_status", CacheInventory;
+        GameCacheStatus(HostParams) => "game_cache_status", CacheInventory;
+        CleanupGameCache(HostParams) => "cleanup_game_cache", CleanupResult;
+        BackupStatus(HostParams) => "backup_status", BackupInventory;
+        CleanupBackups(HostParams) => "cleanup_backups", BackupCleanupResult;
     }
+    sources {
+        ListSources(HostParams) => "list_sources", SourceListSnapshot;
+        SourceUpdateTargets(SourceUpdateTargetsParams) => "source_update_targets", SourceUpdateTargetsResult;
+        ListGameSources(ListGameSourcesParams) => "list_game_sources", GameSources;
+        SetSourceEnabled(SetSourceEnabledParams) => "set_source_enabled", SourceEnabledResult;
+        SetSourceName(SetSourceNameParams) => "set_source_name", SourceNameResult;
+        SetGameSource(SetGameSourceParams) => "set_game_source", GameSourceResult;
+        ImportScriptSource(ImportScriptSourceParams) => "import_script_source", AddSourceResult;
+        GetScriptSource(GetScriptSourceParams) => "get_script_source", ScriptSourceDocument;
+        GetScriptSourcePrompt(HostParams) => "get_script_source_prompt", ScriptSourcePromptResult;
+        SetSourceUpdateInterval(SetSourceUpdateIntervalParams) => "set_source_update_interval", SetSourceIntervalResult;
+        UpdateSource(UpdateSourceParams) => "update_source", SourceUpdateResult;
+        MatchGames(MatchGamesParams) => "match_games", MatchGamesResult;
+        RematchGame(RematchGameParams) => "rematch_game", MatchGamesResult;
+        RemoveSource(RemoveSourceParams) => "remove_source", SourceRemovedResult;
+    }
+}
+
+impl Method {
     pub fn is_task(self) -> bool {
         matches!(
             self,
@@ -215,73 +194,7 @@ params!(UpdateSourceParams{pub source_id:String,#[serde(default)]#[ts(as="Option
 params!(MatchGamesParams{#[serde(default)]#[ts(as="Option<Vec<String>>", optional)]pub instances:Vec<String>,#[serde(default)]#[ts(as="Option<Vec<String>>", optional)]pub name_hints:Vec<String>,#[serde(default)]#[ts(as="Option<bool>", optional)]pub force_details:bool,});
 params!(RematchGameParams{#[ts(optional = nullable)]pub instance_id:Option<String>,#[ts(optional = nullable)]pub appid:Option<u32>,#[serde(default)]#[ts(as="Option<Vec<String>>", optional)]pub name_hints:Vec<String>,});
 params!(RemoveSourceParams{pub source_id:String,});
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
-#[serde(tag = "method", content = "params", rename_all = "snake_case")]
-pub enum RequestParams {
-    GetCapabilities(HostParams),
-    Scan(HostParams),
-    SteamLibraryArtwork(SteamLibraryArtworkParams),
-    ProjectInstances(ProjectInstancesParams),
-    Preview(PreviewParams),
-    InstallPatch(InstallPatchParams),
-    ListTransactions(HostParams),
-    Recover(HostParams),
-    DiscardPlan(DiscardPlanParams),
-    CleanupCache(HostParams),
-    CacheStatus(HostParams),
-    GameCacheStatus(HostParams),
-    CleanupGameCache(HostParams),
-    BackupStatus(HostParams),
-    CleanupBackups(HostParams),
-    ListSources(HostParams),
-    SourceUpdateTargets(SourceUpdateTargetsParams),
-    ListGameSources(ListGameSourcesParams),
-    SetSourceEnabled(SetSourceEnabledParams),
-    SetSourceName(SetSourceNameParams),
-    SetGameSource(SetGameSourceParams),
-    ImportScriptSource(ImportScriptSourceParams),
-    GetScriptSource(GetScriptSourceParams),
-    GetScriptSourcePrompt(HostParams),
-    SetSourceUpdateInterval(SetSourceUpdateIntervalParams),
-    UpdateSource(UpdateSourceParams),
-    MatchGames(MatchGamesParams),
-    RematchGame(RematchGameParams),
-    RemoveSource(RemoveSourceParams),
-}
 impl RequestParams {
-    pub fn host(&self) -> &HostInputs {
-        match self {
-            Self::GetCapabilities(p)
-            | Self::Scan(p)
-            | Self::ListTransactions(p)
-            | Self::Recover(p)
-            | Self::CleanupCache(p)
-            | Self::CacheStatus(p)
-            | Self::GameCacheStatus(p)
-            | Self::CleanupGameCache(p)
-            | Self::BackupStatus(p)
-            | Self::CleanupBackups(p)
-            | Self::ListSources(p)
-            | Self::GetScriptSourcePrompt(p) => &p.host,
-            Self::SteamLibraryArtwork(p) => &p.host,
-            Self::ProjectInstances(p) => &p.host,
-            Self::Preview(p) => &p.host,
-            Self::InstallPatch(p) => &p.host,
-            Self::DiscardPlan(p) => &p.host,
-            Self::SourceUpdateTargets(p) => &p.host,
-            Self::ListGameSources(p) => &p.host,
-            Self::SetSourceEnabled(p) => &p.host,
-            Self::SetSourceName(p) => &p.host,
-            Self::SetGameSource(p) => &p.host,
-            Self::ImportScriptSource(p) => &p.host,
-            Self::GetScriptSource(p) => &p.host,
-            Self::SetSourceUpdateInterval(p) => &p.host,
-            Self::UpdateSource(p) => &p.host,
-            Self::MatchGames(p) => &p.host,
-            Self::RematchGame(p) => &p.host,
-            Self::RemoveSource(p) => &p.host,
-        }
-    }
     pub fn params_value(&self) -> Value {
         serde_json::to_value(self).unwrap()["params"].clone()
     }
@@ -779,18 +692,28 @@ pub enum Response {
     Success(Box<SuccessResponse>),
     Error(ErrorResponse),
 }
-pub fn validate_response(
-    v: &Value,
-    request_id: &str,
-    method: Option<Method>,
-) -> Result<(), ProtocolError> {
+fn validate_output_header(v: &Value, request_id: &str) -> Result<(), ProtocolError> {
     if v["protocol_version"].as_u64() != Some(PROTOCOL_VERSION as u64) {
         return Err(ProtocolError::code("unsupported_protocol"));
     }
     if v["request_id"].as_str() != Some(request_id) || !validate_id(request_id, 128) {
         return Err(ProtocolError::code("invalid_core_response"));
     }
-    validate_bounds(v)?;
+    validate_bounds(v)
+}
+
+fn decode_result<T: serde::de::DeserializeOwned>(value: &Value) -> Result<(), ProtocolError> {
+    serde_json::from_value::<T>(value.clone())
+        .map(drop)
+        .map_err(|_| ProtocolError::code("invalid_core_response"))
+}
+
+pub fn validate_response(
+    v: &Value,
+    request_id: &str,
+    method: Option<Method>,
+) -> Result<(), ProtocolError> {
+    validate_output_header(v, request_id)?;
     let obj = v
         .as_object()
         .ok_or_else(|| ProtocolError::code("invalid_core_response"))?;
@@ -802,9 +725,7 @@ pub fn validate_response(
         if !matches_schema(v, &schema["$defs"]["ErrorResponse"], schema) {
             return Err(ProtocolError::code("invalid_core_response"));
         }
-        serde_json::from_value::<ErrorResponse>(v.clone())
-            .map_err(|_| ProtocolError::code("invalid_core_response"))?;
-        return Ok(());
+        return decode_result::<ErrorResponse>(v);
     }
     if v["ok"].as_bool() != Some(true) || v.get("error").is_some() {
         return Err(ProtocolError::code("invalid_core_response"));
@@ -812,142 +733,25 @@ pub fn validate_response(
     let r = v
         .get("result")
         .ok_or_else(|| ProtocolError::code("invalid_core_response"))?;
+    if method == Some(Method::GetCapabilities) {
+        return validate_capabilities(r).map(drop);
+    }
     let schema = output_schema();
     let name = method.map(result_schema_name).unwrap_or("MethodResult");
-    if method != Some(Method::GetCapabilities) && !matches_schema(r, &schema["$defs"][name], schema)
-    {
+    if !matches_schema(r, &schema["$defs"][name], schema) {
         return Err(ProtocolError::code("invalid_core_response"));
     }
-    macro_rules! check {
-        ($t:ty) => {
-            serde_json::from_value::<$t>(r.clone())
-                .map_err(|_| ProtocolError::code("invalid_core_response"))?;
-        };
-    }
+    let Some(method) = method else {
+        return decode_result::<MethodResult>(r);
+    };
+    method.decode_result(r)?;
     match method {
-        Some(Method::GetCapabilities) => {
-            validate_capabilities(r)?;
-        }
-        Some(Method::Scan) => {
-            check!(ScanReport);
-            validate_projection(r)?;
-        }
-        Some(Method::SteamLibraryArtwork) => {
-            check!(SteamLibraryArtworkResult);
-        }
-        Some(Method::ProjectInstances) => {
-            check!(ProjectInstancesResult);
-        }
-        Some(Method::Preview) => {
-            required_fields(
-                r,
-                &[
-                    "instance_id",
-                    "release_id",
-                    "selection_id",
-                    "executable",
-                    "blockers",
-                    "changes",
-                    "diagnostics",
-                ],
-            )?;
-            check!(PreviewReport);
-            for c in r["changes"].as_array().unwrap() {
-                required_fields(c, &["path", "action", "baseline_matches", "actual_sha256"])?;
-            }
-        }
-        Some(Method::InstallPatch) => {
-            required_fields(
-                r,
-                &[
-                    "transaction_id",
-                    "plan_id",
-                    "instance_id",
-                    "selection_id",
-                    "content_id",
-                    "release_id",
-                    "state",
-                    "error",
-                    "created_at",
-                    "updated_at",
-                    "has_replacements",
-                    "disposition",
-                    "cause",
-                    "recovery",
-                    "cleanup",
-                ],
-            )?;
-            check!(InstallerOutcome);
-            validate_outcome(r)?;
-        }
-        Some(Method::ListTransactions) => {
-            check!(Vec<TransactionRecord>);
-            validate_transactions(r)?;
-        }
-        Some(Method::Recover) => {
-            check!(Vec<Transaction>);
-            validate_transactions(r)?;
-        }
-        Some(Method::DiscardPlan) => {
-            check!(Transaction);
-            validate_transaction(r)?;
-        }
-        Some(Method::CacheStatus | Method::GameCacheStatus) => {
-            check!(CacheInventory);
-        }
-        Some(Method::BackupStatus) => {
-            check!(BackupInventory);
-        }
-        Some(Method::CleanupBackups) => {
-            check!(BackupCleanupResult);
-        }
-        Some(Method::CleanupCache | Method::CleanupGameCache) => {
-            check!(CleanupResult);
-        }
-        Some(Method::ListSources) => {
-            check!(SourceListSnapshot);
-        }
-        Some(Method::SourceUpdateTargets) => {
-            check!(SourceUpdateTargetsResult);
-        }
-        Some(Method::ListGameSources) => {
-            check!(Vec<GameSourceSummary>);
-        }
-        Some(Method::SetSourceEnabled) => {
-            check!(SourceEnabledResult);
-        }
-        Some(Method::SetSourceName) => {
-            check!(SourceNameResult);
-        }
-        Some(Method::SetGameSource) => {
-            check!(GameSourceResult);
-        }
-        Some(Method::ImportScriptSource) => {
-            check!(AddSourceResult);
-        }
-        Some(Method::GetScriptSource) => {
-            check!(ScriptSourceDocument);
-        }
-        Some(Method::GetScriptSourcePrompt) => {
-            check!(ScriptSourcePromptResult);
-        }
-        Some(Method::SetSourceUpdateInterval) => {
-            check!(SetSourceIntervalResult);
-        }
-        Some(Method::UpdateSource) => {
-            check!(SourceUpdateResult);
-        }
-        Some(Method::MatchGames | Method::RematchGame) => {
-            check!(MatchGamesResult);
-        }
-        Some(Method::RemoveSource) => {
-            check!(SourceRemovedResult);
-        }
-        None => {
-            check!(MethodResult);
-        }
+        Method::Scan => validate_projection(r),
+        Method::InstallPatch => validate_outcome(r),
+        Method::ListTransactions | Method::Recover => validate_transactions(r),
+        Method::DiscardPlan => validate_transaction(r),
+        _ => Ok(()),
     }
-    Ok(())
 }
 fn validate_transactions(v: &Value) -> Result<(), ProtocolError> {
     for t in v
@@ -1241,77 +1045,7 @@ impl Event {
     }
 }
 pub fn validate_event(v: &Value, request_id: &str) -> Result<Event, ProtocolError> {
-    if v["protocol_version"].as_u64() != Some(PROTOCOL_VERSION as u64) {
-        return Err(ProtocolError::code("unsupported_protocol"));
-    }
-    if v["request_id"].as_str() != Some(request_id) || !validate_id(request_id, 128) {
-        return Err(ProtocolError::code("invalid_core_response"));
-    }
-    validate_bounds(v)?;
-    let required = match v["event"].as_str() {
-        Some("install_progress") => &[
-            "event",
-            "protocol_version",
-            "request_id",
-            "sequence",
-            "instance_id",
-            "selection_id",
-            "stage",
-            "substage",
-            "bytes_done",
-            "total_bytes",
-            "files_done",
-            "total_files",
-            "current_file",
-            "archive_bytes",
-        ][..],
-        Some("source_progress") => &[
-            "event",
-            "protocol_version",
-            "request_id",
-            "sequence",
-            "source_id",
-            "phase",
-            "completed",
-            "total",
-            "running",
-            "settings_revision",
-        ][..],
-        Some("source_update") => &[
-            "event",
-            "protocol_version",
-            "request_id",
-            "sequence",
-            "source_id",
-            "settings_revision",
-            "status",
-        ][..],
-        Some("match_progress") => &[
-            "event",
-            "protocol_version",
-            "request_id",
-            "sequence",
-            "phase",
-            "completed",
-            "total",
-            "running",
-            "settings_revision",
-        ][..],
-        Some("match_update") => &[
-            "event",
-            "protocol_version",
-            "request_id",
-            "sequence",
-            "instance_id",
-            "appid",
-            "status",
-            "candidates",
-            "diagnostics",
-            "settings_revision",
-        ][..],
-        _ => return Err(ProtocolError::code("invalid_core_response")),
-    };
-    required_fields(v, required)?;
+    validate_output_header(v, request_id)?;
     let schema = output_schema();
     if !matches_schema(v, &schema["$defs"]["Event"], schema) {
         return Err(ProtocolError::code("invalid_core_response"));
@@ -1479,27 +1213,7 @@ pub fn schema() -> Value {
     defs.get_mut("PreviewReport").unwrap()["properties"]["executable"] =
         serde_json::json!({"const":false});
     let variants: Vec<Value> = ALL_METHODS.iter().map(|method| {
-        let name = match method {
-            Method::GetCapabilities | Method::Scan | Method::ListTransactions | Method::Recover
-                | Method::CleanupCache | Method::CacheStatus | Method::GameCacheStatus | Method::CleanupGameCache | Method::BackupStatus | Method::CleanupBackups | Method::ListSources | Method::GetScriptSourcePrompt => "HostParams",
-            Method::SteamLibraryArtwork => "SteamLibraryArtworkParams",
-            Method::Preview => "PreviewParams",
-            Method::InstallPatch => "InstallPatchParams",
-            Method::DiscardPlan => "DiscardPlanParams",
-            Method::ProjectInstances => "ProjectInstancesParams",
-            Method::SourceUpdateTargets => "SourceUpdateTargetsParams",
-            Method::ListGameSources => "ListGameSourcesParams",
-            Method::SetSourceEnabled => "SetSourceEnabledParams",
-            Method::SetSourceName => "SetSourceNameParams",
-            Method::SetGameSource => "SetGameSourceParams",
-            Method::ImportScriptSource => "ImportScriptSourceParams",
-            Method::GetScriptSource => "GetScriptSourceParams",
-            Method::SetSourceUpdateInterval => "SetSourceUpdateIntervalParams",
-            Method::UpdateSource => "UpdateSourceParams",
-            Method::MatchGames => "MatchGamesParams",
-            Method::RematchGame => "RematchGameParams",
-            Method::RemoveSource => "RemoveSourceParams",
-        };
+        let name = method.params_schema_name();
         serde_json::json!({"type":"object","additionalProperties":false,"required":["protocol_version","request_id","method","params"],"properties":{"protocol_version":{"const":PROTOCOL_VERSION},"request_id":{"type":"string"},"method":{"const":method.as_str()},"params":{"$ref":format!("#/$defs/{name}")}}})
     }).collect();
     defs.insert("Request".to_owned(), serde_json::json!({"oneOf":variants}));
@@ -1525,13 +1239,6 @@ pub fn schema() -> Value {
 }
 
 pub mod fixtures;
-
-fn required_fields(v: &Value, fields: &[&str]) -> Result<(), ProtocolError> {
-    if !fields.iter().all(|k| v.get(*k).is_some()) {
-        return Err(ProtocolError::code("invalid_core_response"));
-    }
-    Ok(())
-}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, TS)]
 #[serde(rename_all = "snake_case")]
@@ -1643,36 +1350,6 @@ impl<'de> Deserialize<'de> for StrictValue {
     }
 }
 
-pub fn result_schema_name(method: Method) -> &'static str {
-    match method {
-        Method::GetCapabilities => "Capabilities",
-        Method::Scan => "ScanReport",
-        Method::SteamLibraryArtwork => "SteamLibraryArtworkResult",
-        Method::ProjectInstances => "ProjectInstancesResult",
-        Method::Preview => "PreviewReport",
-        Method::InstallPatch => "InstallerOutcome",
-        Method::ListTransactions => "TransactionRecords",
-        Method::Recover => "Transactions",
-        Method::DiscardPlan => "Transaction",
-        Method::CleanupCache | Method::CleanupGameCache => "CleanupResult",
-        Method::CacheStatus | Method::GameCacheStatus => "CacheInventory",
-        Method::BackupStatus => "BackupInventory",
-        Method::CleanupBackups => "BackupCleanupResult",
-        Method::ListSources => "SourceListSnapshot",
-        Method::SourceUpdateTargets => "SourceUpdateTargetsResult",
-        Method::ListGameSources => "GameSources",
-        Method::SetSourceEnabled => "SourceEnabledResult",
-        Method::SetSourceName => "SourceNameResult",
-        Method::SetGameSource => "GameSourceResult",
-        Method::ImportScriptSource => "AddSourceResult",
-        Method::GetScriptSource => "ScriptSourceDocument",
-        Method::GetScriptSourcePrompt => "ScriptSourcePromptResult",
-        Method::SetSourceUpdateInterval => "SetSourceIntervalResult",
-        Method::UpdateSource => "SourceUpdateResult",
-        Method::MatchGames | Method::RematchGame => "MatchGamesResult",
-        Method::RemoveSource => "SourceRemovedResult",
-    }
-}
 fn output_schema() -> &'static Value {
     static SCHEMA: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
     SCHEMA.get_or_init(schema)

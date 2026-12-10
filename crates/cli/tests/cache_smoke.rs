@@ -22,22 +22,6 @@ fn wire_params(method: &str, mut legacy: Value) -> Value {
                 .unwrap_or(default),
         );
     }
-    let keys: &[&str] = match method {
-        "preview" => &["instance_id", "selection_id"],
-        "install_patch" => &[
-            "instance_id",
-            "selection_id",
-            "operation",
-            "cleanup_policy",
-            "manual_download",
-        ],
-        "import_script_source" => &["source_id", "api_version", "code"],
-        "set_source_enabled" => &["source_id", "enabled"],
-        "update_source" => &["source_id"],
-        "rematch_game" => &["appid"],
-        _ => &[],
-    };
-    object.retain(|key, value| keys.contains(&key.as_str()) && !value.is_null());
     if method == "install_patch" {
         object.entry("operation").or_insert(json!("overwrite"));
         object.entry("cleanup_policy").or_insert(json!("disabled"));
