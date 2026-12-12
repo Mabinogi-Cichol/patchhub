@@ -88,4 +88,10 @@
 - 只读盘点（`gpt-6.2-sol`，`thread_id: 01a26a12-8b75-7160-a7ab-c60511e6ba50`）评估在不触碰功能、契约与等价断言红线的前提下，全仓剩余可安全削减约 1,100–1,900 行（务实下沿约 6.1 万行）。
 - 第 1 批实现（`gpt-6.2-sol`，`thread_id: 01a26a4d-89d3-7960-a3b9-48daded1dc21`）修改 `crates/core` 订阅源测试相关 9 个文件（`test_fixtures.rs`、`http.rs`、`registry.rs`、`store.rs`、`validate.rs`、`adapters/script/tests.rs` 及 `tests/{projection,source_matching,source_update}.rs`），复用 HTTP/回环/索引/规则夹具并将部分等价变体表驱动化，净减 **71 行**（+250 / −321），未改动任何生产代码与对外接口。
 - 复算纯代码总行数：历史含生成物口径 **63,239 行**，设计排除契约生成物口径 **62,907 行**（累计净减 **41,690 行**，降幅 **39.86%**）。
-- 验证：`pwsh -NoProfile -File scripts/cargo.ps1 fmt --all -- --check`、`clippy -p patchhub-core --all-targets -- -D warnings` 与 `test -p patchhub-core`（143 项通过，0 失败，4 项联网测试按原标记忽略）全部通过；`git diff --check` 通过。尚未提交。
+- 验证：`pwsh -NoProfile -File scripts/cargo.ps1 fmt --all -- --check`、`clippy -p patchhub-core --all-targets -- -D warnings` 与 `test -p patchhub-core`（143 项通过，0 失败，4 项联网测试按原标记忽略）全部通过；`git diff --check` 通过。已提交（代码 `ce47e88`、文档 `dd77b63`）。
+
+## 2026-12-12 续推（Codex 第 2 批：Core 生产链路去重）
+
+- 实现（`gpt-6.2-sol`，`thread_id: 01a26a58-e112-7f12-8b93-ff2633716a10`，中途因容量满载断流，由主线补齐格式化与 3 处编译收尾）：改动 `crates/core/src/{lib,projection,sources/{matching,store},installer/{store,orchestrator,service,resolve,exe_resolve}}.rs` 共 9 个文件，抽取共享原子落盘原语、合并 ZIP/EXE 选择解析与 `GameInstall -> GameQuery` 复用并收敛重匹配逻辑，`rustfmt` 后净减 **57 行**（+475 / −532）。
+- 复算纯代码总行数：历史含生成物口径 **63,182 行**，设计排除契约生成物口径 **62,850 行**（累计净减 **41,747 行**，降幅 **39.91%**）。
+- 验证：`pwsh -NoProfile -File scripts/cargo.ps1 fmt --all -- --check`、`clippy --workspace --all-targets -- -D warnings`、`test --workspace` 全绿，`patchhub-contract-gen -- check` 返回 `v5 contracts check: ok`（0 漂移）；`git diff --check` 通过。
