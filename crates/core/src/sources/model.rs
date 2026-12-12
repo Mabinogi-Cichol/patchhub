@@ -48,6 +48,7 @@ pub struct ScriptDescriptor {
     pub sha256: String,
 }
 
+/// Validated canonical rule; host-maintained identity without display name.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 pub struct SourceRule {
@@ -155,21 +156,28 @@ impl SettingsFile {
     }
 }
 
+/// Output-only summary; injected with a flattened [`SourceRule`].
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema, ts_rs::TS, serde::Deserialize)]
 pub struct SourceSummary {
     #[serde(flatten)]
     pub rule: SourceRule,
     pub name: String,
+    /// `"builtin"` (compiled default) or `"added"` (user rule, including one that
+    /// shadows a builtin id).
     pub origin: String,
     pub status: String,
     pub entry_count: u64,
     pub cached_at: Option<u64>,
     pub checked_at: Option<u64>,
+    /// Current published index revision (0 when no index snapshot exists).
     #[ts(type = "number")]
     pub revision: u64,
+    /// Whether the current published index snapshot covers the whole source.
     pub complete: bool,
+    /// Configured automatic update interval in hours (`0` = off).
     #[ts(type = "number")]
     pub interval_hours: u64,
+    /// Next scheduled attempt derived from `checked_at + interval_hours * 3600`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub next_due_at: Option<u64>,
@@ -191,6 +199,7 @@ pub struct GameSourceSummary {
     pub matched: bool,
 }
 
+/// Aggregated discovery state for one game (matches TS `GameDiscovery`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 pub struct GameDiscovery {
@@ -212,6 +221,8 @@ impl GameDiscovery {
     }
 }
 
+/// Output of `matches()`: the matched source entry plus its rule/ release ids
+/// (field names mirror the Python `{**selected, source_id, release_id}` dict).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 pub struct SourceMatch {
@@ -352,23 +363,31 @@ pub struct Provenance {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 pub struct SourceCandidate {
+    /// Host-bound script identity, also binds install selections.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub parser_fingerprint: Option<String>,
+    /// `candidate-[0-9a-f]{24}`.
     pub candidate_id: String,
     pub source_id: String,
+    /// `canonical_url(source_page)`.
     pub source_record_id: String,
+    /// Always present, may be `null`.
     pub game_appid: Option<u32>,
+    /// Always present, may be `null`.
     pub parent_appid: Option<u32>,
     #[serde(default)]
     pub aliases: Vec<String>,
     pub game_title: String,
     pub patch_title: String,
     pub variant: Variant,
+    /// Always present, may be `null`.
     pub requires_dlc: Option<Vec<u32>>,
+    /// Always present, may be `null`.
     pub excludes_dlc: Option<Vec<u32>>,
     #[serde(default)]
     pub platforms: Vec<String>,
+    /// `"adult_content"`.
     pub patch_kind: String,
     #[serde(default)]
     pub languages: Vec<String>,
@@ -390,11 +409,13 @@ pub struct SourceCandidate {
     #[serde(default)]
     pub provenance: Vec<Provenance>,
     pub match_basis: MatchBasis,
+    /// ISO8601 string.
     pub observed_at: String,
     pub cache_status: CacheStatus,
     #[serde(default)]
     pub warnings: Vec<String>,
     pub fingerprint: String,
+    /// Only present after sources.py merges index records.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub related_index_pages: Vec<Provenance>,
 }
@@ -531,6 +552,7 @@ pub struct QueryContext {
     pub generation: Option<u64>,
 }
 
+/// Status of a persisted game match, derived by [`super::r#match::derive_game_status`].
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, ts_rs::TS,
 )]
@@ -707,6 +729,10 @@ pub struct GameMatchRecord {
     pub updated_at: u64,
 }
 
+/// Wire-ready game match result (protocol v5 `GameMatch`, p1-contract §9).
+///
+/// P3 produces this shape; the protocol envelope only references it from P4 on,
+/// so adding the derives here does not change the generated v4 contracts.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 pub struct GameMatch {
