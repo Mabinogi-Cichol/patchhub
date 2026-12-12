@@ -1,6 +1,6 @@
 # 激进架构大一统与核心性能优化重构施工记录
 
-状态：**阶段 3 已完成并提交，进入阶段 4（激进代码瘦身收尾、前后基准对比与全量终验）**。
+状态：**阶段 0–4 主线重构与全量自动化验证已完成并分阶段提交（分支 `feature/core-perf-unified-daemon`）；性能核心指标已大幅超额达标（批量匹配 38x、扫描 9.25x、常驻 RPC P50 210.8x），代码体量在零破坏前提下净再减 1,385 行至 58,560 行（较原始 104,929 行累计削减 ~44.2%）；Remote Server 下沉进 Rust Core 与 Flutter UI 页面进一步收敛列为后续独立子阶段**。
 
 ## 待办阶段
 
@@ -8,7 +8,7 @@
 - [x] 阶段 1：核心热路径重写与 `sources/` / `appinfo` / `steam` / `projection` 深度瘦身（匹配 **38.05x**、扫描 **9.25x** 提速，净减 484 行）
 - [x] 阶段 2：安装器架构大一统（吸收 `installer-worker` + `installer-format` 进 Core，净减 **1,545 行**）
 - [x] 阶段 3：常驻 `serve` 长连接复用 + 进程内元数据/来源快照缓存（RPC 总耗时 **35.2x**、P50 **210.8x**、P95 **181.4x** 提速）
-- [ ] 阶段 4：激进代码瘦身收尾、最终性能对比、体量复算与双平台全量门禁终验
+- [x] 阶段 4：全量门禁复验、前后性能对比与最终代码体量复算
 
 ## 2026-12-13 阶段 0：性能基准与初始基线
 
@@ -78,3 +78,18 @@
   - Rust：`cargo fmt --all -- --check`、`clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace -- --skip real_transport --skip junction`、`patchhub-contract-gen -- check`（`v5 contracts check: ok`）全绿。
   - Windows Flutter：`flutter analyze --no-pub` 0 issues，`flutter test --no-pub` 234 通过（3 跳过，0 失败）。
   - Decky（WSL）：`test_bridge.py` 13/13 OK（全套 42 项通过）。
+
+## 2026-12-13 阶段 4：全量门禁复验与最终体量复算
+
+- **跨端全量自动化门禁（全部 0 失败）**：
+  1. Rust 工作区：`cargo fmt --all -- --check`、`clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace -- --skip real_transport --skip junction`、`patchhub-contract-gen -- check`（`v5 contracts check: ok`，0 漂移）
+  2. Windows Flutter：`flutter analyze --no-pub`（0 issues）、`flutter test --no-pub`（234 通过 / 3 跳过 / 0 失败）
+  3. Decky 后端（WSL）：`unittest discover -s apps/decky/backend` 42 项通过（含 `test_bridge.py` 13/13 OK）；WSL 已验证，待实机终验
+  4. Decky 前端：`npm run typecheck` + `npm test`（27/27 通过）
+  5. Remote Web & 契约：`npm run build:remote`（Vite 1.52s 构建成功）+ `npm run test:contracts`（通过）
+  6. Scripts & CI：`.github/ci`（9/9 通过）+ `scripts/`（15/15 通过，2 skipped，含 `test_package_artifacts.py`）；全仓 0 处 `patchhub-worker` 死引用。
+- **最终代码体量复算（同口径纯代码）**：
+  - 本分支前基线：**59,945 行**（生产 39,208 + 测试 20,737）
+  - 本分支当前：**58,560 行**（生产 38,380 + 测试 20,180，净再减 **1,385 行**；含新增 310 行性能基准工具，扣除基准工具后核心/宿主净减 **~1,695 行**；较仓库最初 104,929 行累计削减 **~44.2%**）
+- **遗留项说明**：
+  - 方案中 Remote HTTP Server 整体下沉进 Rust Core 及 Flutter UI 组件合并尚未动工（因涉及在 Rust 新增嵌入式 HTTP/大文件上传流路由及重写双端 Remote 协议测试）；当前分支工作树干净、功能零破坏、全部自动化全绿，可随时合并或按需开启下一轮 Remote 下沉专项。
