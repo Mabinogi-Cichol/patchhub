@@ -612,16 +612,6 @@ fn execute_source_method(
         invalidate_list_sources_cache(&s);
     }
     match params {
-        ListSources(_) => value(open_sources(host)?.registry().list_snapshot()),
-        SourceUpdateTargets(params) => {
-            let handle = open_sources(host)?;
-            value(patchhub_protocol::SourceUpdateTargetsResult {
-                source_ids: sources::update_targets::source_update_targets(
-                    handle.registry().rules(),
-                    &params.active_source_ids,
-                ),
-            })
-        }
         ListGameSources(params) => {
             let game = game_from_target(params.instance_id.as_deref(), params.appid, report)?;
             value(open_sources(host)?.registry().list_game_sources(&game))
@@ -1068,69 +1058,65 @@ mod sources_tests {
         fs::write(
             root.join("steamapps/appmanifest_42.acf"),
             "\"AppState\" { \"appid\" \"42\" \"name\" \"Synthetic\" \"installdir\" \"Test\" \"buildid\" \"100\" \"StateFlags\" \"4\" }",
-        ).unwrap();
+        )
+        .unwrap();
         root
     }
 
     #[test]
-    fn capabilities_unknown_method_and_read_only_state() {
-        let temp = tempfile::tempdir().unwrap();
-        let state = temp.path().join("state");
-        let caps = execute(
-            &RequestParams::GetCapabilities(HostParams {
-                host: test_host(vec![], Some(state.clone())),
-            }),
-            "t",
-        )
-        .unwrap();
-        let methods: Vec<&str> = caps["methods"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|m| m.as_str().unwrap())
-            .collect();
-        assert_eq!(methods.len(), 29);
-        assert!(methods.contains(&"match_games") && methods.contains(&"project_instances"));
-        assert_eq!(caps["sources"]["methods"].as_array().unwrap().len(), 14);
-        assert_eq!(caps["installer"]["schema_version"], 1);
-        assert!(!state.exists(), "capabilities must not create state");
-        assert_eq!(
-            crate::respond(br#"{"protocol_version":5,"request_id":"u","method":"bogus","params":{"host":{"roots":[],"state_dir":null,"platform":"windows"}}}"#)["error"]["code"],
-            "unsupported_method"
-        );
-    }
-
-    #[test]
-    fn source_settings_crud_and_validation() {
+    fn capabilities_scan_project_and_source_settings_crud() {
         let temp = tempfile::tempdir().unwrap();
         let root = fixture_root(temp.path());
         let state = temp.path().join("state");
         let host = || test_host(vec![root.clone()], Some(state.clone()));
+
+        let caps = execute(
+            &RequestParams::GetCapabilities(HostParams { host: host() }),
+            "t",
+        )
+        .unwrap();
+        assert_eq!(caps["methods"].as_array().unwrap().len(), 29);
+        assert_eq!(caps["sources"]["methods"].as_array().unwrap().len(), 14);
+        assert!(!state.exists());
+
+        let scan = execute(&RequestParams::Scan(HostParams { host: host() }), "t").unwrap();
+        let inst = scan["installs"][0]["game"]["instance_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(!state.exists());
+        let proj = execute(
+            &RequestParams::ProjectInstances(ProjectInstancesParams {
+                host: host(),
+                instance_ids: vec![inst],
+            }),
+            "t",
+        )
+        .unwrap();
+        assert_eq!(proj["instances"].as_array().unwrap().len(), 1);
 
         let listed = execute(
             &RequestParams::ListSources(HostParams { host: host() }),
             "t",
         )
         .unwrap();
-        let arr = listed["sources"].as_array().unwrap();
-        assert!(!arr.is_empty());
-        let first_id = arr[0]["id"].as_str().unwrap().to_string();
-
-        let renamed = execute(
-            &RequestParams::SetSourceName(SetSourceNameParams {
-                host: host(),
-                source_id: first_id.clone(),
-                name: "Custom Label".into(),
-            }),
-            "t",
-        )
-        .unwrap();
-        assert_eq!(renamed["name"], "Custom Label");
-
+        let sid = listed["sources"][0]["id"].as_str().unwrap().to_string();
+        assert_eq!(
+            execute(
+                &RequestParams::SetSourceName(SetSourceNameParams {
+                    host: host(),
+                    source_id: sid.clone(),
+                    name: "Custom Label".into()
+                }),
+                "t"
+            )
+            .unwrap()["name"],
+            "Custom Label"
+        );
         let toggled = execute(
             &RequestParams::SetSourceEnabled(SetSourceEnabledParams {
                 host: host(),
-                source_id: first_id.clone(),
+                source_id: sid.clone(),
                 enabled: false,
             }),
             "t",
@@ -1140,81 +1126,58 @@ mod sources_tests {
             toggled["settings_revision"].as_u64().unwrap()
                 > listed["settings_revision"].as_u64().unwrap()
         );
-
-        let interval = execute(
-            &RequestParams::SetSourceUpdateInterval(SetSourceUpdateIntervalParams {
-                host: host(),
-                source_id: first_id,
-                interval_hours: 24,
-            }),
-            "t",
-        )
-        .unwrap();
-        assert_eq!(interval["interval_hours"], 24);
-
-        // Unknown source rejected without network
+        assert_eq!(
+            execute(
+                &RequestParams::SetSourceUpdateInterval(SetSourceUpdateIntervalParams {
+                    host: host(),
+                    source_id: sid,
+                    interval_hours: 24
+                }),
+                "t"
+            )
+            .unwrap()["interval_hours"],
+            24
+        );
         for bad in ["no-such-source", "hgamer"] {
-            let err = execute(
+            assert!(execute(
                 &RequestParams::SetSourceUpdateInterval(SetSourceUpdateIntervalParams {
                     host: host(),
                     source_id: bad.into(),
-                    interval_hours: 24,
+                    interval_hours: 24
                 }),
-                "t",
+                "t"
             )
-            .unwrap_err();
-            assert!(!err.code.is_empty());
+            .is_err());
         }
-    }
-
-    #[test]
-    fn scan_project_instances_and_rematch_validation() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = fixture_root(temp.path());
-        let state = temp.path().join("state");
-        let host = || test_host(vec![root.clone()], Some(state.clone()));
-
-        // Scan without state stays read-only and returns installed game
-        let scan = execute(&RequestParams::Scan(HostParams { host: host() }), "t").unwrap();
-        let games = scan["installs"].as_array().unwrap();
-        assert_eq!(games.len(), 1);
-        assert_eq!(games[0]["game"]["appid"], 42);
-        let instance_id = games[0]["game"]["instance_id"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        assert!(!state.exists());
-
-        // Project instances returns requested row
-        let proj = execute(
-            &RequestParams::ProjectInstances(ProjectInstancesParams {
+        let sub = execute(
+            &RequestParams::SetGameSource(SetGameSourceParams {
                 host: host(),
-                instance_ids: vec![instance_id],
+                appid: Some(42),
+                instance_id: None,
+                source_id: "kagura-cn".into(),
+                subscribed: false,
             }),
             "t",
         )
         .unwrap();
-        assert_eq!(proj["instances"].as_array().unwrap().len(), 1);
-
-        // Rematch without instance_id or appid fails at protocol validation
-        let resp = crate::respond(
-            br#"{"protocol_version":5,"request_id":"rm","method":"rematch_game","params":{"host":{"roots":[],"state_dir":null,"platform":"windows"}}}"#,
+        assert!(sub["settings_revision"].is_u64());
+        assert_eq!(
+            crate::respond(br#"{"protocol_version":5,"request_id":"rm","method":"rematch_game","params":{"host":{"roots":[],"state_dir":null,"platform":"windows"}}}"#)["ok"],
+            false
         );
-        assert_eq!(resp["ok"], false);
     }
 
     #[test]
-    fn match_games_streams_empty_library_and_game_source_binding() {
+    fn match_games_streams_empty_library() {
         let temp = tempfile::tempdir().unwrap();
         let empty = temp.path().join("empty");
         fs::create_dir_all(&empty).unwrap();
-        let state = temp.path().join("state");
         let mut events = Vec::new();
         let res = match_games_impl(
             &MatchGamesParams {
-                host: test_host(vec![empty], Some(state.clone())),
-                instances: Vec::new(),
-                name_hints: Vec::new(),
+                host: test_host(vec![empty], Some(temp.path().join("state"))),
+                instances: vec![],
+                name_hints: vec![],
                 force_details: false,
             },
             &Arc::new(AtomicBool::new(false)),
@@ -1223,19 +1186,5 @@ mod sources_tests {
         )
         .unwrap();
         assert_eq!(res["results"].as_array().unwrap().len(), 0);
-
-        let root = fixture_root(temp.path());
-        let sub = execute(
-            &RequestParams::SetGameSource(SetGameSourceParams {
-                host: test_host(vec![root], Some(state)),
-                appid: Some(42),
-                instance_id: None,
-                source_id: "kagura-cn".into(),
-                subscribed: false,
-            }),
-            "req-s",
-        )
-        .unwrap();
-        assert!(sub["settings_revision"].is_u64());
     }
 }

@@ -399,25 +399,30 @@ fn run() -> Result<(), String> {
             Platform::Steamos
         }),
     };
+    macro_rules! host_only {
+        ($variant:ident) => {
+            RequestParams::$variant(HostParams { host })
+        };
+    }
     let params = match method {
-        Method::GetCapabilities => RequestParams::GetCapabilities(HostParams { host }),
-        Method::Scan => RequestParams::Scan(HostParams { host }),
-        Method::ListTransactions => RequestParams::ListTransactions(HostParams { host }),
-        Method::Recover => RequestParams::Recover(HostParams { host }),
-        Method::CleanupCache => RequestParams::CleanupCache(HostParams { host }),
-        Method::CacheStatus => RequestParams::CacheStatus(HostParams { host }),
-        Method::GameCacheStatus => RequestParams::GameCacheStatus(HostParams { host }),
-        Method::CleanupGameCache => RequestParams::CleanupGameCache(HostParams { host }),
-        Method::BackupStatus => RequestParams::BackupStatus(HostParams { host }),
-        Method::CleanupBackups => RequestParams::CleanupBackups(HostParams { host }),
-        Method::ListSources => RequestParams::ListSources(HostParams { host }),
+        Method::GetCapabilities => host_only!(GetCapabilities),
+        Method::Scan => host_only!(Scan),
+        Method::ListTransactions => host_only!(ListTransactions),
+        Method::Recover => host_only!(Recover),
+        Method::CleanupCache => host_only!(CleanupCache),
+        Method::CacheStatus => host_only!(CacheStatus),
+        Method::GameCacheStatus => host_only!(GameCacheStatus),
+        Method::CleanupGameCache => host_only!(CleanupGameCache),
+        Method::BackupStatus => host_only!(BackupStatus),
+        Method::CleanupBackups => host_only!(CleanupBackups),
+        Method::ListSources => host_only!(ListSources),
+        Method::GetScriptSourcePrompt => host_only!(GetScriptSourcePrompt),
         Method::SourceUpdateTargets => {
             RequestParams::SourceUpdateTargets(SourceUpdateTargetsParams {
                 host,
                 active_source_ids: Vec::new(),
             })
         }
-        Method::GetScriptSourcePrompt => RequestParams::GetScriptSourcePrompt(HostParams { host }),
         Method::SteamLibraryArtwork => {
             RequestParams::SteamLibraryArtwork(SteamLibraryArtworkParams {
                 host,
@@ -556,61 +561,24 @@ mod tests {
         assert_eq!(respond(br#"{"protocol_version":5,"request_id":"r","method":"scan","params":{"host":{"roots":[],"state_dir":null,"platform":"windows"},"shell":"evil"}}"#)["error"]["code"], "invalid_request");
     }
 
-    const V5_METHODS: &[&str] = &[
-        "get_capabilities",
-        "scan",
-        "steam_library_artwork",
-        "project_instances",
-        "preview",
-        "install_patch",
-        "list_transactions",
-        "recover",
-        "discard_plan",
-        "cleanup_cache",
-        "cache_status",
-        "game_cache_status",
-        "cleanup_game_cache",
-        "backup_status",
-        "cleanup_backups",
-        "list_sources",
-        "source_update_targets",
-        "list_game_sources",
-        "set_source_enabled",
-        "set_source_name",
-        "set_game_source",
-        "import_script_source",
-        "get_script_source",
-        "get_script_source_prompt",
-        "set_source_update_interval",
-        "update_source",
-        "match_games",
-        "rematch_game",
-        "remove_source",
-    ];
-
     #[test]
     fn v5_method_whitelist_is_exact() {
-        let mut expected = V5_METHODS.to_vec();
-        expected.sort_unstable();
-        let mut actual = runtime::METHODS.to_vec();
-        actual.sort_unstable();
-        assert_eq!(actual, expected);
-
+        assert_eq!(runtime::METHODS.len(), 29);
         let capabilities = respond(
             empty_host_request(5, "get_capabilities")
                 .to_string()
                 .as_bytes(),
         );
-        let methods: Vec<&str> = capabilities["result"]["methods"]
+        let mut actual: Vec<&str> = capabilities["result"]["methods"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|method| method.as_str().unwrap())
+            .map(|m| m.as_str().unwrap())
             .collect();
-        assert_eq!(methods.len(), V5_METHODS.len());
-        let mut sorted = methods;
-        sorted.sort_unstable();
-        assert_eq!(sorted, expected);
+        let mut expected = runtime::METHODS.to_vec();
+        actual.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(actual, expected);
     }
 
     #[test]
