@@ -17,40 +17,7 @@ use std::fmt;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Structured orchestrator failure carrying a stable host error `code`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ZipTaskError {
-    pub code: String,
-    pub detail: Option<String>,
-}
-
-impl ZipTaskError {
-    pub fn code(code: impl Into<String>) -> Self {
-        Self {
-            code: code.into(),
-            detail: None,
-        }
-    }
-
-    pub fn new(code: impl Into<String>, detail: impl Into<String>) -> Self {
-        Self {
-            code: code.into(),
-            detail: Some(detail.into()),
-        }
-    }
-}
-
-impl fmt::Display for ZipTaskError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.detail {
-            Some(detail) => write!(formatter, "{}: {detail}", self.code),
-            None => formatter.write_str(&self.code),
-        }
-    }
-}
-
-impl std::error::Error for ZipTaskError {}
-
+pub use crate::projection::DomainError as ZipTaskError;
 pub type ZipTaskResult<T> = std::result::Result<T, ZipTaskError>;
 
 /// Injected environment for one dynamic ZIP task.
@@ -89,7 +56,7 @@ fn is_terminal(state: &str) -> bool {
     .contains(&state)
 }
 
-fn internal(error: impl fmt::Display) -> ZipTaskError {
+pub fn installer_error(error: impl fmt::Display) -> ZipTaskError {
     ZipTaskError::new("plan_failed", error.to_string())
 }
 
@@ -120,8 +87,8 @@ pub fn begin_request(
     request_id: &str,
     binding: &super::requests::RequestBinding,
 ) -> ZipTaskResult<Option<Transaction>> {
-    let ledger = super::requests::RequestLedger::open(paths).map_err(internal)?;
-    let Some(record) = ledger.get(request_id).map_err(internal)? else {
+    let ledger = super::requests::RequestLedger::open(paths).map_err(installer_error)?;
+    let Some(record) = ledger.get(request_id).map_err(installer_error)? else {
         let now = now_unix();
         let record = super::requests::RequestRecord {
             request_id: request_id.to_string(),
@@ -133,7 +100,7 @@ pub fn begin_request(
             created_at: now,
             updated_at: now,
         };
-        ledger.record(&record).map_err(internal)?;
+        ledger.record(&record).map_err(installer_error)?;
         return Ok(None);
     };
     // Compare (instance_id, operation, selection identity) first (N6 step 1).
@@ -145,7 +112,7 @@ pub fn begin_request(
         return Err(ZipTaskError::code("request_id_binding_conflict"));
     }
     if let Some(plan_id) = record.plan_id.as_deref() {
-        let transactions = install::list_transactions_at(paths.root()).map_err(internal)?;
+        let transactions = install::list_transactions_at(paths.root()).map_err(installer_error)?;
         if let Some(transaction) = transactions
             .into_iter()
             .find(|item| item.plan_id == plan_id)
@@ -168,7 +135,7 @@ pub fn record_plan(
     plan_id: &str,
     content_id: &str,
 ) -> ZipTaskResult<()> {
-    let ledger = super::requests::RequestLedger::open(paths).map_err(internal)?;
+    let ledger = super::requests::RequestLedger::open(paths).map_err(installer_error)?;
     let now = now_unix();
     let mut binding = binding.clone();
     binding.content_id = Some(content_id.to_string());
@@ -182,7 +149,7 @@ pub fn record_plan(
         created_at: now,
         updated_at: now,
     };
-    ledger.record(&record).map_err(internal)
+    ledger.record(&record).map_err(installer_error)
 }
 
 /// Back-fills the terminal transaction summary (step 5).
@@ -193,7 +160,7 @@ pub fn record_terminal(
     content_id: &str,
     transaction: &Transaction,
 ) -> ZipTaskResult<()> {
-    let ledger = super::requests::RequestLedger::open(paths).map_err(internal)?;
+    let ledger = super::requests::RequestLedger::open(paths).map_err(installer_error)?;
     let now = now_unix();
     let mut binding = binding.clone();
     binding.content_id = Some(content_id.to_string());
@@ -207,7 +174,7 @@ pub fn record_terminal(
         created_at: now,
         updated_at: now,
     };
-    ledger.record(&record).map_err(internal)
+    ledger.record(&record).map_err(installer_error)
 }
 
 pub(crate) fn map_download_error(error: io::Error) -> ZipTaskError {
@@ -486,7 +453,7 @@ fn extract_zip(
         &acquired.sha256,
         &members,
     )
-    .map_err(internal)?;
+    .map_err(installer_error)?;
     let files: Vec<(String, u64)> = members
         .iter()
         .map(|m| (m.destination.clone(), m.size))
@@ -547,11 +514,6 @@ pub(crate) fn finish_extraction(
         }
     }
 }
-/// Convenience used by the CLI to classify an unexpected internal error.
-pub fn installer_error(error: impl fmt::Display) -> ZipTaskError {
-    ZipTaskError::new("plan_failed", error.to_string())
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;

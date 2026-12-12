@@ -7,42 +7,8 @@ use crate::sources::{
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::fmt;
 
-/// Structured resolve failure carrying a stable host error `code`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResolveError {
-    pub code: String,
-    pub detail: Option<String>,
-}
-
-impl ResolveError {
-    pub fn code(code: impl Into<String>) -> Self {
-        Self {
-            code: code.into(),
-            detail: None,
-        }
-    }
-
-    pub fn new(code: impl Into<String>, detail: impl Into<String>) -> Self {
-        Self {
-            code: code.into(),
-            detail: Some(detail.into()),
-        }
-    }
-}
-
-impl fmt::Display for ResolveError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.detail {
-            Some(detail) => write!(formatter, "{}: {detail}", self.code),
-            None => formatter.write_str(&self.code),
-        }
-    }
-}
-
-impl std::error::Error for ResolveError {}
-
+pub use crate::projection::DomainError as ResolveError;
 pub type ResolveResult<T> = std::result::Result<T, ResolveError>;
 
 /// Ordered, explicit candidate binding hashed into the selection id

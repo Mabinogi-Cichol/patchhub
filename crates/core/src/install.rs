@@ -1045,10 +1045,7 @@ pub(crate) fn fail_direct_at(plan: &mut DirectPlan, error: &str) -> io::Result<T
     Ok(plan.job.transaction.clone())
 }
 
-pub(crate) fn recover_checked_at(
-    root: &Path,
-    _validate: impl Fn(&InstallPlan) -> io::Result<()>,
-) -> io::Result<Vec<Transaction>> {
+pub(crate) fn recover_interrupted_direct(root: &Path) -> io::Result<Vec<Transaction>> {
     let ids = match Store::open_ro(root) {
         Ok(store) => store.ids()?,
         Err(error) if error.to_string() == "installer_state_missing" => return Ok(Vec::new()),
@@ -1065,18 +1062,6 @@ pub(crate) fn recover_checked_at(
             continue;
         }
         job.transaction.has_replacements = job.plan.changes.iter().any(|c| c.action != "add");
-        if [
-            "planned",
-            "rolled_back",
-            "uninstalled",
-            "superseded",
-            "failed",
-            "committed",
-        ]
-        .contains(&job.transaction.state.as_str())
-        {
-            continue;
-        }
         match game_lock(&job.plan.install) {
             Ok(lock) => drop(lock),
             Err(error) if error.to_string() == "game_busy" => continue,

@@ -232,12 +232,6 @@ pub struct InstallerDeps<'a> {
     pub control: &'a dyn TaskLease,
     pub emit: &'a mut dyn FnMut(operation::Progress),
 }
-fn task_error(e: super::ZipTaskError) -> DomainError {
-    match e.detail {
-        Some(detail) => DomainError::new(e.code, detail),
-        None => DomainError::code(e.code),
-    }
-}
 pub fn install(
     request: InstallRequest,
     deps: InstallerDeps<'_>,
@@ -311,7 +305,6 @@ pub fn install(
                 acquired,
                 kind,
             )
-            .map_err(task_error)
         };
         operation::with_cancel(cancel.clone(), || match &request.target {
             InstallTarget::LocalArchive { input } => {
@@ -357,8 +350,7 @@ pub fn install(
                     paths,
                     request.request_id.as_str(),
                     &mut warnings,
-                )
-                .map_err(task_error)?;
+                )?;
                 let binding = super::orchestrator::request_binding(
                     &game.instance_id,
                     Some(&selection.selection_id),
@@ -371,9 +363,7 @@ pub fn install(
                     request.request_id.as_str(),
                     &binding,
                     &mut warnings,
-                )
-                .map_err(task_error)?
-                {
+                )? {
                     return Ok(super::InstallExecution::replay(transaction));
                 }
                 operation::stage("connecting", None, None);
@@ -383,8 +373,7 @@ pub fn install(
                     paths,
                     &cancel,
                 )
-                .map_err(super::orchestrator::map_download_error)
-                .map_err(task_error)?;
+                .map_err(super::orchestrator::map_download_error)?;
                 acquired.warnings.extend(warnings);
                 drop(claim);
                 let exe = acquired.format == "exe";
@@ -495,17 +484,8 @@ pub fn recover(host: &ValidatedHostContext) -> Result<Vec<install::Transaction>,
     if install::list_transactions_at(host.paths.root())?.is_empty() {
         return Ok(Vec::new());
     }
-    let cache_guard = super::cache_lock::CacheLock::shared(host)?;
-    install::recover_checked_at(host.paths.root(), |plan| {
-        cache_guard
-            .validate()
-            .map_err(|error| std::io::Error::other(error.code))?;
-        let report = host
-            .refresh()
-            .map_err(|error| std::io::Error::other(error.code))?;
-        validate_saved_plan(&report, plan).map_err(|error| std::io::Error::other(error.code))
-    })
-    .map_err(Into::into)
+    let _cache_guard = super::cache_lock::CacheLock::shared(host)?;
+    install::recover_interrupted_direct(host.paths.root()).map_err(Into::into)
 }
 pub fn discard_plan(
     host: &ValidatedHostContext,

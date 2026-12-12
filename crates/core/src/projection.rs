@@ -40,13 +40,6 @@ impl DomainError {
         }
     }
 
-    fn from_resolve(error: installer::resolve::ResolveError) -> Self {
-        Self {
-            code: error.code,
-            detail: error.detail,
-        }
-    }
-
     /// Preserve recognized operation codes and keep free-form I/O text as detail.
     pub fn from_operation(error: impl fmt::Display) -> Self {
         let text = error.to_string();
@@ -464,9 +457,7 @@ fn project_instance_impl(
                 Ok(resolved) => Some(resolved.download_url),
                 Err(error) => {
                     blockers.push(error.code.clone());
-                    automatic.push(ActionBlocker::from_domain(&DomainError::from_resolve(
-                        error,
-                    )));
+                    automatic.push(ActionBlocker::from_domain(&error));
                     None
                 }
             };
@@ -723,8 +714,7 @@ pub fn preview(
             let snapshot = inputs
                 .sources
                 .ok_or_else(|| DomainError::code("selection_not_found"))?;
-            installer::exe_resolve::resolve_exe(snapshot.registry(), &query(game), &id)
-                .map_err(DomainError::from_resolve)?;
+            installer::exe_resolve::resolve_exe(snapshot.registry(), &query(game), &id)?;
             report.selection_id = Some(id);
         }
     }
