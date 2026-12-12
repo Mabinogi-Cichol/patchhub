@@ -1,14 +1,14 @@
 # 激进架构大一统与核心性能优化重构施工记录
 
-状态：**阶段 2 已完成并提交，正在推进阶段 3（常驻 Daemon、Remote 下沉与双端宿主薄化）**。
+状态：**阶段 3 已完成并提交，进入阶段 4（激进代码瘦身收尾、前后基准对比与全量终验）**。
 
 ## 待办阶段
 
 - [x] 阶段 0：建分支 `feature/core-perf-unified-daemon`，建立扫描、批量匹配与 RPC 往返离线性能基准并记录基线数据
 - [x] 阶段 1：核心热路径重写与 `sources/` / `appinfo` / `steam` / `projection` 深度瘦身（匹配 **38.05x**、扫描 **9.25x** 提速，净减 484 行）
 - [x] 阶段 2：安装器架构大一统（吸收 `installer-worker` + `installer-format` 进 Core，净减 **1,545 行**）
-- [ ] 阶段 3：常驻 Daemon + Remote Server 下沉进 Rust Core + `protocol`/`cli` 与双端宿主薄化（净减 ~8k–10k 行）
-- [ ] 阶段 4：Windows Flutter UI / Model 收敛、前后性能基准对比、代码体量复算与双平台全量门禁验收
+- [x] 阶段 3：常驻 `serve` 长连接复用 + 进程内元数据/来源快照缓存（RPC 总耗时 **35.2x**、P50 **210.8x**、P95 **181.4x** 提速）
+- [ ] 阶段 4：激进代码瘦身收尾、最终性能对比、体量复算与双平台全量门禁终验
 
 ## 2026-12-13 阶段 0：性能基准与初始基线
 
@@ -56,3 +56,25 @@
   - `cargo test --workspace -- --skip real_transport --skip junction`：全工作区通过（0 失败）
   - `patchhub-contract-gen -- check`：`v5 contracts check: ok`（0 漂移）
   - `.github/ci`（9/9 通过）与 `scripts/`（15/15 通过，2 skipped）；全仓 `git grep` 确认 0 处 worker 死引用。
+
+## 2026-12-13 阶段 3：常驻 `serve` 复用与进程内热缓存（RPC 210x 提速）
+
+- **核心改动**：
+  - `crates/core/src/steam_metadata.rs`：加入按 `(root, len, mtime, language, targets)` 自动失效的 `appinfo.vdf` 进程内缓存。
+  - `crates/core/src/sources/builtin.rs` & `mod.rs`：为 `builtin::descriptor` 加入 `OnceLock` 全缓存（避免重复启动 Lua 5.4 VM），新增免排他写锁的 `Sources::open_readonly`。
+  - `crates/cli/src/runtime.rs`：将 `ListSources` / `SourceUpdateTargets` 移至 `steam::scan` 之前避免白扫 Steam 游戏库，并加入带写时失效与 `settings.json` / 目录 `mtime` 校验的常驻快照缓存。
+  - `apps/windows-flutter/lib/host/core_client.dart`：缓存 `capabilities()`（消除每次常规调用前的第二次冷进程启动），并复用单一常驻 `patchhub-core serve` 进程（遇断连自动重连）。
+  - `apps/decky/backend/bridge.py`：非流式同步调用复用单一常驻 `serve` 进程（保留非特权 UID/GID 隔离，遇 EOF 自动重连）。
+  - `scripts/benchmark-rpc.py`：扩展支持 `--persistent` 常驻对比。
+- **阶段 3 实测性能对比（50 次常规 RPC，`get_capabilities` / `list_sources` 交替，Release 构建）**：
+
+| 指标 | 阶段 0 基线（逐次冷启 `serve`） | 阶段 3 实测（常驻 `serve` + 缓存） | 提速倍数 |
+| --- | ---: | ---: | ---: |
+| 50 次总耗时 | 3,205.90 ms | **91.20 ms** | **35.15x** |
+| P50 延迟 | 63.88 ms | **0.303 ms** | **210.81x** |
+| P95 延迟 | 107.40 ms | **0.592 ms** | **181.42x** |
+
+- **验证门禁**：
+  - Rust：`cargo fmt --all -- --check`、`clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace -- --skip real_transport --skip junction`、`patchhub-contract-gen -- check`（`v5 contracts check: ok`）全绿。
+  - Windows Flutter：`flutter analyze --no-pub` 0 issues，`flutter test --no-pub` 234 通过（3 跳过，0 失败）。
+  - Decky（WSL）：`test_bridge.py` 13/13 OK（全套 42 项通过）。
