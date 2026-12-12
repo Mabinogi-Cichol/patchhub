@@ -9,6 +9,7 @@
 
 | 功能 | 状态 | 设计 | 施工记录 |
 | --- | --- | --- | --- |
+| 激进架构大一统与核心性能优化重构 | 待实现（激进版设计待确认） | [设计](core-perf-unified-daemon/design.md) | [施工记录](core-perf-unified-daemon/progress.md) |
 | 代码体量减半重构 | 未达标（`feature/codebase-halving`，安全去重已见底）。历史口径 104,929 → 63,161 行，设计口径 104,597 → 62,829 行，净减 41,768 行，距净减目标差 10,732 行。验证及跳过项见施工记录 | [设计](codebase-halving/design.md) | [施工记录](codebase-halving/progress.md) |
 | Windows 游戏库海报墙 | 已实现，定向验证与原生验收见施工记录 | [设计与 UX 流程图](windows-library-poster-wall/design.md) | [施工记录](windows-library-poster-wall/progress.md) |
 | 模块复杂度精简 | 分阶段实施，见施工记录 | [设计](module-simplification/design.md) | [施工记录](module-simplification/progress.md) |
