@@ -94,4 +94,10 @@
 
 - 实现（`gpt-6.2-sol`，`thread_id: 01a26a58-e112-7f12-8b93-ff2633716a10`，中途因容量满载断流，由主线补齐格式化与 3 处编译收尾）：改动 `crates/core/src/{lib,projection,sources/{matching,store},installer/{store,orchestrator,service,resolve,exe_resolve}}.rs` 共 9 个文件，抽取共享原子落盘原语、合并 ZIP/EXE 选择解析与 `GameInstall -> GameQuery` 复用并收敛重匹配逻辑，`rustfmt` 后净减 **57 行**（+475 / −532）。
 - 复算纯代码总行数：历史含生成物口径 **63,182 行**，设计排除契约生成物口径 **62,850 行**（累计净减 **41,747 行**，降幅 **39.91%**）。
-- 验证：`pwsh -NoProfile -File scripts/cargo.ps1 fmt --all -- --check`、`clippy --workspace --all-targets -- -D warnings`、`test --workspace` 全绿，`patchhub-contract-gen -- check` 返回 `v5 contracts check: ok`（0 漂移）；`git diff --check` 通过。
+- 验证：`pwsh -NoProfile -File scripts/cargo.ps1 fmt --all -- --check`、`clippy --workspace --all-targets -- -D warnings`、`test --workspace` 全绿，`patchhub-contract-gen -- check` 返回 `v5 contracts check: ok`（0 漂移）；`git diff --check` 通过。已提交（代码 `5107e1d`、文档 `2018f67`）。
+
+## 2026-12-12 续推（Codex 第 3 批：安装器与 Protocol 测试夹具去重）
+
+- 实现（`gpt-6.1-terra`，`thread_id: 01a26a86-a96d-7dd1-bccc-feb25066ca59`）：改动 `crates/core/src/installer/acquire.rs`（复用重定向测试请求夹具）与 `crates/protocol/tests/fixtures.rs`（合并响应和事件语料校验循环），`rustfmt` 后净减 **14 行**（+18 / −32），未触碰生产代码与契约生成物。
+- 复算纯代码总行数：历史含生成物口径 **63,168 行**，设计排除契约生成物口径 **62,836 行**（累计净减 **41,761 行**，降幅 **39.93%**）。
+- 验证：`fmt --all -- --check`、`clippy --workspace --all-targets -- -D warnings`、`test --workspace` 全绿，`patchhub-contract-gen -- check` 0 漂移；`git diff --check` 通过。
