@@ -34,8 +34,9 @@ npm run build:remote
 cd apps/windows-flutter
 ../../.tools/flutter/bin/flutter.bat analyze
 ../../.tools/flutter/bin/flutter.bat test
-../../.tools/flutter/bin/dart.bat run tool/core_probe.dart <core.exe绝对路径> <状态副本绝对路径> <catalog绝对路径>
 ```
+
+如需用独立状态目录排查核心读取，可直接运行 `patchhub-core.exe` 的 `get_capabilities`、`scan`、`list_transactions` 和 `list_sources` 子命令，传入 `--platform windows --state-dir <状态副本绝对路径>`。
 
 release 候选目录必须整体保留（包括 Flutter DLL、data、插件、核心、worker、resources），
 不能仅复制主 EXE。NSIS 和便携 ZIP 均由根目录 scripts 下的构建与打包脚本生成。

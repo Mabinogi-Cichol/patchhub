@@ -1,115 +1,31 @@
-<#
-.SYNOPSIS
-  P4 Windows acceptance runner: build the bundled worker in RELEASE and run the
-  core/cli tests plus the ignored production EXE orchestrator tests with the real
-  generic-EXE samples on Windows.
-
-.DESCRIPTION
-  Mirrors .artifacts/p3-production/run-linux-check.sh for the Windows host:
-    1. cargo build --release -p patchhub-installer-worker --bin patchhub-worker
-    2. set SF_WORKER_TEST_BIN to <target>\release\patchhub-worker.exe
-    3. set P3_EVIDENCE_PATH to .artifacts\p4-windows\windows-real-sf.json
-    4. cargo test -p patchhub-core -p patchhub-cli
-    5. cargo test -p patchhub-core --lib installer::exe_orchestrator::tests -- --ignored --nocapture
-  All output is teed to .artifacts\p4-windows\windows-check.log; the first failing
-  step aborts with a non-zero exit code and prints a summary line.
-
-  Optional -Clippy runs `cargo clippy` (core/cli/worker, --all-targets -D warnings)
-  before the tests.
-
-.PREREQUISITES
-  - Real SF/generic-EXE samples under .artifacts\generic-exe-local (appids
-    2303800, 3606360, 3721970 as *-archive.exe); the ignored tests read them.
-  - Use the RELEASE worker for parity with the packaged parser and realistic
-    throughput on the ~1.2 GiB samples.
-
-.NOTES
-  Usage: pwsh -NoProfile -File scripts\run-windows-check.ps1 [-Clippy]
-#>
 [CmdletBinding()]
-param(
-    [switch]$Clippy
-)
-
+param([switch]$Clippy)
 $ErrorActionPreference = 'Stop'
-
-$taskRoot = Split-Path -Parent $PSScriptRoot
-$artifactDir = Join-Path $taskRoot '.artifacts\p4-windows'
-$logPath = Join-Path $artifactDir 'windows-check.log'
-New-Item -ItemType Directory -Path $artifactDir -Force | Out-Null
-Set-Content -LiteralPath $logPath -Value "# P4 Windows check $(Get-Date -Format o)" -Encoding UTF8
-
-# Prefer the repository's isolated toolchain; fall back to an installed cargo.
-$taskCargo = Join-Path $taskRoot '.tools\cargo\bin\cargo.exe'
-if (Test-Path -LiteralPath $taskCargo) {
-    $env:CARGO_HOME = Join-Path $taskRoot '.tools\cargo'
-    $env:RUSTUP_HOME = Join-Path $taskRoot '.tools\rustup'
-    $env:PATH = (Split-Path -Parent $taskCargo) + [IO.Path]::PathSeparator + $env:PATH
-} else {
-    $taskCargo = (Get-Command cargo -ErrorAction Stop).Source
+$root = Split-Path -Parent $PSScriptRoot
+$art = Join-Path $root '.artifacts\p4-windows'; $log = Join-Path $art 'windows-check.log'
+New-Item -ItemType Directory -Path $art -Force | Out-Null
+Set-Content -LiteralPath $log -Value "# P4 Windows check $(Get-Date -Format o)" -Encoding UTF8
+$cargo = Join-Path $root '.tools\cargo\bin\cargo.exe'
+if (Test-Path -LiteralPath $cargo) {
+    $env:CARGO_HOME = Join-Path $root '.tools\cargo'; $env:RUSTUP_HOME = Join-Path $root '.tools\rustup'
+    $env:PATH = (Split-Path -Parent $cargo) + [IO.Path]::PathSeparator + $env:PATH
+} else { $cargo = (Get-Command cargo -ErrorAction Stop).Source }
+$target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'target' }
+$worker = Join-Path $target 'release\patchhub-worker.exe'; $ev = Join-Path $art 'windows-real-sf.json'
+function Invoke-Step([string]$Name, [string[]]$Cmd) {
+    Write-Host "== $Name =="; "== $Name ==" | Tee-Object -FilePath $log -Append | Out-Null
+    & $Cmd[0] @($Cmd | Select-Object -Skip 1) 2>&1 | Tee-Object -FilePath $log -Append
+    if ($LASTEXITCODE -ne 0) { "FAILED: $Name (exit $LASTEXITCODE). See $log" | Tee-Object -FilePath $log -Append; exit $LASTEXITCODE }
 }
-
-$targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $taskRoot 'target' }
-$workerExe = Join-Path $targetDir 'release\patchhub-worker.exe'
-$evidencePath = Join-Path $artifactDir 'windows-real-sf.json'
-
-function Write-Summary {
-    param([Parameter(Mandatory)][string]$Message)
-    $Message | Tee-Object -FilePath $logPath -Append
-}
-
-function Invoke-Step {
-    param(
-        [Parameter(Mandatory)][string]$Name,
-        [Parameter(Mandatory)][string[]]$Command
-    )
-    $exe = $Command[0]
-    $arguments = @($Command | Select-Object -Skip 1)
-    Write-Host "== $Name =="
-    "== $Name ==" | Tee-Object -FilePath $logPath -Append | Out-Null
-    & $exe @arguments 2>&1 | Tee-Object -FilePath $logPath -Append
-    $exitCode = $LASTEXITCODE
-    if ($exitCode -ne 0) {
-        Write-Summary "FAILED: $Name (exit $exitCode). See $logPath"
-        exit $exitCode
-    }
-}
-
-Push-Location $taskRoot
+Push-Location $root
 try {
-    Invoke-Step -Name 'build patchhub-worker (release)' -Command @(
-        $taskCargo, 'build', '--release', '-p', 'patchhub-installer-worker', '--bin', 'patchhub-worker'
-    )
-
-    if (-not (Test-Path -LiteralPath $workerExe)) {
-        Write-Summary "FAILED: release worker missing at $workerExe. See $logPath"
-        exit 1
-    }
-    $env:SF_WORKER_TEST_BIN = $workerExe
-    $env:P3_EVIDENCE_PATH = $evidencePath
-    "SF_WORKER_TEST_BIN=$workerExe" | Tee-Object -FilePath $logPath -Append | Out-Null
-    "P3_EVIDENCE_PATH=$evidencePath" | Tee-Object -FilePath $logPath -Append | Out-Null
-
-    if ($Clippy) {
-        Invoke-Step -Name 'clippy (core/cli/worker)' -Command @(
-            $taskCargo, 'clippy', '-p', 'patchhub-core', '-p', 'patchhub-cli',
-            '-p', 'patchhub-installer-worker', '--all-targets', '--', '-D', 'warnings'
-        )
-    }
-
-    Invoke-Step -Name 'core/cli tests' -Command @(
-        $taskCargo, 'test', '-p', 'patchhub-core', '-p', 'patchhub-cli'
-    )
-
-    Invoke-Step -Name 'exe_orchestrator production tests (ignored)' -Command @(
-        $taskCargo, 'test', '-p', 'patchhub-core', '--lib',
-        'installer::exe_orchestrator::tests', '--', '--ignored', '--nocapture'
-    )
-
-    & (Join-Path $PSScriptRoot 'build-windows-flutter.ps1')
-    if ($LASTEXITCODE -ne 0) { throw 'Flutter Windows check failed' }
-
-    Write-Summary "OK: P4 Windows check passed. Evidence: $evidencePath; log: $logPath"
-} finally {
-    Pop-Location
-}
+    Invoke-Step 'build patchhub-worker (release)' @($cargo,'build','--release','-p','patchhub-installer-worker','--bin','patchhub-worker')
+    if (-not (Test-Path -LiteralPath $worker)) { "FAILED: release worker missing at $worker. See $log" | Tee-Object -FilePath $log -Append; exit 1 }
+    $env:SF_WORKER_TEST_BIN = $worker; $env:P3_EVIDENCE_PATH = $ev
+    "SF_WORKER_TEST_BIN=$worker`nP3_EVIDENCE_PATH=$ev" | Tee-Object -FilePath $log -Append | Out-Null
+    if ($Clippy) { Invoke-Step 'clippy (core/cli/worker)' @($cargo,'clippy','-p','patchhub-core','-p','patchhub-cli','-p','patchhub-installer-worker','--all-targets','--','-D','warnings') }
+    Invoke-Step 'core/cli tests' @($cargo,'test','-p','patchhub-core','-p','patchhub-cli')
+    Invoke-Step 'exe_orchestrator production tests (ignored)' @($cargo,'test','-p','patchhub-core','--lib','installer::exe_orchestrator::tests','--','--ignored','--nocapture')
+    & (Join-Path $PSScriptRoot 'build-windows-flutter.ps1'); if ($LASTEXITCODE -ne 0) { throw 'Flutter Windows check failed' }
+    "OK: P4 Windows check passed. Evidence: $ev; log: $log" | Tee-Object -FilePath $log -Append
+} finally { Pop-Location }

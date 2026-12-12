@@ -24,21 +24,14 @@ class DesktopToolbar extends StatelessWidget {
                     padding: const EdgeInsets.symmetric(horizontal: 20),
                     child: Row(
                       children: [
-                        Image.asset(
-                          'assets/branding/logo.png',
-                          width: 24,
-                          height: 24,
-                        ),
+                        Image.asset('assets/branding/logo.png', width: 24, height: 24),
                         const SizedBox(width: 12),
                         const Flexible(
                           child: Text(
                             'PatchHub',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.w600,
-                            ),
+                            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
                           ),
                         ),
                       ],
@@ -49,32 +42,19 @@ class DesktopToolbar extends StatelessWidget {
             ),
             ...actions,
             const SizedBox(width: 8),
-            Tooltip(
-              message: '最小化',
-              child: WindowCaptionButton.minimize(
-                brightness: brightness,
-                onPressed: windowManager.minimize,
-              ),
-            ),
+            Tooltip(message: '最小化', child: WindowCaptionButton.minimize(brightness: brightness, onPressed: windowManager.minimize)),
             Tooltip(
               message: '最大化或还原',
               child: WindowCaptionButton.maximize(
                 brightness: brightness,
-                onPressed: () async {
-                  if (await windowManager.isMaximized()) {
-                    await windowManager.unmaximize();
-                  } else {
-                    await windowManager.maximize();
-                  }
-                },
+                onPressed: () async => await windowManager.isMaximized() ? windowManager.unmaximize() : windowManager.maximize(),
               ),
             ),
             Tooltip(
               message: '关闭',
               child: WindowCaptionButton.close(
                 brightness: brightness,
-                onPressed:
-                    PatchHubApp.closeHandlerOf(context) ?? windowManager.close,
+                onPressed: PatchHubApp.closeHandlerOf(context) ?? windowManager.close,
               ),
             ),
           ],

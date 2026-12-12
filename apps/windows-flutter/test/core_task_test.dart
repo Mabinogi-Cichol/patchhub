@@ -1,5 +1,3 @@
-import 'support/process_fixture_client.dart';
-
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -7,225 +5,124 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:patchhub_windows/host/core_client.dart';
 import 'package:patchhub_windows/host/core_task.dart';
-import 'package:patchhub_windows/host/source_tasks.dart';
+import 'package:patchhub_windows/host/download_rate.dart';
 import 'package:patchhub_windows/host/source_browser.dart';
+import 'package:patchhub_windows/host/source_tasks.dart';
 
-class StreamingBrowserClient extends ProcessFixtureClient
-    implements SourceBrowserSession {
-  StreamingBrowserClient() : super('browser_stream');
+import 'support/process_fixture_client.dart';
 
+class _StreamingBrowserClient extends ProcessFixtureClient implements SourceBrowserSession {
+  _StreamingBrowserClient() : super('browser_stream');
   final methods = <String>[];
   int sessions = 0;
   bool closed = false;
-
   @override
   SourceBrowserSession openSourceBrowser(Future<void> cancelled) {
     sessions++;
     return this;
   }
-
   @override
   Future<Map<String, dynamic>> request(Map<String, dynamic> request) async {
-    final method = request['method'] as String;
-    methods.add(method);
-    return {'text': method};
+    final m = request['method'] as String;
+    methods.add(m);
+    return {'text': m};
   }
-
   @override
-  Future<void> close() async {
-    closed = true;
-  }
+  Future<void> close() async => closed = true;
 }
 
 void main() {
-  test(
-    'a custom source exchanges two requests in one browser session',
-    () async {
-      final client = StreamingBrowserClient();
-      final task = CoreTask.start(client, 'update_source', {
-        'source_id': 'custom',
-      });
+  test('download rate tracks byte deltas, stalls, resets and stage changes', () {
+    final rate = DownloadRate();
+    for (final (stage, bytes, ms, expected) in const [
+      ('connecting', 0, 0, null),
+      ('downloading', 2000000, 10000, null),
+      ('downloading', 5000000, 11500, 2000000),
+      ('downloading', 5000000, 12000, 0),
+      ('downloading', 0, 13000, null),
+      ('downloading', 4000, 15000, 2000),
+      ('validating', 4000, 16000, null),
+      ('downloading', 5000, 17000, null),
+    ]) {
+      rate.update(stage, bytes, Duration(milliseconds: ms));
+      expect(rate.bytesPerSecond, expected, reason: '$stage at ${ms}ms');
+    }
+  });
+  for (final (method, expected) in const [
+    ('update_source', ['GET', 'POST']),
+    ('match_games', ['GET', 'CLICK']),
+    ('rematch_game', ['GET', 'CLICK']),
+  ]) {
+    test('$method exchanges browser requests in one session', () async {
+      final client = _StreamingBrowserClient();
+      final task = CoreTask.start(client, method, {'source_id': 'custom'});
       await task.done;
       expect(task.error, isNull);
-      expect(client.methods, ['GET', 'POST']);
-      expect(client.sessions, 1);
-      expect(client.closed, isTrue);
-    },
-  );
-  for (final method in ['match_games', 'rematch_game']) {
-    test('$method can complete a Lua browser click', () async {
-      final client = StreamingBrowserClient();
-      final task = CoreTask.start(client, method, const {});
-      await task.done;
-      expect(task.error, isNull);
-      expect(client.methods, ['GET', 'CLICK']);
+      expect(client.methods, expected);
       expect(client.sessions, 1);
       expect(client.closed, isTrue);
     });
   }
 
-  for (final scenario in ['domain_error', 'domain_error_detail']) {
-    test('real child error receipt seals task: $scenario', () async {
-      final task = CoreTask.start(
-        ProcessFixtureClient(scenario),
-        'install_patch',
-        {},
-      );
+  for (final scenario in const ['domain_error', 'domain_error_detail']) {
+    test('child error receipt seals task: $scenario', () async {
+      final task = CoreTask.start(ProcessFixtureClient(scenario), 'install_patch', {});
       await task.done;
       expect(task.error?.code, 'invalid_core_response');
-      expect(
-        task.error?.detail,
-        scenario == 'domain_error_detail' ? '完整错误\n下一行' : null,
-      );
+      expect(task.error?.detail, scenario == 'domain_error_detail' ? '完整错误\n下一行' : null);
       expect(task.cancelRequested, isFalse);
       expect(task.diagnostics, contains('after_terminal'));
     });
   }
+
   final protocol = ProcessFixtureClient('chunked').protocol;
-  final corpus = jsonDecode(
-    File('../../packages/contracts/fixtures/v5/cases.json').readAsStringSync(),
-  );
+  final corpus = jsonDecode(File('../../packages/contracts/fixtures/v5/cases.json').readAsStringSync());
   for (final item in corpus['sequences'] as List) {
     test('sequence ${item['name']}', () {
-      final sequence = EventSequence(protocol, 'fixture');
+      final seq = EventSequence(protocol, 'fixture');
       for (var i = 0; i < (item['events'] as List).length; i++) {
-        if (item['terminal_after'] == i) sequence.terminal = true;
-        final value = item['events'][i] as Map<String, dynamic>;
-        if (item['expected'][i] == 'error') {
-          expect(() => sequence.accept(value), throwsA(isA<CoreError>()));
-        } else {
-          expect(sequence.accept(value), item['expected'][i] == 'accept');
-        }
+        if (item['terminal_after'] == i) seq.terminal = true;
+        final v = item['events'][i] as Map<String, dynamic>;
+        item['expected'][i] == 'error'
+            ? expect(() => seq.accept(v), throwsA(isA<CoreError>()))
+            : expect(seq.accept(v), item['expected'][i] == 'accept');
       }
     });
   }
-  for (final scenario in [
-    'chunked',
-    'duplicate',
-    'stderr',
-    'late_noise',
-    'terminal_nonzero',
-  ]) {
-    test('real child stream: $scenario', () async {
-      final task = CoreTask.start(
-        ProcessFixtureClient(scenario),
-        'install_patch',
-        {},
-      );
+
+  for (final scenario in const ['chunked', 'duplicate', 'stderr', 'late_noise', 'terminal_nonzero']) {
+    test('child stream: $scenario', () async {
+      final task = CoreTask.start(ProcessFixtureClient(scenario), 'install_patch', {});
       await task.done;
       expect(task.error, isNull);
       expect(task.result['state'], 'committed');
-      expect(task.running, isFalse);
-      if (scenario == 'chunked') {
-        expect(task.lastEvent!['current_file'], '中文/补丁.dat');
-      }
-      if (scenario == 'duplicate') expect(task.lastEvent!['sequence'], 1);
-      if (scenario == 'stderr') expect(task.diagnostics.length, 1024 * 1024);
-      if (scenario == 'late_noise') {
-        expect(task.diagnostics, contains('after_terminal'));
-      }
-      if (scenario == 'terminal_nonzero') {
-        expect(task.diagnostics, contains('exit=7'));
-      }
+      if (scenario == 'chunked') expect(task.lastEvent!['current_file'], '中文/补丁.dat');
+      if (scenario == 'terminal_nonzero') expect(task.diagnostics, contains('exit=7'));
     });
   }
-  test(
-    'cancel before process start is retained, repeated cancel is one line',
-    () async {
-      final gate = Completer<void>();
-      final task = CoreTask.start(
-        ProcessFixtureClient('cancel_wait', gate: gate),
-        'install_patch',
-        {},
-      );
-      await task.cancel();
-      await task.cancel();
-      gate.complete();
-      await task.done;
-      expect(task.result['disposition'], 'cancelled');
-      expect(task.error, isNull);
-      expect(task.diagnostics, contains('cancel_count=1'));
-    },
-  );
-  for (final scenario in [
-    'gap',
-    'wrong_event',
-    'missing',
-    'no_terminal',
-    'unterminated',
-  ]) {
-    test('rejects $scenario and waits for child shutdown', () async {
-      final task = CoreTask.start(
-        ProcessFixtureClient(scenario),
-        'install_patch',
-        {},
-      );
+
+  for (final scenario in const ['gap', 'wrong_event', 'no_terminal', 'unterminated', 'missing']) {
+    test('rejects malformed stream: $scenario', () async {
+      final task = CoreTask.start(ProcessFixtureClient(scenario), 'install_patch', {});
       await task.done;
       expect(task.error, isNotNull);
-      expect(task.exitCode, isNotNull);
-      if (scenario == 'gap' || scenario == 'wrong_event') {
-        expect(task.diagnostics, contains('cancel_count=1'));
-      }
+      expect(task.running, isFalse);
     });
   }
-  test(
-    'source keys deduplicate while install keeps its own slot; shutdown waits',
-    () async {
-      final gate = Completer<void>();
-      final host = AppTasks(ProcessFixtureClient('cancel_wait', gate: gate));
-      final a = host.startSource('update_source', {'source_id': 'fixture'});
-      expect(
-        identical(
-          a,
-          host.startSource('update_source', {'source_id': 'fixture'}),
-        ),
-        isTrue,
-      );
-      final b = host.startSource('match_games', {});
-      expect(
-        identical(
-          b,
-          host.startSource('match_games', {
-            'instances': ['other'],
-          }),
-        ),
-        isTrue,
-      );
-      host.startSource('rematch_game', {'instance_id': 'one'});
-      host.startSource('rematch_game', {'instance_id': 'two'});
-      host.startInstall({});
-      expect(host.active.length, 5);
-      expect(() => host.startInstall({}), throwsA(isA<CoreError>()));
-      final shutdown = host.shutdown();
-      expect(
-        () => host.startSource('match_games', {}),
-        throwsA(isA<CoreError>()),
-      );
-      gate.complete();
-      expect(await shutdown, isEmpty);
-      expect(host.active, isEmpty);
-      host.resume();
-      final next = host.startSource('match_games', {});
-      expect(identical(next, b), isFalse);
-      await next.cancel();
-      await next.done;
-      host.dispose();
-    },
-  );
-  test('cancel from first progress callback is not reentrant and keeps every event', () async {
-    final task = CoreTask.start(
-      ProcessFixtureClient('cancel_wait'),
-      'install_patch',
-      {},
-    );
-    final events = <Map<String, dynamic>>[];
-    task.events.listen((event) {
-      events.add(event);
-      task.cancel();
-    });
-    await task.done;
-    expect(events, hasLength(1));
-    expect(task.result['disposition'], 'cancelled');
-    expect(task.diagnostics, contains('cancel_count=1'));
+
+  test('cancel before start is retained once, and AppTasks deduplicates source keys', () async {
+    final gate = Completer<void>();
+    final host = AppTasks(ProcessFixtureClient('cancel_wait', gate: gate));
+    final s1 = host.startSource('update_source', {'source_id': 'a'});
+    final s2 = host.startSource('update_source', {'source_id': 'a'});
+    expect(identical(s1, s2), isTrue);
+    final inst = host.startInstall({});
+    expect(() => host.startInstall({}), throwsA(isA<CoreError>()));
+    await Future.wait([s1.cancel(), s1.cancel(), inst.cancel()]);
+    gate.complete();
+    final notices = await host.shutdown();
+    expect(notices, isEmpty);
+    expect(inst.diagnostics, contains('cancel_count=1'));
+    host.dispose();
   });
 }

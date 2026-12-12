@@ -180,8 +180,8 @@ function close() {
     @update:show="(value) => !value && close()"
     @after-leave="emit('after-leave')"
   >
-    <div class="editor" role="dialog" aria-modal="true" aria-labelledby="script-dialog-title">
-      <div class="panel-head">
+    <div class="editor box overlay-panel" role="dialog" aria-modal="true" aria-labelledby="script-dialog-title">
+      <div class="panel-head top">
         <div>
           <h3 id="script-dialog-title">
             {{ !source ? '导入 Lua 脚本' : source.origin === 'builtin' ? '查看内置脚本' : '编辑 Lua 脚本' }}
@@ -266,19 +266,10 @@ function close() {
 </template>
 <style scoped>
 .editor {
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 13px;
-  padding: 19px;
   width: min(650px, calc(100vw - 36px));
   max-height: min(640px, calc(100dvh - 44px));
-  overflow: auto;
-  box-shadow: 0 16px 44px #08091299;
 }
-.editor h3 { font-size: 18px; letter-spacing: -.02em; }
-.editor .panel-head { align-items: flex-start; }
 .editor textarea { display: block; width: 100%; resize: vertical; min-height: 126px; line-height: 1.55; }
-.label { font-size: 13px; font-weight: 650; display: block; }
 .file-input { display: none; }
 .disclosure { border: 1px solid var(--line); border-radius: 9px; background: #1f2636; padding: 0 11px; }
 .disclosure summary { cursor: pointer; padding: 10px 0; min-height: 44px; font-weight: 650; }
@@ -287,6 +278,9 @@ function close() {
 .prompt-text { white-space: pre-wrap; }
 .prompt-note { margin: 8px 0; }
 @media (max-width: 460px) {
-  .editor { width: calc(100vw - 18px); max-height: min(640px, calc(100dvh - 26px)); padding: 13px; }
+  .editor {
+    width: calc(100vw - 18px);
+    max-height: min(640px, calc(100dvh - 26px));
+  }
 }
 </style>

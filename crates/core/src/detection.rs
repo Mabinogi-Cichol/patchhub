@@ -1,6 +1,9 @@
 //! Shared, read-only evidence for catalog and dynamic projections.
 //! Missing is authoritative only after checking both the game and library boundary.
-use crate::{catalog::relative_path, steam::GameInstall};
+use crate::{
+    catalog::{relative_path, valid_hash},
+    steam::GameInstall,
+};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -26,15 +29,8 @@ impl RelativeGamePath {
 pub struct Sha256Digest(String);
 impl Sha256Digest {
     pub fn parse(value: &str) -> io::Result<Self> {
-        if value.len() != 64
-            || !value
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "evidence_invalid_hash",
-            ));
+        if !valid_hash(value) {
+            return Err(fail("evidence_invalid_hash"));
         }
         Ok(Self(value.into()))
     }
@@ -148,7 +144,7 @@ pub fn inspect(request: EvidenceRequest<'_>) -> FileEvidence {
         }
     }
 }
-fn linked(metadata: &fs::Metadata) -> bool {
+pub(crate) fn linked(metadata: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -247,27 +243,7 @@ fn identity(file: &File) -> io::Result<Identity> {
 }
 #[cfg(windows)]
 fn identity(file: &File) -> io::Result<Identity> {
-    use std::os::windows::io::AsRawHandle;
-    #[repr(C)]
-    struct Information {
-        attributes: u32,
-        times: [u32; 6],
-        volume: u32,
-        size_high: u32,
-        size_low: u32,
-        links: u32,
-        index_high: u32,
-        index_low: u32,
-    }
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetFileInformationByHandle(handle: *mut std::ffi::c_void, info: *mut Information)
-            -> i32;
-    }
-    let mut info: Information = unsafe { std::mem::zeroed() };
-    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
+    let info = crate::windows_file::information(file)?;
     Ok(Identity(
         info.volume as u64,
         ((info.index_high as u64) << 32) | info.index_low as u64,
@@ -509,78 +485,54 @@ mod tests {
             kind: "unknown".into(),
         }
     }
-    #[test]
-    fn same_size_mutation_during_stream_discards_digest() {
+    fn stream_error(callback: impl FnOnce(&Path, &AtomicBool)) -> String {
         let temp = tempfile::tempdir().unwrap();
         let target = temp.path().join("patch.dat");
         fs::write(&target, vec![1_u8; 131072]).unwrap();
-        let initial = fs::metadata(&target).unwrap().modified().unwrap();
-        let game = game(temp.path());
-        let path = RelativeGamePath::parse("patch.dat").unwrap();
-        let hash = Sha256Digest::parse(&"0".repeat(64)).unwrap();
         let cancel = AtomicBool::new(false);
         let request = EvidenceRequest {
-            game: &game,
-            relative_path: &path,
-            expected_sha256: &hash,
+            game: &game(temp.path()),
+            relative_path: &RelativeGamePath::parse("patch.dat").unwrap(),
+            expected_sha256: &Sha256Digest::parse(&"0".repeat(64)).unwrap(),
             max_bytes: None,
             cancel: &cancel,
         };
-        let error = read_digest_with(&request, |total| {
+        let mut callback = Some(callback);
+        read_digest_with(&request, |total| {
             if total == 65536 {
-                let mut writer = fs::OpenOptions::new().write(true).open(&target).unwrap();
-                writer.write_all(&vec![2_u8; 65536]).unwrap();
-                writer
-                    .set_times(fs::FileTimes::new().set_modified(initial + Duration::from_secs(10)))
-                    .unwrap();
+                callback.take().unwrap()(&target, &cancel);
             }
         })
-        .unwrap_err();
-        assert_eq!(error.to_string(), "evidence_changed");
+        .unwrap_err()
+        .to_string()
     }
+
+    #[test]
+    fn same_size_mutation_during_stream_discards_digest() {
+        let error = stream_error(|target, _| {
+            let initial = fs::metadata(target).unwrap().modified().unwrap();
+            let mut writer = fs::OpenOptions::new().write(true).open(target).unwrap();
+            writer.write_all(&vec![2_u8; 65536]).unwrap();
+            writer
+                .set_times(fs::FileTimes::new().set_modified(initial + Duration::from_secs(10)))
+                .unwrap();
+        });
+        assert_eq!(error, "evidence_changed");
+    }
+
     #[cfg(unix)]
     #[test]
     fn replaced_file_during_stream_discards_digest() {
-        let temp = tempfile::tempdir().unwrap();
-        let target = temp.path().join("patch.dat");
-        fs::write(&target, vec![1_u8; 131072]).unwrap();
-        let game = game(temp.path());
-        let path = RelativeGamePath::parse("patch.dat").unwrap();
-        let hash = Sha256Digest::parse(&"0".repeat(64)).unwrap();
-        let cancel = AtomicBool::new(false);
-        let request = EvidenceRequest {
-            game: &game,
-            relative_path: &path,
-            expected_sha256: &hash,
-            max_bytes: None,
-            cancel: &cancel,
-        };
-        let error = read_digest_with(&request, |total| {
-            if total == 65536 {
-                fs::rename(&target, temp.path().join("old.dat")).unwrap();
-                fs::write(&target, vec![1_u8; 131072]).unwrap();
-            }
-        })
-        .unwrap_err();
-        assert_eq!(error.to_string(), "evidence_changed");
+        let error = stream_error(|target, _| {
+            fs::rename(target, target.with_file_name("old.dat")).unwrap();
+            fs::write(target, vec![1_u8; 131072]).unwrap();
+        });
+        assert_eq!(error, "evidence_changed");
     }
+
     #[test]
     fn cancellation_during_stream_discards_digest() {
-        let temp = tempfile::tempdir().unwrap();
-        fs::write(temp.path().join("patch.dat"), vec![1_u8; 131072]).unwrap();
-        let game = game(temp.path());
-        let path = RelativeGamePath::parse("patch.dat").unwrap();
-        let hash = Sha256Digest::parse(&"0".repeat(64)).unwrap();
-        let cancel = AtomicBool::new(false);
-        let request = EvidenceRequest {
-            game: &game,
-            relative_path: &path,
-            expected_sha256: &hash,
-            max_bytes: None,
-            cancel: &cancel,
-        };
-        let error =
-            read_digest_with(&request, |_| cancel.store(true, Ordering::Relaxed)).unwrap_err();
-        assert_eq!(error.to_string(), "evidence_cancelled");
+        let error = stream_error(|_, cancel| cancel.store(true, Ordering::Relaxed));
+        assert_eq!(error, "evidence_cancelled");
     }
 }

@@ -32,35 +32,27 @@ pub(super) fn match_publisher_source(
     known: &mut Vec<SourceCandidate>,
 ) -> Result<SourceMatchRecord> {
     let Some(index) = index else {
-        // Without a published snapshot the source claims no coverage; any
-        // previous candidates stay as evidence but never confirm a match.
         return Ok(SourceMatchRecord {
             index_revision: 0,
             status: SourceMatchStatus::NoIndex,
-            candidates: previous
-                .map(|source| source.candidates.clone())
-                .unwrap_or_default(),
+            candidates: previous.map(|s| s.candidates.clone()).unwrap_or_default(),
             detail_pages: Vec::new(),
             checked_at: now,
             diagnostics: Vec::new(),
         });
     };
 
-    let mut candidates: Vec<SourceCandidate> = Vec::new();
-    let mut detail_pages: Vec<String> = Vec::new();
-    let mut diagnostics: Vec<Diagnostic> = Vec::new();
-    let mut detail_failed = false;
-
-    // Completed Step-1 entries (e.g. single-shot tables) project purely offline.
+    let (mut candidates, mut detail_pages, mut diagnostics, mut detail_failed) =
+        (Vec::new(), Vec::new(), Vec::new(), false);
     let completed = match_completed_entries(rule, index, game);
     known.extend(completed.iter().cloned());
     candidates.extend(completed);
 
-    // Incomplete entries step forward through Lua `resolve_detail` on demand.
-    let has_incomplete = index.entries.iter().any(|entry| !entry.is_complete());
-    if has_incomplete && !candidates.iter().any(candidate_is_credible) {
+    if index.entries.iter().any(|e| !e.is_complete())
+        && !candidates.iter().any(candidate_is_credible)
+    {
         let adapter = adapters::source_adapter(rule, code)?;
-        let found = match_incomplete_entries(
+        candidates.extend(match_incomplete_entries(
             store,
             rule,
             &adapter,
@@ -74,23 +66,27 @@ pub(super) fn match_publisher_source(
             &mut detail_pages,
             &mut diagnostics,
             &mut detail_failed,
-        )?;
-        candidates.extend(found);
+        )?);
     }
 
     let mut validated = merge_and_validate(rule, candidates, &mut diagnostics);
-    // The current attempt's own outcome decides the status; a retained candidate
-    // from an earlier success must not upgrade a failed refresh to `matched`.
-    let status = publisher_status(index, &validated, detail_failed);
+    let status = if validated.iter().any(candidate_is_credible) {
+        SourceMatchStatus::Matched
+    } else if detail_failed || !validated.is_empty() {
+        SourceMatchStatus::DetailIncomplete
+    } else if !index.complete {
+        SourceMatchStatus::IndexIncomplete
+    } else {
+        SourceMatchStatus::NoCandidate
+    };
     if detail_failed {
-        // A failed detail refresh must not erase previously confirmed results.
-        if let Some(previous) = previous {
-            for candidate in &previous.candidates {
+        if let Some(prev) = previous {
+            for c in &prev.candidates {
                 if !validated
                     .iter()
-                    .any(|seen| seen.candidate_id == candidate.candidate_id)
+                    .any(|seen| seen.candidate_id == c.candidate_id)
                 {
-                    validated.push(candidate.clone());
+                    validated.push(c.clone());
                 }
             }
         }
@@ -105,38 +101,21 @@ pub(super) fn match_publisher_source(
     })
 }
 
-fn publisher_status(
-    index: &SourceIndex,
-    candidates: &[SourceCandidate],
-    detail_failed: bool,
-) -> SourceMatchStatus {
-    if candidates.iter().any(candidate_is_credible) {
-        return SourceMatchStatus::Matched;
-    }
-    if detail_failed || !candidates.is_empty() {
-        return SourceMatchStatus::DetailIncomplete;
-    }
-    if !index.complete {
-        return SourceMatchStatus::IndexIncomplete;
-    }
-    SourceMatchStatus::NoCandidate
-}
-
 fn merge_and_validate(
     rule: &SourceRule,
     mut candidates: Vec<SourceCandidate>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Vec<SourceCandidate> {
-    for candidate in &mut candidates {
-        index::bind_candidate(rule, candidate);
+    for c in &mut candidates {
+        index::bind_candidate(rule, c);
     }
     let mut validated = Vec::with_capacity(candidates.len());
-    for candidate in identity::merge_candidates(&candidates) {
-        match identity::validate_candidate(&candidate, rule) {
-            Ok(()) => validated.push(candidate),
-            Err(error) => diagnostics.push(Diagnostic {
+    for c in identity::merge_candidates(&candidates) {
+        match identity::validate_candidate(&c, rule) {
+            Ok(()) => validated.push(c),
+            Err(e) => diagnostics.push(Diagnostic {
                 source_id: Some(rule.id.clone()),
-                code: error.to_string(),
+                code: e.to_string(),
                 detail: None,
             }),
         }
@@ -144,54 +123,28 @@ fn merge_and_validate(
     validated
 }
 
-// ---- completed-entry offline matching -----------------------------------
-
-fn prefers_zh_cn(candidate: &SourceCandidate) -> bool {
-    candidate.languages.iter().any(|language| {
-        language.eq_ignore_ascii_case("zh-cn") || language.eq_ignore_ascii_case("zh_cn")
-    })
+fn prefers_zh_cn(c: &SourceCandidate) -> bool {
+    c.languages
+        .iter()
+        .any(|l| l.eq_ignore_ascii_case("zh-cn") || l.eq_ignore_ascii_case("zh_cn"))
 }
 
 pub(super) fn effective_detail_for_entry(
     entry: &SourceIndexEntry,
     detail: &SourceDetail,
 ) -> SourceDetail {
-    if entry.aliases.is_empty()
-        || entry
-            .aliases
-            .iter()
-            .all(|alias| detail.aliases.contains(alias))
-    {
+    if entry.aliases.is_empty() || entry.aliases.iter().all(|a| detail.aliases.contains(a)) {
         return detail.clone();
     }
     let mut merged = detail.clone();
-    for alias in &entry.aliases {
-        if !merged.aliases.contains(alias) {
-            merged.aliases.push(alias.clone());
+    for a in &entry.aliases {
+        if !merged.aliases.contains(a) {
+            merged.aliases.push(a.clone());
         }
     }
     merged
 }
 
-fn confirmed_ids_for_game(
-    entry_appid: Option<u32>,
-    detail_ids: &[u32],
-    appid: u32,
-    related_dlc: &[crate::steam::SteamDlc],
-) -> Vec<u32> {
-    let mut confirmed = Vec::new();
-    for id in entry_appid.into_iter().chain(detail_ids.iter().copied()) {
-        let relevant = id == appid || related_dlc.iter().any(|dlc| dlc.appid == id);
-        if relevant && !confirmed.contains(&id) {
-            confirmed.push(id);
-        }
-    }
-    confirmed
-}
-
-/// Deterministic offline match against index entries whose `details` were
-/// already completed in Step 1 (`entry.is_complete()`). Shared with the
-/// read-model `registry.matches` fallback.
 pub(crate) fn match_completed_entries(
     rule: &SourceRule,
     index: &SourceIndex,
@@ -202,15 +155,21 @@ pub(crate) fn match_completed_entries(
     let observed_at = Some(identity::iso8601_utc(index.checked_at));
     let mut candidates = Vec::new();
 
-    for entry in index.entries.iter().filter(|entry| entry.is_complete()) {
+    for entry in index.entries.iter().filter(|e| e.is_complete()) {
         for detail in &entry.details {
             let effective = effective_detail_for_entry(entry, detail);
-            let ids = confirmed_ids_for_game(
-                entry.appid,
-                &effective.steam_ids,
-                game.appid,
-                &game.related_dlc,
-            );
+            let mut ids = Vec::new();
+            for id in entry
+                .appid
+                .into_iter()
+                .chain(effective.steam_ids.iter().copied())
+            {
+                if (id == game.appid || game.related_dlc.iter().any(|d| d.appid == id))
+                    && !ids.contains(&id)
+                {
+                    ids.push(id);
+                }
+            }
             candidates.extend(identity::build_candidates_from_detail_with_options(
                 rule,
                 &effective,
@@ -222,21 +181,20 @@ pub(crate) fn match_completed_entries(
         }
     }
 
-    // Deduplicate single-mirror rows sharing an identical download URL, preferring `zh-CN`.
     let mut deduped: Vec<SourceCandidate> = Vec::with_capacity(candidates.len());
     let mut single_mirror_pos: HashMap<String, usize> = HashMap::new();
-    for candidate in candidates {
-        if candidate.mirrors.len() == 1 {
-            let url = candidate.mirrors[0].url.clone();
+    for c in candidates {
+        if c.mirrors.len() == 1 {
+            let url = c.mirrors[0].url.clone();
             if let Some(&pos) = single_mirror_pos.get(&url) {
-                if !prefers_zh_cn(&deduped[pos]) && prefers_zh_cn(&candidate) {
-                    deduped[pos] = candidate;
+                if !prefers_zh_cn(&deduped[pos]) && prefers_zh_cn(&c) {
+                    deduped[pos] = c;
                 }
                 continue;
             }
             single_mirror_pos.insert(url, deduped.len());
         }
-        deduped.push(candidate);
+        deduped.push(c);
     }
     deduped
 }

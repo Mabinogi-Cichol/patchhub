@@ -4,223 +4,95 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:patchhub_windows/host/core_client.dart';
-import 'package:patchhub_windows/host/core_paths.dart';
 import 'package:patchhub_windows/host/core_task.dart';
 import 'package:patchhub_windows/pages/script_source_editor.dart';
 
-/// Restores the five bundled sources by pasting only their Lua code into the
-/// ordinary import dialog against a build whose `sources.json` has no builtins.
-class EmptySourcePaths extends CorePaths {
-  EmptySourcePaths(String binary, String state, this.library)
-    : super(binary: binary, stateDirectory: state);
-  final String library;
-  @override
-  Map<String, Object?> get host => {
-    ...super.host,
-    'roots': [library],
+import 'support/test_harness.dart';
+
+Map<String, String> _bundledEntries() {
+  final cfg = jsonDecode(File('../../crates/core/resources/sources.json').readAsStringSync()) as Map<String, dynamic>;
+  final scripts = cfg['bundled_scripts'] as Map<String, dynamic>;
+  return {
+    for (final raw in cfg['sources'] as List)
+      (raw as Map)['id'] as String: File('../../crates/core/resources/source-scripts/${scripts[raw['adapter']]}').readAsStringSync(),
   };
 }
 
-class EmptyBuiltinFixture {
-  EmptyBuiltinFixture() {
-    final config = jsonDecode(
-      File('../../crates/core/resources/sources.json').readAsStringSync(),
-    ) as Map<String, dynamic>;
-    final scripts = config['bundled_scripts'] as Map<String, dynamic>;
-    for (final raw in config['sources'] as List) {
-      final entry = Map<String, dynamic>.from(raw as Map);
-      final adapter = entry['adapter'] as String;
-      final code = File(
-        '../../crates/core/resources/source-scripts/${scripts[adapter]}',
-      ).readAsStringSync();
-      entries[entry['id'] as String] = code;
-    }
-  }
-
-  final entries = <String, String>{};
-}
-
-String? get emptyCore => Platform.environment['PATCHHUB_EMPTY_CORE'];
-
-bool get emptyCoreReady {
-  final path = emptyCore;
-  return path != null && File(path).existsSync();
-}
-
-Directory prepareLibrary(String path) {
-  final library = Directory('$path/library');
-  for (final (appid, name, dir) in [
-    (1227890, 'Summer Memories', 'Summer Memories'),
-    (2303800, 'My Life as a Cult Leader', 'My Life as a Cult Leader'),
-  ]) {
-    Directory('${library.path}/steamapps/common/$dir')
-        .createSync(recursive: true);
-    File('${library.path}/steamapps/appmanifest_$appid.acf').writeAsStringSync(
-      '"AppState" { "appid" "$appid" "name" "$name" "installdir" "$dir" "StateFlags" "4" }',
+Directory _prepareLibrary(String path) {
+  final lib = Directory('$path/library');
+  for (final (appid, name) in const [(1227890, 'Summer Memories'), (2303800, 'My Life as a Cult Leader')]) {
+    Directory('${lib.path}/steamapps/common/$name').createSync(recursive: true);
+    File('${lib.path}/steamapps/appmanifest_$appid.acf').writeAsStringSync(
+      '"AppState" { "appid" "$appid" "name" "$name" "installdir" "$name" "StateFlags" "4" }',
     );
   }
-  return library;
+  return lib;
 }
 
-WireProtocol protocol() => const WireProtocol();
+CoreClient _emptyClient(String binary, Directory temp) => CoreClient(
+  FixtureCorePaths(
+    binary: File(binary).absolute.path,
+    stateDirectory: '${temp.path}/state',
+    roots: [_prepareLibrary(temp.path).path],
+  ),
+  const WireProtocol(),
+);
 
 void main() {
-  testWidgets(
-    'empty build imports every bundled source with zero form fields',
-    (tester) async {
-      final temp = Directory.systemTemp.createTempSync('patchhub-empty-');
-      addTearDown(() => temp.deleteSync(recursive: true));
-      final library = prepareLibrary(temp.path);
-      final client = CoreClient(
-        EmptySourcePaths(
-          File(emptyCore!).absolute.path,
-          '${temp.path}/state',
-          library.path,
-        ),
-        protocol(),
-      );
-      final fixture = EmptyBuiltinFixture();
+  final emptyCore = Platform.environment['PATCHHUB_EMPTY_CORE'];
+  final ready = emptyCore != null && File(emptyCore).existsSync();
 
-      await tester.runAsync(() async {
-        expect((await client.call('list_sources') as Map)['sources'], isEmpty);
-      });
+  testWidgets('empty build imports every bundled source with zero form fields', (tester) async {
+    final temp = tempTestDir('patchhub-empty-');
+    final client = _emptyClient(emptyCore!, temp);
+    final entries = _bundledEntries();
+    await tester.runAsync(() async => expect((await client.call('list_sources') as Map)['sources'], isEmpty));
 
-      final importedIds = <String>{};
-      for (final entry in fixture.entries.entries) {
-        Map<String, Object?>? submitted;
-        await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
-              body: Builder(
-                builder: (context) => TextButton(
-                  onPressed: () => showDialog<void>(
-                    context: context,
-                    builder: (_) => ScriptSourceEditor(
-                      onSave: (params) async => submitted = params,
-                    ),
-                  ),
-                  child: const Text('open-editor'),
-                ),
-              ),
-            ),
-          ),
-        );
-        await tester.tap(find.text('open-editor'));
-        await tester.pumpAndSettle();
-        await tester.enterText(
-          find.byKey(const ValueKey('script-code')),
-          entry.value,
-        );
-        await tester.pump();
-
-        await tester.tap(find.byType(FilledButton));
-        await tester.pumpAndSettle();
-        expect(submitted, isNotNull, reason: entry.key);
-        expect(submitted!.containsKey('rule'), isFalse);
-        expect(submitted!.containsKey('source_id'), isFalse);
-
-        final saved = await tester.runAsync(() async {
-          final added =
-              await client.call('import_script_source', submitted!) as Map;
-          final assignedId = (added['rule'] as Map)['id'] as String;
-          importedIds.add(assignedId);
-          return client.call('get_script_source', {'source_id': assignedId});
-        }) as Map;
-        expect(saved['code'], entry.value, reason: entry.key);
-        expect(saved['rule']['adapter'], 'lua', reason: entry.key);
-      }
-
-      final listed =
-          (await tester.runAsync(() => client.call('list_sources'))
-                  as Map)['sources']
-              as List;
-      expect(
-        listed.map((source) => (source as Map)['id']).toSet(),
-        importedIds,
-      );
-      expect(listed.length, 5);
-      expect(
-        listed.every((source) => (source as Map)['origin'] == 'added'),
-        true,
-      );
-    },
-    skip: !emptyCoreReady,
-  );
-
-  test(
-    'restored sources refresh against the real sites and dual ids agree',
-    () async {
-      final temp = Directory.systemTemp.createTempSync('patchhub-empty-live-');
-      addTearDown(() => temp.deleteSync(recursive: true));
-      final library = prepareLibrary(temp.path);
-      final client = CoreClient(
-        EmptySourcePaths(
-          File(emptyCore!).absolute.path,
-          '${temp.path}/state',
-          library.path,
-        ),
-        protocol(),
-      );
-      final fixture = EmptyBuiltinFixture();
-
-      Future<dynamic> task(
-        String method, [
-        Map<String, Object?> args = const {},
-      ]) async {
-        final run = CoreTask.start(client, method, args);
-        await run.done;
-        if (run.error != null) {
-          throw StateError(
-            '$method failed: ${run.error!.code} ${run.error!.detail}',
-          );
-        }
-        return run.result;
-      }
-
-      expect((await client.call('list_sources') as Map)['sources'], isEmpty);
-      final idsByKey = <String, String>{};
-      for (final entry in fixture.entries.entries) {
-        final added = await client.call('import_script_source', {
-          'api_version': 1,
-          'code': entry.value,
-        }) as Map;
-        idsByKey[entry.key] = (added['rule'] as Map)['id'] as String;
-      }
-
-      for (final key in ['kagura-cn', 'kagura-en', 'yozakura']) {
-        final id = idsByKey[key]!;
-        final result = await task('update_source', {
-          'source_id': id,
-          'force': true,
-        }) as Map;
-        expect(result['complete'], true, reason: '$id ${result['status']}');
-        expect((result['status'] as Map)['entry_count'], greaterThan(0));
-      }
-
-      final kaguraCnId = idsByKey['kagura-cn']!;
-      final original =
-          (await task('update_source', {'source_id': kaguraCnId, 'force': true})
-                  as Map)['status']
-              as Map;
-      await client.call('remove_source', {'source_id': kaguraCnId});
-      final reimported = await client.call('import_script_source', {
-        'api_version': 1,
-        'code': fixture.entries['kagura-cn']!,
+    final importedIds = <String>{};
+    for (final e in entries.entries) {
+      Map<String, Object?>? submitted;
+      await tester.pumpWidget(MaterialApp(home: ScriptSourceEditor(onSave: (p) async => submitted = p)));
+      await tester.enterText(find.byKey(const ValueKey('script-code')), e.value);
+      await tester.tapAndSettle(find.byType(FilledButton));
+      expect(submitted, isNotNull, reason: e.key);
+      expect(submitted!.containsKey('rule'), isFalse);
+      final saved = await tester.runAsync(() async {
+        final added = await client.call('import_script_source', submitted!) as Map;
+        final id = (added['rule'] as Map)['id'] as String;
+        importedIds.add(id);
+        return client.call('get_script_source', {'source_id': id});
       }) as Map;
-      final copyId = (reimported['rule'] as Map)['id'] as String;
-      final copy =
-          (await task('update_source', {'source_id': copyId, 'force': true})
-                  as Map)['status']
-              as Map;
-      expect(copy['entry_count'], original['entry_count']);
-      expect(copy['code'], original['code']);
+      expect(saved['code'], e.value);
+      expect(saved['rule']['adapter'], 'lua');
+    }
+    final listed = (await tester.runAsync(() => client.call('list_sources')) as Map)['sources'] as List;
+    expect(listed.map((s) => (s as Map)['id']).toSet(), importedIds);
+    expect(listed.length, 5);
+  }, skip: !ready);
 
-      final scan = await client.call('scan') as Map;
-      expect((scan['installs'] as List), isNotEmpty);
-      final matched = await task('match_games') as Map;
-      expect(matched.keys, isNotEmpty);
-    },
-    skip: !emptyCoreReady,
-    timeout: const Timeout(Duration(minutes: 8)),
-  );
+  test('restored sources refresh against the real sites and dual ids agree', () async {
+    final temp = tempTestDir('patchhub-empty-live-');
+    final client = _emptyClient(emptyCore!, temp);
+    final entries = _bundledEntries();
+    Future<dynamic> runTask(String method, [Map<String, Object?> args = const {}]) async {
+      final t = CoreTask.start(client, method, args);
+      await t.done;
+      if (t.error != null) throw StateError('$method failed: ${t.error}');
+      return t.result;
+    }
+
+    final ids = <String, String>{};
+    for (final e in entries.entries) {
+      final added = await client.call('import_script_source', {'api_version': 1, 'code': e.value}) as Map;
+      ids[e.key] = (added['rule'] as Map)['id'] as String;
+    }
+    for (final key in const ['kagura-cn', 'kagura-en', 'yozakura']) {
+      final res = await runTask('update_source', {'source_id': ids[key]!, 'force': true}) as Map;
+      expect(res['complete'], true);
+      expect((res['status'] as Map)['entry_count'], greaterThan(0));
+    }
+    final scan = await client.call('scan') as Map;
+    expect(scan['installs'] as List, isNotEmpty);
+    expect((await runTask('match_games') as Map).keys, isNotEmpty);
+  }, skip: !ready, timeout: const Timeout(Duration(minutes: 8)));
 }

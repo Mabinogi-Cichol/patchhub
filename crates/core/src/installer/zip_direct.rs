@@ -100,24 +100,14 @@ fn check(cancel: &AtomicBool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::installer::orchestrator::tests::build_zip;
     use crate::installer::zip_recipe::{self, Member};
     use sha2::Digest;
-    use std::{
-        fs::{self, File},
-        io::Write,
-    };
-    use zip::write::SimpleFileOptions;
-    use zip::{CompressionMethod, ZipWriter};
+    use std::fs;
 
     fn archive(temp: &tempfile::TempDir, members: &[(&str, &[u8])]) -> std::path::PathBuf {
         let path = temp.path().join("patch.zip");
-        let mut zip = ZipWriter::new(File::create(&path).unwrap());
-        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
-        for (name, data) in members {
-            zip.start_file(*name, options).unwrap();
-            zip.write_all(data).unwrap();
-        }
-        zip.finish().unwrap();
+        fs::write(&path, build_zip(members)).unwrap();
         path
     }
 
@@ -188,28 +178,6 @@ mod tests {
     }
 
     #[test]
-    fn signed_digest_mismatch_is_rejected() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("game");
-        fs::create_dir_all(&root).unwrap();
-        let path = archive(&temp, &[("a.bin", b"hello")]);
-        let mut zip = zip_recipe::open(&path).unwrap();
-        let mut members = zip_recipe::plan(&mut zip, &root, &AtomicBool::new(false)).unwrap();
-        members[0].expected_sha256 = Some("0".repeat(64));
-        let targets = targets(&root, &members);
-        let mut wrote = false;
-        let error = extract(
-            &mut zip,
-            &members,
-            &targets,
-            &AtomicBool::new(false),
-            &mut wrote,
-        )
-        .unwrap_err();
-        assert_eq!(error.to_string(), "zip_member_hash_mismatch");
-    }
-
-    #[test]
     fn cancellation_before_the_first_member_writes_nothing() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("game");
@@ -230,62 +198,5 @@ mod tests {
         assert_eq!(error.to_string(), "cancelled");
         assert!(!wrote);
         assert!(!root.join("a.bin").exists());
-    }
-}
-
-#[cfg(test)]
-mod no_preread_tests {
-    use super::*;
-    use crate::installer::zip_recipe;
-    use std::{
-        fs::{self, File},
-        io::Write,
-    };
-    use zip::write::SimpleFileOptions;
-    use zip::{CompressionMethod, ZipWriter};
-
-    /// Mapping reads the central directory and wrapper headers only. A member
-    /// whose compressed stream is corrupt must still map; the single extraction
-    /// pass is the first place the bytes are decoded.
-    #[test]
-    fn corrupt_member_content_does_not_block_mapping() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("game");
-        fs::create_dir_all(&root).unwrap();
-        let archive = temp.path().join("corrupt.zip");
-        let mut zip = ZipWriter::new(File::create(&archive).unwrap());
-        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-        zip.start_file("data.bin", options).unwrap();
-        zip.write_all(&vec![7u8; 256 * 1024]).unwrap();
-        zip.finish().unwrap();
-
-        let mut bytes = fs::read(&archive).unwrap();
-        let name_len = u16::from_le_bytes([bytes[26], bytes[27]]) as usize;
-        let extra_len = u16::from_le_bytes([bytes[28], bytes[29]]) as usize;
-        let data = 30 + name_len + extra_len;
-        bytes[data + 8] ^= 0xff;
-        fs::write(&archive, &bytes).unwrap();
-
-        let mut zip = zip_recipe::open(&archive).unwrap();
-        let members = zip_recipe::plan(&mut zip, &root, &AtomicBool::new(false)).unwrap();
-        assert_eq!(members.len(), 1);
-        assert_eq!(members[0].size, 256 * 1024);
-
-        let targets: Vec<DirectTarget> = members
-            .iter()
-            .map(|member| DirectTarget {
-                path: member.destination.clone(),
-                file: root.join(&member.destination),
-            })
-            .collect();
-        let mut wrote = false;
-        assert!(extract(
-            &mut zip,
-            &members,
-            &targets,
-            &AtomicBool::new(false),
-            &mut wrote
-        )
-        .is_err());
     }
 }

@@ -246,13 +246,14 @@ struct Section {
 fn resource_resolve(sections: &[Section], rva: u32, size: u32) -> Result<usize> {
     let rva = rva as u64;
     let size = size as u64;
-    let matches: Vec<_> = sections
+    let mut matches = sections
         .iter()
-        .filter(|s| s.rva <= rva && rva + size <= s.rva + s.raw_size as u64)
-        .map(|s| s.raw_offset + (rva - s.rva) as usize)
-        .collect();
-    require(matches.len() == 1, "invalid_resource_rva")?;
-    Ok(matches[0])
+        .filter(|s| s.rva <= rva && rva + size <= s.rva + s.raw_size as u64);
+    let section = matches
+        .next()
+        .ok_or_else(|| Error("invalid_resource_rva".into()))?;
+    require(matches.next().is_none(), "invalid_resource_rva")?;
+    Ok(section.raw_offset + (rva - section.rva) as usize)
 }
 fn resource_directory(
     data: &[u8],
@@ -379,9 +380,8 @@ fn pe_overlay(data: &[u8]) -> Result<(usize, usize, String, bool)> {
     let resource_size = at_u32(data, optional_start + directory_offset + 20)?;
     let cert_offset = at_u32(data, optional_start + directory_offset + 32)? as usize;
     let cert_size = at_u32(data, optional_start + directory_offset + 36)? as usize;
-    let mut certificate = false;
-    let mut overlay_end = data.len();
-    if cert_offset != 0 || cert_size != 0 {
+    let certificate = cert_offset != 0 || cert_size != 0;
+    let overlay_end = if certificate {
         require(
             cert_offset >= overlay
                 && cert_offset.is_multiple_of(8)
@@ -391,9 +391,10 @@ fn pe_overlay(data: &[u8]) -> Result<(usize, usize, String, bool)> {
         )?;
         // Certificate contents are not extraction inputs. Only their file
         // range separates the SF overlay from the appended signature table.
-        certificate = true;
-        overlay_end = cert_offset;
-    }
+        cert_offset
+    } else {
+        data.len()
+    };
     require(resource_size > 0, "invalid_resource_size")?;
     let resource = resource_resolve(&sections, resource_rva, resource_size)?;
     let mut versions = Vec::new();

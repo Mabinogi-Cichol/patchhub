@@ -1,16 +1,6 @@
 import { onUnmounted, reactive, ref } from 'vue'
-import type {
-  SourceSummary,
-  SourceProgressEvent,
-  SourceUpdateResult,
-  AddSourceResult,
-} from '../../../../packages/contracts/generated/protocol'
-import {
-  errorText,
-  type RemoteApi,
-  type TaskSnapshot,
-  type RemoteError,
-} from '../remote-api'
+import type { AddSourceResult, SourceSummary, SourceProgressEvent, SourceUpdateResult } from '../../../../packages/contracts/generated/protocol'
+import { errorText, isCancellation, taskPath, type RemoteApi, type RemoteError, type TaskSnapshot } from '../remote-api'
 
 type Feedback = {
   id?: string
@@ -28,19 +18,16 @@ export type SavedSource = AddSourceResult & {
   task_error?: RemoteError
 }
 
+const warningLabels: Partial<Record<string, string>> = {
+  source_offline_cached: '离线，缓存可用',
+  source_browser_verification_required: '等待站点验证',
+  source_age_verification_required: '等待站点验证',
+  source_partial: '索引更新不完整',
+  failed: '更新失败',
+  source_refresh_failed: '更新失败',
+}
 export function sourceWarning(status: string) {
-  const labels: Record<string, string> = {
-    source_offline_cached: '离线，缓存可用',
-    source_browser_verification_required: '等待站点验证',
-    source_age_verification_required: '等待站点验证',
-    source_partial: '索引更新不完整',
-    failed: '更新失败',
-    source_refresh_failed: '更新失败',
-  }
-  return (
-    labels[status] ||
-    (/^discovery_http_\d{3}$/.test(status) ? '来源请求失败' : '')
-  )
+  return warningLabels[status] || (/^discovery_http_\d{3}$/.test(status) ? '来源请求失败' : '')
 }
 export function lastCheck(seconds: number | null) {
   if (!seconds) return '尚未检查'
@@ -50,21 +37,17 @@ export function lastCheck(seconds: number | null) {
     : date.toLocaleString('zh-CN')
   return `最近检查 ${time}`
 }
-function progressLabel(p: SourceProgressEvent | null) {
-  switch (p?.phase) {
-    case 'index':
-      return '正在读取索引'
-    case 'details':
-      return '准备匹配游戏'
-    case 'matched':
-      return p.total > 0 ? `匹配游戏 ${p.completed}/${p.total}` : '匹配游戏'
-    case 'browser_verification':
-      return '等待站点验证'
-    case 'browser_collect':
-      return '正在读取来源列表'
-    default:
-      return p?.phase ? '正在更新' : '正在启动'
-  }
+const progressLabels: Partial<Record<string, string>> = {
+  index: '正在读取索引',
+  details: '准备匹配游戏',
+  browser_verification: '等待站点验证',
+  browser_collect: '正在读取来源列表',
+}
+function progressLabel(progress: SourceProgressEvent | null) {
+  if (!progress?.phase) return '正在启动'
+  if (progress.phase === 'matched')
+    return progress.total > 0 ? `匹配游戏 ${progress.completed}/${progress.total}` : '匹配游戏'
+  return progressLabels[progress.phase] || '正在更新'
 }
 export function useSources(api: RemoteApi, initialSources: SourceSummary[]) {
   const sources = ref(initialSources)
@@ -107,81 +90,69 @@ export function useSources(api: RemoteApi, initialSources: SourceSummary[]) {
       loading.value = false
     }
   }
-  async function mutate(path: string, method: 'PUT' | 'DELETE', body?: object) {
-    await api.request(path, method, body)
-    const title = method === 'DELETE' ? '来源已删除' : '设置已保存'
+  async function refreshAfterChange(title: string, detail?: string) {
     try {
       await refresh()
-      message(title)
+      message(title, !!detail, detail)
       return true
     } catch (e) {
       message(title, true, `暂时无法刷新列表，可点击「刷新」核对结果。${errorText(e)}`)
       return false
     }
   }
+  async function mutate(path: string, method: 'PUT' | 'DELETE', body?: object) {
+    await api.request(path, method, body)
+    return refreshAfterChange(method === 'DELETE' ? '来源已删除' : '设置已保存')
+  }
   function schedule(id: string, state: Feedback) {
     state.timer = window.setTimeout(() => void poll(id, state), 1000)
   }
-  async function poll(id: string, state: Feedback) {
+  async function poll(id: string, state: Feedback, cancelFrom?: Feedback) {
     if (feedback[id] !== state) return
+    const path = taskPath(state.id!)
     try {
-      const task = await api.request<SourceTask>(
-        `/tasks/${encodeURIComponent(state.id!)}`,
-      )
+      const task = cancelFrom
+        ? await api.request<SourceTask>(`${path}/cancel`, 'POST')
+        : await api.request<SourceTask>(path)
       if (feedback[id] === state) await apply(id, task)
     } catch (e) {
-      if (feedback[id] === state)
+      if (feedback[id] !== state) return
+      const detail = errorText(e)
+      if (cancelFrom) {
+        schedule(id, set(id, { ...cancelFrom, label: '取消失败', detail }))
+      } else {
         set(id, {
           id: state.id,
           label: '任务状态读取失败',
           action: '重查',
-          detail: errorText(e),
+          detail,
         })
+      }
     }
   }
   async function apply(id: string, task: SourceTask) {
     if (task.running) {
       const failure = task.control_error
       const cancelling = task.cancel_requested && !failure
-      const state = set(id, {
+      schedule(id, set(id, {
         id: task.task_id,
         action: '取消',
         busy: true,
         locked: cancelling,
-        label: failure
-          ? '取消失败'
-          : cancelling
-            ? '正在取消'
-            : progressLabel(task.progress),
+        label: failure ? '取消失败' : cancelling ? '正在取消' : progressLabel(task.progress),
         detail: failure?.detail || failure?.code,
-      })
-      schedule(id, state)
+      }))
       return
     }
     const status = task.result?.status?.code ?? ''
-    const cancelled = task.error
-      ? ['cancelled', 'task_cancelled', 'user_cancelled'].includes(
-          task.error.code,
-        )
-      : task.cancel_requested && !task.result
-    const warning = cancelled
-      ? ''
-      : task.error
-        ? '更新失败'
-        : sourceWarning(status)
+    const cancelled = task.error ? isCancellation(task.error) : task.cancel_requested && !task.result
+    const warning = cancelled ? '' : task.error ? '更新失败' : sourceWarning(status)
+    const result = status === 'source_not_modified' ? '无变化' : '已更新'
     const state = set(id, {
       id: task.task_id,
       action: '更新',
-      label:
-        warning ||
-        (cancelled
-          ? '已取消'
-          : status === 'source_not_modified'
-            ? '无变化'
-            : '已更新'),
-      detail: warning
-        ? task.error?.detail || task.error?.code || status
-        : undefined,
+      label: warning || (cancelled ? '已取消' : result),
+      detail: warning ? task.error?.detail || task.error?.code || status : undefined,
     })
     if (!warning)
       state.timer = window.setTimeout(() => {
@@ -191,10 +162,7 @@ export function useSources(api: RemoteApi, initialSources: SourceSummary[]) {
       await refresh()
     } catch (e) {
       if (feedback[id] === state)
-        message(
-          `任务已结束，但刷新来源失败：${errorText(e)}。请点击刷新列表。`,
-          true,
-        )
+        message(`任务已结束，但刷新来源失败：${errorText(e)}。请点击刷新列表。`, true)
     }
   }
   function track({ source_id, task_id }: TaskRef) {
@@ -212,8 +180,7 @@ export function useSources(api: RemoteApi, initialSources: SourceSummary[]) {
     if (current?.locked) return
     if (current?.action === '重查') {
       const state = set(id, { ...current, label: '查询任务状态', locked: true })
-      await poll(id, state)
-      return
+      return poll(id, state)
     }
     if (current?.action === '取消') {
       const state = set(id, {
@@ -222,23 +189,7 @@ export function useSources(api: RemoteApi, initialSources: SourceSummary[]) {
         detail: undefined,
         locked: true,
       })
-      try {
-        const task = await api.request<SourceTask>(
-          `/tasks/${encodeURIComponent(current.id!)}/cancel`,
-          'POST',
-        )
-        if (feedback[id] === state) await apply(id, task)
-      } catch (e) {
-        if (feedback[id] === state) {
-          const running = set(id, {
-            ...current,
-            label: '取消失败',
-            detail: errorText(e),
-          })
-          schedule(id, running)
-        }
-      }
-      return
+      return poll(id, state, current)
     }
     const state = set(id, {
       action: '更新',
@@ -264,11 +215,7 @@ export function useSources(api: RemoteApi, initialSources: SourceSummary[]) {
     updatingAll.value = true
     notice.value = undefined
     try {
-      const result = await api.request<{ tasks: TaskRef[] }>(
-        '/updates',
-        'POST',
-        { force: false },
-      )
+      const result = await api.request<{ tasks: TaskRef[] }>('/updates', 'POST', { force: false })
       result.tasks.forEach(track)
       if (!result.tasks.length) message('没有需要更新的来源')
     } catch (e) {
@@ -286,14 +233,9 @@ export function useSources(api: RemoteApi, initialSources: SourceSummary[]) {
         action: '更新',
         detail: result.task_error.detail || result.task_error.code,
       })
-    try {
-      await refresh()
-      message('脚本已保存', !!result.task_error, result.task_error
-        ? '首次更新未能启动，可以在该来源手动点「更新」。'
-        : undefined)
-    } catch (e) {
-      message('脚本已保存', true, `暂时无法刷新列表，可点击「刷新」核对结果。${errorText(e)}`)
-    }
+    await refreshAfterChange('脚本已保存', result.task_error
+      ? '首次更新未能启动，可以在该来源手动点「更新」。'
+      : undefined)
   }
   onUnmounted(() => {
     Object.keys(feedback).forEach(clear)

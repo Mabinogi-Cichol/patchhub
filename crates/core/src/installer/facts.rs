@@ -173,27 +173,7 @@ pub(crate) fn open_nofollow(path: &Path) -> Result<File> {
 }
 #[cfg(windows)]
 fn windows_handle_identity(file: &File) -> Result<FileIdentity> {
-    use std::os::windows::io::AsRawHandle;
-    #[repr(C)]
-    struct Information {
-        attributes: u32,
-        times: [u32; 6],
-        volume: u32,
-        size_high: u32,
-        size_low: u32,
-        links: u32,
-        index_high: u32,
-        index_low: u32,
-    }
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetFileInformationByHandle(handle: *mut std::ffi::c_void, info: *mut Information)
-            -> i32;
-    }
-    let mut info: Information = unsafe { std::mem::zeroed() };
-    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
-        return Err(std::io::Error::last_os_error());
-    }
+    let info = crate::windows_file::information(file)?;
     if info.attributes & 0x400 != 0 {
         return Err(invalid("exe_linked_game_file"));
     }

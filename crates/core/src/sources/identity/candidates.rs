@@ -6,8 +6,6 @@ use crate::sources::{canonical, invalid, model::*, validate, Result};
 use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-// ---- candidate construction ----------------------------------------------
-
 #[derive(Clone, PartialEq, Eq)]
 struct GroupKey {
     languages: Vec<String>,
@@ -15,7 +13,6 @@ struct GroupKey {
     filename: Option<String>,
 }
 
-/// Port of `discovery.py::_candidate`.
 #[allow(clippy::too_many_arguments)]
 pub fn build_candidates(
     rule: &SourceRule,
@@ -28,8 +25,22 @@ pub fn build_candidates(
     mirrors: &[Mirror],
     query: &QueryContext,
 ) -> Vec<SourceCandidate> {
-    build_candidates_with_download_group(
-        rule, title, page, text, ids, aliases, reported, mirrors, query, false,
+    build_candidates_inner(
+        rule,
+        title,
+        page,
+        text,
+        ids,
+        aliases,
+        reported,
+        mirrors,
+        query,
+        false,
+        &[],
+        None,
+        None,
+        None,
+        CacheStatus::Fresh,
     )
 }
 
@@ -105,21 +116,18 @@ fn candidate_matches_targets(
         .chain(alias_list.iter().map(String::as_str))
         .any(|value| {
             let stripped = game_title(value);
-            let matched = [value, stripped.as_str()].into_iter().any(|variant| {
-                targets.contains(&validate::discovery_normal(variant))
+            let matched = [value, stripped.as_str()].into_iter().any(|v| {
+                targets.contains(&validate::discovery_normal(v))
                     || (split_mode
-                        && validate::split_names(variant).into_iter().any(|part| {
-                            targets.contains(&validate::normal(&part))
-                                || targets.contains(&validate::discovery_normal(&part))
+                        && validate::split_names(v).into_iter().any(|p| {
+                            targets.contains(&validate::normal(&p))
+                                || targets.contains(&validate::discovery_normal(&p))
                         }))
             });
             matched
         })
 }
 
-/// Exact normalized base/DLC title match used to upgrade trusted publisher
-/// candidates (`rule.official_title_match` or queries carrying Steam DLC context)
-/// from `MatchBasis::Title` to `MatchBasis::OfficialTitle`.
 fn matches_trusted_title(
     rule: &SourceRule,
     title: &str,
@@ -129,19 +137,13 @@ fn matches_trusted_title(
     if !rule.official_title_match && query.related_dlc.is_empty() {
         return false;
     }
-    let split_mode = rule.official_title_match;
     let targets = collect_match_targets(
         std::iter::once(query.name.as_str())
             .chain(query.localized_name.as_deref())
-            .chain(
-                query
-                    .related_dlc
-                    .iter()
-                    .filter_map(|dlc| dlc.name.as_deref()),
-            ),
-        split_mode,
+            .chain(query.related_dlc.iter().filter_map(|d| d.name.as_deref())),
+        rule.official_title_match,
     );
-    candidate_matches_targets(title, alias_list, &targets, split_mode)
+    candidate_matches_targets(title, alias_list, &targets, rule.official_title_match)
 }
 
 fn matched_dlc_for_candidate(
@@ -151,62 +153,26 @@ fn matched_dlc_for_candidate(
     alias_list: &[String],
     query: &QueryContext,
 ) -> Option<u32> {
-    if let Some(dlc) = query
-        .related_dlc
-        .iter()
-        .find(|dlc| ids.contains(&dlc.appid))
-    {
+    if let Some(dlc) = query.related_dlc.iter().find(|d| ids.contains(&d.appid)) {
         return Some(dlc.appid);
     }
-    let split_mode = rule.official_title_match;
-    let base_targets = collect_match_targets(
+    let split = rule.official_title_match;
+    let base = collect_match_targets(
         std::iter::once(query.name.as_str()).chain(query.localized_name.as_deref()),
-        split_mode,
+        split,
     );
-    if candidate_matches_targets(title, alias_list, &base_targets, split_mode) {
+    if candidate_matches_targets(title, alias_list, &base, split) {
         return None;
     }
     for dlc in &query.related_dlc {
         if let Some(name) = dlc.name.as_deref() {
-            let dlc_targets = collect_match_targets(std::iter::once(name), split_mode);
-            if candidate_matches_targets(title, alias_list, &dlc_targets, split_mode) {
+            let targets = collect_match_targets(std::iter::once(name), split);
+            if candidate_matches_targets(title, alias_list, &targets, split) {
                 return Some(dlc.appid);
             }
         }
     }
     None
-}
-
-#[allow(clippy::too_many_arguments)]
-fn build_candidates_with_download_group(
-    rule: &SourceRule,
-    title: &str,
-    page: &str,
-    text: &str,
-    ids: &[u32],
-    aliases: &[String],
-    reported: &str,
-    mirrors: &[Mirror],
-    query: &QueryContext,
-    single_download_group: bool,
-) -> Vec<SourceCandidate> {
-    build_candidates_inner(
-        rule,
-        title,
-        page,
-        text,
-        ids,
-        aliases,
-        reported,
-        mirrors,
-        query,
-        single_download_group,
-        &[],
-        None,
-        None,
-        None,
-        CacheStatus::Fresh,
-    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -233,14 +199,14 @@ fn build_candidates_inner(
     } else {
         aliases.to_vec()
     };
-    alias_list.retain(|alias| !alias.is_empty());
+    alias_list.retain(|a| !a.is_empty());
     let matched_dlc = matched_dlc_for_candidate(rule, ids, title, &alias_list, query);
     let has_ids = ids.contains(&appid) || matched_dlc.is_some_and(|dlc| ids.contains(&dlc));
     let trusted_title = matches_trusted_title(rule, title, &alias_list, query);
     if !has_ids
         && matched_dlc.is_none()
         && !trusted_title
-        && !alias_list.iter().any(|alias| title_relevant(alias, query))
+        && !alias_list.iter().any(|a| title_relevant(a, query))
     {
         return Vec::new();
     }
@@ -253,7 +219,7 @@ fn build_candidates_inner(
     if variant == Variant::Demo || (!has_ids && gog_only(text)) {
         return Vec::new();
     }
-    let platforms: Vec<String> = if has_ids
+    let platforms = if has_ids
         || (rule.official_title_match && trusted_title)
         || word_bounded_ci(text, "steam")
     {
@@ -274,34 +240,25 @@ fn build_candidates_inner(
         } else {
             mirror_key(mirror)
         };
-        match groups.iter().position(|entry| entry.0 == key) {
-            Some(position) => groups[position].1.push(mirror.clone()),
+        match groups.iter().position(|e| e.0 == key) {
+            Some(pos) => groups[pos].1.push(mirror.clone()),
             None => groups.push((key, vec![mirror.clone()])),
         }
     }
-    let unversioned: Vec<GroupKey> = groups
+    let versioned_count = groups
         .iter()
-        .filter(|entry| entry.0.version.is_none() && entry.0.filename.is_none())
-        .map(|entry| entry.0.clone())
-        .collect();
-    let versioned_count = groups.len() - unversioned.len();
-    if versioned_count == 1 && !unversioned.is_empty() {
-        let versioned_key = groups
+        .filter(|(key, _)| key.version.is_some() || key.filename.is_some())
+        .count();
+    if versioned_count == 1 && groups.len() > 1 {
+        let target = groups
             .iter()
-            .find(|entry| !(entry.0.version.is_none() && entry.0.filename.is_none()))
-            .map(|entry| entry.0.clone());
-        if let Some(versioned_key) = versioned_key {
-            for key in unversioned {
-                let position = groups.iter().position(|entry| entry.0 == key);
-                if let Some(position) = position {
-                    let (_, mut entries) = groups.remove(position);
-                    let target = groups.iter().position(|entry| entry.0 == versioned_key);
-                    if let Some(target) = target {
-                        groups[target].1.append(&mut entries);
-                    }
-                }
-            }
+            .position(|(key, _)| key.version.is_some() || key.filename.is_some())
+            .expect("one versioned group");
+        let mut versioned = groups.remove(target);
+        for (_, mut entries) in groups.drain(..) {
+            versioned.1.append(&mut entries);
         }
+        groups.push(versioned);
     }
     if groups.is_empty() {
         groups.push((
@@ -315,19 +272,54 @@ fn build_candidates_inner(
     }
 
     let mut result = Vec::new();
+    let canon_page = canonical::canonical_page_url(page);
+    let game_title_value = {
+        let v = game_title(title);
+        if !v.is_empty() {
+            v
+        } else {
+            alias_list
+                .first()
+                .cloned()
+                .unwrap_or_else(|| title.to_string())
+        }
+    };
+    let (game_appid, parent_appid, match_basis) = if has_ids {
+        (
+            Some(appid),
+            (variant == Variant::Dlc).then_some(appid),
+            MatchBasis::Appid,
+        )
+    } else if trusted_title {
+        (
+            Some(appid),
+            (variant == Variant::Dlc).then_some(appid),
+            MatchBasis::OfficialTitle,
+        )
+    } else {
+        (None, None, MatchBasis::Title)
+    };
+    let patch_updated_at = (find_ci(text, "updated").is_some() || text.contains("更新"))
+        .then(|| date(text))
+        .flatten();
+    let upstream_page = explicit_upstream_page
+        .map(str::to_string)
+        .or_else(|| (rule.role != SourceRole::FallbackIndexer).then(|| page.to_string()));
+
     for (key, entries) in groups {
-        let mut version = key.version.clone();
-        if version.is_none() && all_versions.len() == 1 {
-            version = Some(all_versions[0].clone());
-        }
-        let mut group_languages = key.languages.clone();
-        if group_languages.is_empty() {
-            if !explicit_languages.is_empty() {
-                group_languages = explicit_languages.to_vec();
-            } else if !single_download_group {
-                group_languages = language(text);
-            }
-        }
+        let version = key
+            .version
+            .clone()
+            .or_else(|| (all_versions.len() == 1).then(|| all_versions[0].clone()));
+        let group_languages = if !key.languages.is_empty() {
+            key.languages.clone()
+        } else if !explicit_languages.is_empty() {
+            explicit_languages.to_vec()
+        } else if !single_download_group {
+            language(text)
+        } else {
+            Vec::new()
+        };
         let observed = observed_format(&entries);
         let mut warnings = Vec::new();
         if !matches!(reported, "unknown" | "web")
@@ -347,91 +339,48 @@ fn build_candidates_inner(
         }
 
         let version_identity = match (&version, &key.filename) {
-            (Some(version), Some(filename)) if !filename.is_empty() => {
-                format!("{version}:{filename}")
-            }
-            (Some(version), _) => version.clone(),
-            (None, Some(filename)) if !filename.is_empty() => {
-                format!("page-unknown:{filename}")
-            }
+            (Some(v), Some(f)) if !f.is_empty() => format!("{v}:{f}"),
+            (Some(v), _) => v.clone(),
+            (None, Some(f)) if !f.is_empty() => format!("page-unknown:{f}"),
             _ => "page-unknown".to_string(),
         };
-        let identity = serde_json::Value::Array(vec![
-            serde_json::Value::String(rule.id.clone()),
-            serde_json::Value::String(canonical::canonical_page_url(page)),
-            serde_json::Value::String(variant_str(variant).to_string()),
-            serde_json::Value::Array(
-                group_languages
-                    .iter()
-                    .cloned()
-                    .map(serde_json::Value::String)
-                    .collect(),
-            ),
-            serde_json::Value::String(version_identity.clone()),
+        let identity = serde_json::json!([
+            rule.id,
+            canon_page,
+            variant_str(variant),
+            group_languages,
+            version_identity
         ]);
-        let candidate_id = canonical::candidate_id(&identity);
-
-        let game_title_value = {
-            let value = game_title(title);
-            if !value.is_empty() {
-                value
-            } else if let Some(first) = alias_list.first() {
-                first.clone()
-            } else {
-                title.to_string()
-            }
-        };
-        let (game_appid, parent_appid, match_basis) = if has_ids {
-            (
-                Some(appid),
-                (variant == Variant::Dlc).then_some(appid),
-                MatchBasis::Appid,
-            )
-        } else if trusted_title {
-            (
-                Some(appid),
-                (variant == Variant::Dlc).then_some(appid),
-                MatchBasis::OfficialTitle,
-            )
-        } else {
-            (None, None, MatchBasis::Title)
-        };
         let mut candidate = SourceCandidate {
             parser_fingerprint: None,
-            candidate_id,
+            candidate_id: canonical::candidate_id(&identity),
             source_id: rule.id.clone(),
-            source_record_id: canonical::canonical_page_url(page),
+            source_record_id: canon_page.clone(),
             game_appid,
             parent_appid,
             aliases: alias_list.clone(),
-            game_title: game_title_value,
+            game_title: game_title_value.clone(),
             patch_title: title.to_string(),
             variant,
             requires_dlc: requires_dlc.clone(),
             excludes_dlc: None,
             platforms: platforms.clone(),
-            patch_kind: "adult_content".to_string(),
-            languages: group_languages.clone(),
-            version_raw: version.clone(),
+            patch_kind: "adult_content".into(),
+            languages: group_languages,
+            version_raw: version,
             version_evidence: all_versions.clone(),
             version_identity,
             published_at: published_at.map(str::to_string),
-            patch_updated_at: if find_ci(text, "updated").is_some() || text.contains("更新") {
-                date(text)
-            } else {
-                None
-            },
+            patch_updated_at: patch_updated_at.clone(),
             source_page: page.to_string(),
-            upstream_page: explicit_upstream_page
-                .map(str::to_string)
-                .or_else(|| (rule.role != SourceRole::FallbackIndexer).then(|| page.to_string())),
-            mirrors: entries.clone(),
+            upstream_page: upstream_page.clone(),
+            mirrors: entries,
             format_reported: parse_format(reported),
             format_observed: parse_format(&observed),
             capability: Capability::DiscoverOnly,
             identity_evidence: if has_ids {
                 vec![IdentityEvidence {
-                    kind: "steam_appid".to_string(),
+                    kind: "steam_appid".into(),
                     appid: Some(appid),
                     page: Some(page.to_string()),
                 }]
@@ -460,29 +409,19 @@ fn build_candidates_inner(
 fn mirror_key(mirror: &Mirror) -> GroupKey {
     let decoded = percent_decode(&mirror.url);
     let languages = language(&decoded);
-    let artifact = mirror.format == "zip" || mirror.format == "exe";
-    let filename = if artifact {
-        let parsed = url::Url::parse(&mirror.url);
-        let base = parsed
-            .as_ref()
+    let filename = if mirror.format == "zip" || mirror.format == "exe" {
+        let base = url::Url::parse(&mirror.url)
             .ok()
-            .and_then(|url| url.path_segments()?.next_back())
+            .and_then(|u| u.path_segments()?.next_back().map(str::to_owned))
             .unwrap_or_default();
-        Some(percent_decode(base))
+        Some(percent_decode(&base))
     } else {
         None
     };
-    let version = match &filename {
-        Some(filename) if !filename.is_empty() => {
-            let found = versions(filename);
-            if found.len() == 1 {
-                Some(found[0].clone())
-            } else {
-                None
-            }
-        }
-        _ => None,
-    };
+    let version = filename.as_deref().filter(|f| !f.is_empty()).and_then(|f| {
+        let found = versions(f);
+        (found.len() == 1).then(|| found[0].clone())
+    });
     GroupKey {
         languages,
         version,
@@ -491,22 +430,22 @@ fn mirror_key(mirror: &Mirror) -> GroupKey {
 }
 
 fn observed_format(entries: &[Mirror]) -> String {
-    let mut formats: Vec<String> = Vec::new();
-    for entry in entries {
-        if entry.format != "web" && !formats.contains(&entry.format) {
-            formats.push(entry.format.clone());
+    let mut formats = Vec::new();
+    for e in entries {
+        if e.format != "web" && !formats.contains(&e.format) {
+            formats.push(e.format.clone());
         }
     }
     match formats.len() {
         1 => formats[0].clone(),
-        count if count > 1 => "mixed".to_string(),
-        _ if entries.is_empty() => "unknown".to_string(),
-        _ => "web".to_string(),
+        n if n > 1 => "mixed".into(),
+        _ if entries.is_empty() => "unknown".into(),
+        _ => "web".into(),
     }
 }
 
-fn parse_format(value: &str) -> ArtifactFormat {
-    match value {
+fn parse_format(v: &str) -> ArtifactFormat {
+    match v {
         "zip" => ArtifactFormat::Zip,
         "exe" => ArtifactFormat::Exe,
         "web" => ArtifactFormat::Web,
@@ -515,8 +454,8 @@ fn parse_format(value: &str) -> ArtifactFormat {
     }
 }
 
-fn variant_str(variant: Variant) -> &'static str {
-    match variant {
+fn variant_str(v: Variant) -> &'static str {
+    match v {
         Variant::Base => "base",
         Variant::Dlc => "dlc",
         Variant::Demo => "demo",
@@ -525,131 +464,109 @@ fn variant_str(variant: Variant) -> &'static str {
 }
 
 fn dlc_conditions_unknown(text: &str) -> bool {
-    dlc_line_condition(text, &["没", "沒", "未"])
-}
-
-/// Shared `(?:markers).*?(?:购买|購買).*?DLC` matcher (`.*?` stays on one line).
-fn dlc_line_condition(text: &str, markers: &[&str]) -> bool {
-    for marker in markers {
+    for marker in ["没", "沒", "未"] {
         let mut search = 0;
-        while let Some(position) = text[search..].find(marker) {
-            let absolute = search + position;
-            let rest = &text[absolute + marker.len()..];
-            let line_end = rest.find('\n').unwrap_or(rest.len());
-            let line = &rest[..line_end];
-            if let Some(buy) = find_buy(line) {
+        while let Some(pos) = text[search..].find(marker) {
+            let abs = search + pos;
+            let rest = &text[abs + marker.len()..];
+            let line = &rest[..rest.find('\n').unwrap_or(rest.len())];
+            if let Some(buy) = line.find("购买").or_else(|| line.find("購買")) {
                 if find_ci(&line[buy..], "DLC").is_some() {
                     return true;
                 }
             }
-            search = absolute + marker.len();
+            search = abs + marker.len();
         }
     }
-    if let Some(position) = find_ci(text, "without") {
-        let rest = &text[position..];
-        let line_end = rest.find('\n').unwrap_or(rest.len());
-        if find_ci(&rest[..line_end], "DLC").is_some() {
-            return true;
-        }
-    }
-    false
-}
-
-fn find_buy(text: &str) -> Option<usize> {
-    text.find("购买").or_else(|| text.find("購買"))
+    find_ci(text, "without").is_some_and(|p| {
+        let rest = &text[p..];
+        find_ci(&rest[..rest.find('\n').unwrap_or(rest.len())], "DLC").is_some()
+    })
 }
 
 fn gog_only(text: &str) -> bool {
     for marker in ["GOG", "Android", "DLsite"] {
         let mut search = 0;
-        while let Some(position) = find_ci(&text[search..], marker) {
-            let absolute = search + position;
-            let rest = &text[absolute + marker.len()..];
-            let line_end = rest.find('\n').unwrap_or(rest.len());
-            let line = &rest[..line_end];
+        while let Some(pos) = find_ci(&text[search..], marker) {
+            let abs = search + pos;
+            let rest = &text[abs + marker.len()..];
+            let line = &rest[..rest.find('\n').unwrap_or(rest.len())];
             if find_ci(line, "only").is_some() || line.contains("专用") || line.contains("專用")
             {
                 return true;
             }
-            search = absolute + marker.len();
+            search = abs + marker.len();
         }
     }
     false
 }
 
-// ---- validate / enrich / merge / fallback --------------------------------
-
-/// Port of `discovery.py::validate_candidate` for a single candidate.
-pub fn validate_candidate(candidate: &SourceCandidate, rule: &SourceRule) -> Result<()> {
-    if !valid_candidate_id(&candidate.candidate_id) {
+pub fn validate_candidate(c: &SourceCandidate, rule: &SourceRule) -> Result<()> {
+    if !c.candidate_id.strip_prefix("candidate-").is_some_and(|r| {
+        r.len() == 24
+            && r.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    }) {
         return Err(invalid("invalid_discovery_candidate"));
     }
-    for value in [
-        &candidate.source_id,
-        &candidate.source_record_id,
-        &candidate.game_title,
-        &candidate.patch_title,
-        &candidate.version_identity,
-    ] {
-        if value.is_empty() || value.chars().count() > 2048 {
-            return Err(invalid("invalid_discovery_text"));
-        }
+    if [
+        &c.source_id,
+        &c.source_record_id,
+        &c.game_title,
+        &c.patch_title,
+        &c.version_identity,
+    ]
+    .iter()
+    .any(|v| v.is_empty() || v.chars().count() > 2048)
+    {
+        return Err(invalid("invalid_discovery_text"));
     }
-    for values in [
-        &candidate.aliases,
-        &candidate.languages,
-        &candidate.platforms,
-        &candidate.warnings,
-        &candidate.version_evidence,
-    ] {
-        if values.iter().any(|value| value.chars().count() > 1024) {
-            return Err(invalid("invalid_discovery_list"));
-        }
+    if [
+        &c.aliases,
+        &c.languages,
+        &c.platforms,
+        &c.warnings,
+        &c.version_evidence,
+    ]
+    .iter()
+    .any(|vs| vs.iter().any(|v| v.chars().count() > 1024))
+    {
+        return Err(invalid("invalid_discovery_list"));
     }
-    for values in [&candidate.requires_dlc, &candidate.excludes_dlc]
+    if [&c.requires_dlc, &c.excludes_dlc]
         .into_iter()
         .flatten()
+        .any(|vs| vs.contains(&0))
     {
-        if values.contains(&0) {
-            return Err(invalid("invalid_discovery_dlc"));
-        }
+        return Err(invalid("invalid_discovery_dlc"));
     }
-    if candidate.source_id != rule.id {
+    if c.source_id != rule.id {
         return Err(invalid("invalid_discovery_source"));
     }
-    validate::allowed_url(&candidate.source_page, &rule.page_hosts, false)
+    validate::allowed_url(&c.source_page, &rule.page_hosts, false)
         .map_err(|_| invalid("invalid_discovery_url"))?;
-    if let Some(upstream) = &candidate.upstream_page {
-        if !upstream.is_empty() {
-            validate::navigation_url(upstream).map_err(|_| invalid("invalid_discovery_url"))?;
-        }
+    if let Some(u) = c.upstream_page.as_deref().filter(|u| !u.is_empty()) {
+        validate::navigation_url(u).map_err(|_| invalid("invalid_discovery_url"))?;
     }
-    for mirror in &candidate.mirrors {
-        if !matches!(mirror.format.as_str(), "zip" | "exe" | "web" | "unknown") {
+    for m in &c.mirrors {
+        if !matches!(m.format.as_str(), "zip" | "exe" | "web" | "unknown") {
             return Err(invalid("invalid_discovery_mirror"));
         }
-        validate::navigation_url(&mirror.url).map_err(|_| invalid("invalid_discovery_url"))?;
+        validate::navigation_url(&m.url).map_err(|_| invalid("invalid_discovery_url"))?;
     }
-    if candidate.game_appid == Some(0) || candidate.parent_appid == Some(0) {
+    if c.game_appid == Some(0) || c.parent_appid == Some(0) {
         return Err(invalid("invalid_discovery_appid"));
     }
-    if matched_basis(candidate.match_basis) && candidate.game_appid.is_none() {
+    if matches!(
+        c.match_basis,
+        MatchBasis::Appid | MatchBasis::VerifiedAlias | MatchBasis::OfficialTitle
+    ) && c.game_appid.is_none()
+    {
         return Err(invalid("invalid_discovery_identity"));
     }
     Ok(())
 }
 
-fn valid_candidate_id(value: &str) -> bool {
-    let Some(rest) = value.strip_prefix("candidate-") else {
-        return false;
-    };
-    rest.len() == 24
-        && rest
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-/// A verified upstream identity used to enrich title-only candidates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Identity {
     pub appid: u32,
@@ -657,115 +574,90 @@ pub struct Identity {
     pub aliases: Vec<String>,
 }
 
-/// Port of `discovery.py::enrich_candidates`.
 pub fn enrich_candidates(
     candidates: &[SourceCandidate],
     identities: &[Identity],
 ) -> Vec<SourceCandidate> {
-    let mut result = Vec::new();
-    for original in candidates {
-        let mut candidate = original.clone();
-        if candidate.game_appid.is_none() {
-            for identity in identities {
-                let alias_set: HashSet<String> = identity
-                    .aliases
-                    .iter()
-                    .map(|alias| validate::discovery_normal(alias))
-                    .collect();
-                if alias_set.contains(&validate::discovery_normal(&candidate.game_title)) {
-                    candidate.game_appid = Some(identity.appid);
-                    candidate.match_basis = MatchBasis::VerifiedAlias;
-                    candidate.identity_evidence.push(IdentityEvidence {
-                        kind: "verified_alias".to_string(),
-                        appid: Some(identity.appid),
-                        page: Some(identity.page.clone()),
+    candidates
+        .iter()
+        .map(|orig| {
+            let mut c = orig.clone();
+            if c.game_appid.is_none() {
+                let norm = validate::discovery_normal(&c.game_title);
+                if let Some(id) = identities.iter().find(|i| {
+                    i.aliases
+                        .iter()
+                        .any(|a| validate::discovery_normal(a) == norm)
+                }) {
+                    c.game_appid = Some(id.appid);
+                    c.match_basis = MatchBasis::VerifiedAlias;
+                    c.identity_evidence.push(IdentityEvidence {
+                        kind: "verified_alias".into(),
+                        appid: Some(id.appid),
+                        page: Some(id.page.clone()),
                     });
-                    break;
                 }
             }
-        }
-        result.push(candidate);
-    }
-    result
+            c
+        })
+        .collect()
 }
 
-/// Port of `discovery.py::merge_candidates`: dedupe by `candidate_id`, unioning
-/// `provenance`/`identity_evidence`/`warnings` (sorted-JSON dedupe).
 pub fn merge_candidates(candidates: &[SourceCandidate]) -> Vec<SourceCandidate> {
     let mut order: Vec<SourceCandidate> = Vec::new();
     let mut index: HashMap<String, usize> = HashMap::new();
-    for candidate in candidates {
-        if let Some(&position) = index.get(&candidate.candidate_id) {
-            let existing = &mut order[position];
-            let mut provenance = existing.provenance.clone();
-            provenance.extend(candidate.provenance.iter().cloned());
-            existing.provenance = dedupe_json(provenance);
-            let mut evidence = existing.identity_evidence.clone();
-            evidence.extend(candidate.identity_evidence.iter().cloned());
-            existing.identity_evidence = dedupe_json(evidence);
-            let mut warnings = existing.warnings.clone();
-            warnings.extend(candidate.warnings.iter().cloned());
-            existing.warnings = dedupe_json(warnings);
+    for c in candidates {
+        if let Some(&pos) = index.get(&c.candidate_id) {
+            let ex = &mut order[pos];
+            extend_dedupe_json(&mut ex.provenance, &c.provenance);
+            extend_dedupe_json(&mut ex.identity_evidence, &c.identity_evidence);
+            extend_dedupe_json(&mut ex.warnings, &c.warnings);
         } else {
-            index.insert(candidate.candidate_id.clone(), order.len());
-            order.push(candidate.clone());
+            index.insert(c.candidate_id.clone(), order.len());
+            order.push(c.clone());
         }
     }
     order
 }
 
-fn dedupe_json<T: serde::Serialize + Clone>(items: Vec<T>) -> Vec<T> {
+fn extend_dedupe_json<T: serde::Serialize + Clone>(target: &mut Vec<T>, extra: &[T]) {
     let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for item in items {
-        let key = canonical::canonical_string(&item).unwrap_or_default();
-        if seen.insert(key) {
+    let mut out = Vec::with_capacity(target.len() + extra.len());
+    for item in target.drain(..).chain(extra.iter().cloned()) {
+        if seen.insert(canonical::canonical_string(&item).unwrap_or_default()) {
             out.push(item);
         }
     }
-    out
-}
-
-fn matched_basis(basis: MatchBasis) -> bool {
-    matches!(
-        basis,
-        MatchBasis::Appid | MatchBasis::VerifiedAlias | MatchBasis::OfficialTitle
-    )
+    *target = out;
 }
 
 fn now_iso8601() -> String {
-    let seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs())
-        .unwrap_or(0);
-    iso8601_utc(seconds)
-}
-
-pub(crate) fn iso8601_utc(seconds: u64) -> String {
-    let days = seconds / 86_400;
-    let remainder = seconds % 86_400;
-    let (year, month, day) = civil_from_days(days as i64);
-    format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}+00:00",
-        year,
-        month,
-        day,
-        remainder / 3600,
-        (remainder % 3600) / 60,
-        remainder % 60
+    iso8601_utc(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs()),
     )
 }
 
-/// Howard Hinnant's `civil_from_days` (days since 1970-01-01).
+pub(crate) fn iso8601_utc(seconds: u64) -> String {
+    let (days, rem) = (seconds / 86_400, seconds % 86_400);
+    let (y, m, d) = civil_from_days(days as i64);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}+00:00",
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60
+    )
+}
+
 fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let doe = z - era * 146_097;
     let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let year = yoe + era * 400;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
     let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
     let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (if month <= 2 { year + 1 } else { year }, month, day)
+    (yoe + era * 400 + i64::from(month <= 2), month, day)
 }

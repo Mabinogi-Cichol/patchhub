@@ -4,6 +4,13 @@ import 'dart:io';
 
 import 'package:patchhub_windows/host/core_client.dart';
 import 'package:patchhub_windows/host/core_paths.dart';
+import 'package:patchhub_windows/models/library.dart';
+
+ScanSnapshot scanFixture() {
+  final corpus = jsonDecode(File('../../packages/contracts/fixtures/v5/cases.json').readAsStringSync());
+  final response = (corpus['responses'] as List).firstWhere((test) => test['name'] == 'scan-success');
+  return ScanSnapshot(response['response']['result'] as Map<String, dynamic>);
+}
 
 String dartExecutable() {
   final config = File('.dart_tool/package_config.json').absolute;

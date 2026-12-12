@@ -1,39 +1,24 @@
 [CmdletBinding()]
 param([string]$Makensis = '', [string]$Version = '')
 $ErrorActionPreference = 'Stop'
-$taskRoot = Split-Path -Parent $PSScriptRoot
-$taskBundle = Join-Path $taskRoot 'apps/windows-flutter/build/windows/x64/runner/Release'
-$taskPython = Get-Command python,py -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-if (-not $taskPython) { throw 'Python 3.11 or newer is required (python or py)' }
-[string[]]$taskPythonArgs = if ($taskPython.Name -eq 'py.exe') { @('-3') } else { @() }
-$taskVersion = & $taskPython.Source @taskPythonArgs (Join-Path $PSScriptRoot 'project_version.py')
+$root = Split-Path -Parent $PSScriptRoot; $bundle = Join-Path $root 'apps/windows-flutter/build/windows/x64/runner/Release'
+$py = Get-Command python,py -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if (-not $py) { throw 'Python 3.11 or newer is required (python or py)' }
+[string[]]$pyArgs = if ($py.Name -eq 'py.exe') { @('-3') } else { @() }
+$ver = & $py.Source @pyArgs (Join-Path $PSScriptRoot 'project_version.py')
 if ($LASTEXITCODE -ne 0) { throw 'Unable to read application version' }
-if ($Version -and $Version -ne $taskVersion) { throw 'NSIS version differs from Cargo.toml' }
-$Version = $taskVersion
+if ($Version -and $Version -ne $ver) { throw 'NSIS version differs from Cargo.toml' }
+$Version = $ver
 if (-not $Makensis) {
-    $taskCached = Join-Path $env:LOCALAPPDATA 'tauri/NSIS/makensis.exe'
-    $Makensis = if (Test-Path -LiteralPath $taskCached) { $taskCached } else { (Get-Command makensis -ErrorAction Stop).Source }
+    $cached = Join-Path $env:LOCALAPPDATA 'tauri/NSIS/makensis.exe'
+    $Makensis = if (Test-Path -LiteralPath $cached) { $cached } else { (Get-Command makensis -ErrorAction Stop).Source }
 }
-$taskArtifacts = Join-Path $taskRoot '.artifacts'
-New-Item -ItemType Directory -Path $taskArtifacts -Force | Out-Null
-foreach ($taskName in @('dependencies.cdx.json','client-guide.md','privacy.md','LICENSE')) {
-    $taskSource = switch ($taskName) {
-        'dependencies.cdx.json' { Join-Path $taskArtifacts $taskName }
-        'LICENSE' { Join-Path $taskRoot $taskName }
-        default { Join-Path $taskRoot "docs/$taskName" }
-    }
-    Copy-Item -LiteralPath $taskSource -Destination $taskBundle
-}
-New-Item -ItemType Directory -Path (Join-Path $taskBundle 'licenses') -Force | Out-Null
-Copy-Item -LiteralPath (Join-Path $taskRoot 'scripts/licenses/sfextract-MIT.txt') -Destination (Join-Path $taskBundle 'licenses')
-
-foreach ($taskLicense in @('Lua-5.4-LICENSE.txt','mlua-MIT.txt')) {
-    Copy-Item -LiteralPath (Join-Path $taskRoot "scripts/licenses/$taskLicense") -Destination (Join-Path $taskBundle 'licenses')
-}
-& $taskPython.Source @taskPythonArgs (Join-Path $PSScriptRoot 'update_manifest.py') $taskBundle
-if ($LASTEXITCODE -ne 0) { throw 'Update manifest generation failed' }
-if ((Get-Content -LiteralPath (Join-Path $taskBundle 'app-version.json') -Raw | ConvertFrom-Json).version -ne $Version) { throw 'NSIS version differs from application' }
-$taskInstaller = Join-Path $taskArtifacts 'patchhub-windows-x64-setup.exe'
-& $Makensis /V2 /INPUTCHARSET UTF8 "/DBUNDLE=$taskBundle" "/DVERSION=$Version" "/DOUTPUT=$taskInstaller" (Join-Path $PSScriptRoot 'windows-installer.nsi')
+$art = Join-Path $root '.artifacts'; New-Item -ItemType Directory -Path $art,(Join-Path $bundle 'licenses') -Force | Out-Null
+foreach ($p in @((Join-Path $art 'dependencies.cdx.json'),(Join-Path $root 'docs/client-guide.md'),(Join-Path $root 'docs/privacy.md'),(Join-Path $root 'LICENSE'))) { Copy-Item -LiteralPath $p -Destination $bundle }
+foreach ($l in @('sfextract-MIT.txt','Lua-5.4-LICENSE.txt','mlua-MIT.txt')) { Copy-Item -LiteralPath (Join-Path $root "scripts/licenses/$l") -Destination (Join-Path $bundle 'licenses') }
+& $py.Source @pyArgs (Join-Path $PSScriptRoot 'update_manifest.py') $bundle; if ($LASTEXITCODE -ne 0) { throw 'Update manifest generation failed' }
+if ((Get-Content -LiteralPath (Join-Path $bundle 'app-version.json') -Raw | ConvertFrom-Json).version -ne $Version) { throw 'NSIS version differs from application' }
+$inst = Join-Path $art 'patchhub-windows-x64-setup.exe'
+& $Makensis /V2 /INPUTCHARSET UTF8 "/DBUNDLE=$bundle" "/DVERSION=$Version" "/DOUTPUT=$inst" (Join-Path $PSScriptRoot 'windows-installer.nsi')
 if ($LASTEXITCODE -ne 0) { throw "NSIS failed: $LASTEXITCODE" }
-Get-FileHash -LiteralPath $taskInstaller -Algorithm SHA256
+Get-FileHash -LiteralPath $inst -Algorithm SHA256

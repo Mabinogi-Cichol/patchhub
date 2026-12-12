@@ -1,8 +1,12 @@
 """Run the site's JavaScript in an owned, invisible Steam BrowserView."""
-import asyncio
-import json
+import asyncio, json
 from urllib.parse import urlsplit
 from uuid import uuid4
+
+_SNAPSHOT_BODY = """const s = document.documentElement.cloneNode(true), live = document.querySelectorAll('input');
+s.querySelectorAll('input').forEach((el, i) => el.setAttribute('value', live[i].value));
+const nav = performance.getEntriesByType('navigation')[0];
+return {response_url: location.href, status: nav?.responseStatus, text: s.outerHTML};"""
 
 
 async def _targets(client):
@@ -33,20 +37,17 @@ async def _command(ws, command_id, method, params):
 
 async def _evaluate(client, target, expression):
     async with client.ws_connect(_socket(target)) as ws:
-        result = await _command(ws, 1, 'Runtime.evaluate', {
-            'expression': expression, 'awaitPromise': True, 'returnByValue': True})
+        result = await _command(ws, 1, 'Runtime.evaluate', {'expression': expression, 'awaitPromise': True, 'returnByValue': True})
         return result.get('result', {}).get('value')
 
 
 def _source_url(value, hosts):
     url = urlsplit(value)
-    if (url.scheme != 'https' or url.hostname not in hosts
-            or url.port not in (443, None) or url.username is not None):
+    if url.scheme != 'https' or url.hostname not in hosts or url.port not in (443, None) or url.username is not None:
         raise ValueError('source_browser_origin_changed')
 
 
 class SourceBrowserSession:
-    """One invisible BrowserView owned by a source update."""
     def __init__(self, cancel):
         self.cancel = cancel
         self.client = self.shared = self.target = None
@@ -55,63 +56,47 @@ class SourceBrowserSession:
     async def _open(self):
         from aiohttp import ClientSession
         self.client = ClientSession()
-        targets = await _targets(self.client)
-        self.shared = next((target for target in targets
-                            if target.get('title') == 'SharedJSContext'), None)
+        self.shared = next((t for t in await _targets(self.client) if t.get('title') == 'SharedJSContext'), None)
         if self.shared is None:
             raise ValueError('source_browser_unavailable')
-        await _evaluate(self.client, self.shared, '''(async () => {
+        await _evaluate(self.client, self.shared, f'''(async () => {{
           const view = SteamClient.BrowserView.Create();
-          const views = window.__patchhubSourceViews ??= {};
-          views[TOKEN] = view;
-          const ready = new Promise((resolve, reject) => {
-            view.on('finished-request', resolve);
-            view.on('load-error', (_code, _url, error) => reject(new Error(error)));
-          });
-          const monitor = await SteamClient.Window.GetDefaultMonitorDimensions();
-          view.SetBounds(0, 0, monitor.nUsableWidth, monitor.nUsableHeight);
-          view.SetVisible(false);
-          view.LoadURL('about:blank#patchhub-' + TOKEN);
-          await ready;
-        })()'''.replace('TOKEN', self.key))
+          (window.__patchhubSourceViews ??= {{}})[{self.key}] = view;
+          const ready = new Promise((res, rej) => {{ view.on('finished-request', res); view.on('load-error', (_c, _u, e) => rej(new Error(e))); }});
+          const m = await SteamClient.Window.GetDefaultMonitorDimensions();
+          view.SetBounds(0, 0, m.nUsableWidth, m.nUsableHeight); view.SetVisible(false);
+          view.LoadURL('about:blank#patchhub-' + {self.key}); await ready;
+        }})()''')
         target_url = 'about:blank#patchhub-' + json.loads(self.key)
-        self.target = next((target for target in await _targets(self.client)
-                            if target.get('url') == target_url), None)
+        self.target = next((t for t in await _targets(self.client) if t.get('url') == target_url), None)
         if self.target is None:
             raise ValueError('source_browser_not_found')
 
     async def _get(self, url, hosts):
         async with self.client.ws_connect(_socket(self.target)) as ws:
             await _command(ws, 1, 'Page.enable', {})
-            await _command(ws, 2, 'Fetch.enable', {
-                'patterns': [{'resourceType': 'Document', 'requestStage': 'Request'}],
-            })
-            tree = await _command(ws, 3, 'Page.getFrameTree', {})
-            main_frame = tree['frameTree']['frame']['id']
+            await _command(ws, 2, 'Fetch.enable', {'patterns': [{'resourceType': 'Document', 'requestStage': 'Request'}]})
+            main_frame = (await _command(ws, 3, 'Page.getFrameTree', {}))['frameTree']['frame']['id']
             await _command(ws, 4, 'Network.enable', {})
             await ws.send_json({'id': 5, 'method': 'Page.navigate', 'params': {'url': url}})
-            sequence = 5
-            document = None
+            seq, document = 5, None
             async for message in ws:
                 packet = json.loads(message.data)
-                if packet.get('id') == 5 and ('error' in packet
-                        or packet.get('result', {}).get('errorText')):
+                if packet.get('id') == 5 and ('error' in packet or packet.get('result', {}).get('errorText')):
                     raise ValueError('source_browser_load_failed')
                 if packet.get('method') == 'Fetch.requestPaused':
-                    paused = packet['params']
-                    sequence += 1
+                    paused, seq = packet['params'], seq + 1
                     try:
                         _source_url(paused['request']['url'], hosts)
                     except ValueError:
-                        await ws.send_json({'id': sequence, 'method': 'Fetch.failRequest',
-                            'params': {'requestId': paused['requestId'], 'errorReason': 'BlockedByClient'}})
+                        await ws.send_json({'id': seq, 'method': 'Fetch.failRequest',
+                                            'params': {'requestId': paused['requestId'], 'errorReason': 'BlockedByClient'}})
                         raise
-                    await ws.send_json({'id': sequence, 'method': 'Fetch.continueRequest',
-                                        'params': {'requestId': paused['requestId']}})
+                    await ws.send_json({'id': seq, 'method': 'Fetch.continueRequest', 'params': {'requestId': paused['requestId']}})
                 if packet.get('method') == 'Network.responseReceived':
-                    event = packet['params']
-                    if event.get('type') == 'Document' and event.get('frameId') == main_frame:
-                        document = event['response']
+                    ev = packet['params']
+                    if ev.get('type') == 'Document' and ev.get('frameId') == main_frame:
+                        document = ev['response']
                 if packet.get('method') == 'Page.loadEventFired' and document is not None:
                     break
             else:
@@ -121,18 +106,10 @@ class SourceBrowserSession:
         return dict(snapshot, status=document['status'])
 
     async def _snapshot(self):
-        return await _evaluate(self.client, self.target, '''(() => {
-          const snapshot = document.documentElement.cloneNode(true);
-          const live = document.querySelectorAll('input');
-          snapshot.querySelectorAll('input').forEach((input, index) => {
-            input.setAttribute('value', live[index].value);
-          });
-          const navigation = performance.getEntriesByType('navigation')[0];
-          return {response_url: location.href, status: navigation?.responseStatus, text: snapshot.outerHTML};
-        })()''')
+        return await _evaluate(self.client, self.target, f'(() => {{{_SNAPSHOT_BODY}}})()')
 
     async def _request(self, request):
-        url, method, hosts = (request[key] for key in ('url', 'method', 'page_hosts'))
+        url, method, hosts = request['url'], request['method'], request['page_hosts']
         _source_url(url, hosts)
         if self.target is None:
             await self._open()
@@ -141,31 +118,17 @@ class SourceBrowserSession:
         elif method == 'SNAPSHOT':
             result = await self._snapshot()
         elif method == 'POST':
-            result = await _evaluate(self.client, self.target, '''(async request => {
-              const destination = new URL(request.url);
-              if (destination.origin !== location.origin) throw Error('origin');
-              const response = await fetch(destination, {
-                method: 'POST', body: request.body, redirect: 'error',
-                headers: {'Content-Type': request.content_type},
-                credentials: 'same-origin', mode: 'same-origin',
-              });
-              return {response_url: response.url, status: response.status, text: await response.text()};
-            })(REQUEST)'''.replace('REQUEST', json.dumps(request)))
+            result = await _evaluate(self.client, self.target, f'''(async r => {{
+              const d = new URL(r.url); if (d.origin !== location.origin) throw Error('origin');
+              const res = await fetch(d, {{method: 'POST', body: r.body, redirect: 'error', headers: {{'Content-Type': r.content_type}}, credentials: 'same-origin', mode: 'same-origin'}});
+              return {{response_url: res.url, status: res.status, text: await res.text()}};
+            }})({json.dumps(request)})''')
         elif method == 'CLICK':
-            result = await _evaluate(self.client, self.target, '''(request => {
-              if (location.href !== request.url) throw Error('origin');
-              const target = document.querySelector(request.body);
-              if (!(target instanceof HTMLElement)) throw Error('target');
-              target.click();
-              const snapshot = document.documentElement.cloneNode(true);
-              const live = document.querySelectorAll('input');
-              snapshot.querySelectorAll('input').forEach((input, index) => {
-                input.setAttribute('value', live[index].value);
-              });
-              const navigation = performance.getEntriesByType('navigation')[0];
-              return {response_url: location.href, status: navigation?.responseStatus,
-                      text: snapshot.outerHTML};
-            })(REQUEST)'''.replace('REQUEST', json.dumps(request)))
+            result = await _evaluate(self.client, self.target, f'''(r => {{
+              if (location.href !== r.url) throw Error('origin');
+              const target = document.querySelector(r.body); if (!(target instanceof HTMLElement)) throw Error('target');
+              target.click(); {_SNAPSHOT_BODY}
+            }})({json.dumps(request)})''')
         else:
             raise ValueError('invalid_browser_request')
         _source_url(result['response_url'], hosts)
@@ -194,7 +157,4 @@ class SourceBrowserSession:
             return
         async with self.client:
             if self.shared is not None:
-                await _evaluate(self.client, self.shared, '''(() => {
-                  const views = window.__patchhubSourceViews;
-                  if (views?.[TOKEN]) { SteamClient.BrowserView.Destroy(views[TOKEN]); delete views[TOKEN]; }
-                })()'''.replace('TOKEN', self.key))
+                await _evaluate(self.client, self.shared, f'(() => {{ const v = window.__patchhubSourceViews; if (v?.[{self.key}]) {{ SteamClient.BrowserView.Destroy(v[{self.key}]); delete v[{self.key}]; }} }})()')

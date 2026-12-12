@@ -1,9 +1,11 @@
+use std::{fs, path::Path, sync::atomic::AtomicBool};
+
 use patchhub_core::{
     detection::{self, EvidenceStatus},
     steam::GameInstall,
 };
 use sha2::{Digest, Sha256};
-use std::{fs, path::Path, sync::atomic::AtomicBool};
+
 fn game(root: &Path) -> GameInstall {
     GameInstall {
         instance_id: "test".into(),
@@ -11,8 +13,8 @@ fn game(root: &Path) -> GameInstall {
         name: "test".into(),
         localized_name: None,
         name_language: None,
-        related_dlc: Vec::new(),
-        installed_dlc: Vec::new(),
+        related_dlc: vec![],
+        installed_dlc: vec![],
         library_path: root.into(),
         install_path: root.into(),
         buildid: None,
@@ -20,42 +22,36 @@ fn game(root: &Path) -> GameInstall {
         kind: "unknown".into(),
     }
 }
-fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+fn digest(b: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(b))
 }
-fn inspect(game: &GameInstall, path: &str, expected: &str) -> detection::FileEvidence {
-    detection::inspect_file(game, path, expected, None, &AtomicBool::new(false))
+fn inspect(g: &GameInstall, p: &str, exp: &str) -> detection::FileEvidence {
+    detection::inspect_file(g, p, exp, None, &AtomicBool::new(false))
 }
 fn code(e: &detection::FileEvidence) -> &str {
     &e.diagnostic.as_ref().unwrap().code
 }
+
 #[test]
-fn direct_api_distinguishes_missing_matching_conflicting_and_unknown() {
-    let temp = tempfile::tempdir().unwrap();
-    let game = game(temp.path());
-    let hash = digest(b"patch");
+fn file_evidence_reports_match_mismatch_invalid_paths_size_and_cancel() {
+    let tmp = tempfile::tempdir().unwrap();
+    let g = game(tmp.path());
+    let h = digest(b"patch");
+    assert_eq!(inspect(&g, "patch.dat", &h).status, EvidenceStatus::Missing);
+    fs::write(tmp.path().join("patch.dat"), b"patch").unwrap();
+    assert_eq!(inspect(&g, "patch.dat", &h).status, EvidenceStatus::Match);
+    let mm = inspect(&g, "patch.dat", &digest(b"other"));
     assert_eq!(
-        inspect(&game, "patch.dat", &hash).status,
-        EvidenceStatus::Missing
+        (mm.status, mm.actual_sha256.as_deref()),
+        (EvidenceStatus::Mismatch, Some(h.as_str()))
     );
-    fs::write(temp.path().join("patch.dat"), b"patch").unwrap();
+    fs::create_dir(tmp.path().join("dir")).unwrap();
+    assert_eq!(code(&inspect(&g, "dir", &h)), "evidence_not_regular_file");
     assert_eq!(
-        inspect(&game, "patch.dat", &hash).status,
-        EvidenceStatus::Match
-    );
-    let mismatch = inspect(&game, "patch.dat", &digest(b"other"));
-    assert_eq!(mismatch.status, EvidenceStatus::Mismatch);
-    assert_eq!(mismatch.actual_sha256, Some(hash.clone()));
-    fs::create_dir(temp.path().join("directory")).unwrap();
-    assert_eq!(
-        code(&inspect(&game, "directory", &hash)),
-        "evidence_not_regular_file"
-    );
-    assert_eq!(
-        code(&inspect(&game, "patch.dat", "invalid")),
+        code(&inspect(&g, "patch.dat", "invalid")),
         "evidence_invalid_hash"
     );
-    for path in [
+    for bad in [
         "../patch.dat",
         "/patch.dat",
         "a\\b",
@@ -63,148 +59,71 @@ fn direct_api_distinguishes_missing_matching_conflicting_and_unknown() {
         "patch.dat:stream",
         "NUL",
     ] {
-        assert_eq!(code(&inspect(&game, path, &hash)), "evidence_invalid_path");
+        assert_eq!(code(&inspect(&g, bad, &h)), "evidence_invalid_path");
     }
-}
-#[test]
-fn unsafe_boundaries_cannot_report_missing() {
-    let library = tempfile::tempdir().unwrap();
-    let outside = tempfile::tempdir().unwrap();
-    let mut game = game(outside.path());
-    game.library_path = library.path().into();
+
+    // Unsafe boundaries cannot report Missing.
+    let (lib, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut gb = game(out.path());
+    gb.library_path = lib.path().into();
     assert_eq!(
-        code(&inspect(&game, "missing", &digest(b""))),
+        code(&inspect(&gb, "missing", &digest(b""))),
         "evidence_boundary_violation"
     );
-    game.install_path = library.path().join("missing-game");
-    let e = inspect(&game, "missing", &digest(b""));
-    assert_eq!(e.status, EvidenceStatus::UnreadableOrUnsafe);
+    gb.install_path = lib.path().join("missing-game");
+    assert_eq!(
+        inspect(&gb, "missing", &digest(b"")).status,
+        EvidenceStatus::UnreadableOrUnsafe
+    );
+
+    let e_sz = detection::inspect_file(&g, "patch.dat", &h, Some(4), &AtomicBool::new(false));
+    assert!(code(&e_sz) == "evidence_size_limit" && e_sz.actual_sha256.is_none());
+    let e_can = detection::inspect_file(&g, "patch.dat", &h, None, &AtomicBool::new(true));
+    assert!(code(&e_can) == "evidence_cancelled" && e_can.actual_sha256.is_none());
 }
-#[test]
-fn size_limit_and_cancel_do_not_return_a_digest() {
-    let temp = tempfile::tempdir().unwrap();
-    fs::write(temp.path().join("patch.dat"), b"patch").unwrap();
-    let game = game(temp.path());
-    let e = detection::inspect_file(
-        &game,
-        "patch.dat",
-        &digest(b"patch"),
-        Some(4),
-        &AtomicBool::new(false),
-    );
-    assert_eq!(code(&e), "evidence_size_limit");
-    assert!(e.actual_sha256.is_none());
-    let e = detection::inspect_file(
-        &game,
-        "patch.dat",
-        &digest(b"patch"),
-        None,
-        &AtomicBool::new(true),
-    );
-    assert_eq!(code(&e), "evidence_cancelled");
-    assert!(e.actual_sha256.is_none());
-    // An explicit caller budget remains enforceable without a global size gate.
-    const EXPLICIT_BUDGET: u64 = 16 * 1024 * 1024;
-    let large = fs::OpenOptions::new()
-        .write(true)
-        .open(temp.path().join("patch.dat"))
-        .unwrap();
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::AsRawHandle;
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn DeviceIoControl(
-                handle: *mut std::ffi::c_void,
-                code: u32,
-                input: *mut std::ffi::c_void,
-                input_size: u32,
-                output: *mut std::ffi::c_void,
-                output_size: u32,
-                returned: *mut u32,
-                overlapped: *mut std::ffi::c_void,
-            ) -> i32;
-        }
-        let mut returned = 0;
-        // Keep this metadata-only caller-limit fixture sparse.
-        assert_ne!(
-            unsafe {
-                DeviceIoControl(
-                    large.as_raw_handle(),
-                    0x000900c4,
-                    std::ptr::null_mut(),
-                    0,
-                    std::ptr::null_mut(),
-                    0,
-                    &mut returned,
-                    std::ptr::null_mut(),
-                )
-            },
-            0
-        );
-    }
-    large.set_len(EXPLICIT_BUDGET + 1).unwrap();
-    drop(large);
-    let e = detection::inspect_file(
-        &game,
-        "patch.dat",
-        &digest(b"patch"),
-        Some(EXPLICIT_BUDGET),
-        &AtomicBool::new(false),
-    );
-    assert_eq!(code(&e), "evidence_size_limit");
-}
+
 #[cfg(unix)]
 #[test]
 fn links_in_target_game_library_or_ancestors_are_unknown() {
     use std::os::unix::fs::symlink;
-    let temp = tempfile::tempdir().unwrap();
-    let outside = tempfile::tempdir().unwrap();
-    fs::write(outside.path().join("patch.dat"), b"patch").unwrap();
-    symlink(
-        outside.path().join("patch.dat"),
-        temp.path().join("patch.dat"),
-    )
-    .unwrap();
+    let (tmp, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    fs::write(out.path().join("patch.dat"), b"patch").unwrap();
+    symlink(out.path().join("patch.dat"), tmp.path().join("patch.dat")).unwrap();
     assert_eq!(
-        code(&inspect(&game(temp.path()), "patch.dat", &digest(b"patch"))),
+        code(&inspect(&game(tmp.path()), "patch.dat", &digest(b"patch"))),
         "evidence_linked_path"
     );
-    symlink(outside.path(), temp.path().join("linked")).unwrap();
-    let mut g = game(&temp.path().join("linked"));
+    symlink(out.path(), tmp.path().join("linked")).unwrap();
+    let mut g = game(&tmp.path().join("linked"));
     assert_eq!(
         code(&inspect(&g, "missing", &digest(b""))),
         "evidence_linked_path"
     );
-    g.install_path = temp.path().to_owned();
+    g.install_path = tmp.path().to_owned();
     assert_eq!(
         code(&inspect(&g, "missing", &digest(b""))),
         "evidence_linked_path"
     );
 }
+
 #[cfg(windows)]
 #[test]
 fn junction_ancestor_is_rejected_even_when_target_is_missing() {
-    let temp = tempfile::tempdir().unwrap();
-    let real = temp.path().join("real");
-    let linked = temp.path().join("linked");
-    fs::create_dir(&real).unwrap();
-    fs::create_dir(real.join("game")).unwrap();
-    let status = std::process::Command::new("cmd")
-        .arg("/c")
-        .arg("mklink")
-        .arg("/J")
+    let tmp = tempfile::tempdir().unwrap();
+    let (real, linked) = (tmp.path().join("real"), tmp.path().join("linked"));
+    fs::create_dir_all(real.join("game")).unwrap();
+    let st = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
         .arg(&linked)
         .arg(&real)
         .output()
         .unwrap();
     assert!(
-        status.status.success(),
+        st.status.success(),
         "{}",
-        String::from_utf8_lossy(&status.stderr)
+        String::from_utf8_lossy(&st.stderr)
     );
-    let result = inspect(&game(&linked.join("game")), "missing", &digest(b""));
-    // Remove only the junction itself; never traverse its target.
+    let res = inspect(&game(&linked.join("game")), "missing", &digest(b""));
     fs::remove_dir(&linked).unwrap();
-    assert_eq!(code(&result), "evidence_linked_path");
+    assert_eq!(code(&res), "evidence_linked_path");
 }

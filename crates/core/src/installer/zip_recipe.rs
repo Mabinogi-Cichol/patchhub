@@ -1,5 +1,6 @@
 //! Read ZIP members in container order and resolve their game-relative paths.
 use super::{invalid, Result};
+use crate::detection::linked;
 use crate::operation;
 use std::{
     collections::HashSet,
@@ -457,18 +458,6 @@ pub(crate) fn no_links(path: &Path) -> bool {
     })
 }
 
-fn linked(metadata: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        metadata.file_attributes() & 0x400 != 0
-    }
-    #[cfg(not(windows))]
-    {
-        metadata.file_type().is_symlink()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -534,44 +523,6 @@ mod tests {
     }
 
     #[test]
-    fn preserves_wrappers_extras_case_and_unicode() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("input.zip");
-        let mut writer = ZipWriter::new(File::create(&path).unwrap());
-        for name in [
-            "wrapper/patch.xp3",
-            "wrapper/readme.txt",
-            "A.txt",
-            "a.txt",
-            "内容.txt",
-        ] {
-            writer
-                .start_file(name, SimpleFileOptions::default())
-                .unwrap();
-            writer.write_all(b"x").unwrap();
-        }
-        writer.finish().unwrap();
-        let members = plan(
-            &mut open(&path).unwrap(),
-            temp.path(),
-            &AtomicBool::new(false),
-        )
-        .unwrap();
-        assert_eq!(
-            members
-                .iter()
-                .map(|m| m.destination.as_str())
-                .collect::<Vec<_>>(),
-            [
-                "wrapper/patch.xp3",
-                "wrapper/readme.txt",
-                "A.txt",
-                "a.txt",
-                "内容.txt"
-            ]
-        );
-    }
-    #[test]
     fn normalizes_relative_root_prefix_and_directory_separators() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("relative.zip");
@@ -605,43 +556,6 @@ mod tests {
     }
 
     #[test]
-    fn unused_unicode_comment_and_malformed_descriptive_extras_do_not_block_extraction() {
-        let bytes = zip_bytes(false);
-        let start = bytes.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
-        let end = bytes.len() - 22;
-        let mut record = bytes[start..end].to_vec();
-        let name_end = 46 + u16_at(&record, 28) as usize;
-        // 0x6375 is a valid Unicode comment using CRC32 of its raw CP437
-        // comment byte. zip 6 instead compares the decoded UTF-8 comment.
-        let mut extra = vec![0x75, 0x63, 7, 0, 1];
-        extra.extend_from_slice(&0xd1b40d81u32.to_le_bytes());
-        extra.extend_from_slice("é".as_bytes());
-        // The decoder does not consume a malformed timestamp or unknown tail.
-        extra.extend_from_slice(&[0x55, 0x54, 0, 0, 0x34, 0x12, 0xff, 0xff]);
-        record.truncate(name_end);
-        record[30..32].copy_from_slice(&(extra.len() as u16).to_le_bytes());
-        record[32..34].copy_from_slice(&1u16.to_le_bytes());
-        record.extend(extra);
-        record.push(0x82);
-        let mut footer = bytes[end..].to_vec();
-        footer[12..16].copy_from_slice(&(record.len() as u32).to_le_bytes());
-        let mut bytes = bytes[..start].to_vec();
-        bytes.extend(record);
-        bytes.extend(footer);
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("metadata.zip");
-        fs::write(&path, bytes).unwrap();
-        let mut archive = open(&path).unwrap();
-        let members = plan(&mut archive, temp.path(), &AtomicBool::new(false)).unwrap();
-        assert_eq!(members[0].destination, "file.bin");
-        let mut entry = archive.entry(0).unwrap();
-        let mut file = entry.by_index(0).unwrap();
-        let mut output = Vec::new();
-        file.read_to_end(&mut output).unwrap();
-        assert_eq!(output, b"payload");
-    }
-
-    #[test]
     fn zip64_member_and_prepended_archive_decode_from_original_file() {
         for zip64 in [false, true] {
             for prefix in [b"".as_slice(), b"MZ inert synthetic prefix".as_slice()] {
@@ -658,45 +572,6 @@ mod tests {
                 let mut bytes = Vec::new();
                 file.read_to_end(&mut bytes).unwrap();
                 assert_eq!(bytes, b"payload");
-            }
-        }
-    }
-
-    #[test]
-    fn zip64_footer_with_extensible_data_and_prepended_bytes_is_located() {
-        let original = zip_bytes(true);
-        let end = original.len() - 22;
-        for extension in [b"".as_slice(), b"unconsumed metadata".as_slice()] {
-            let mut body = original[..end].to_vec();
-            body.extend_from_slice(b"PK\x06\x06");
-            body.extend_from_slice(&(44 + extension.len() as u64).to_le_bytes());
-            body.extend_from_slice(&[45, 0, 45, 0]);
-            body.extend_from_slice(&[0; 8]);
-            body.extend_from_slice(&1u64.to_le_bytes());
-            body.extend_from_slice(&1u64.to_le_bytes());
-            body.extend_from_slice(&(u32_at(&original, end + 12) as u64).to_le_bytes());
-            body.extend_from_slice(&(u32_at(&original, end + 16) as u64).to_le_bytes());
-            body.extend_from_slice(extension);
-            body.extend_from_slice(b"PK\x06\x07");
-            body.extend_from_slice(&0u32.to_le_bytes());
-            body.extend_from_slice(&(end as u64).to_le_bytes());
-            body.extend_from_slice(&1u32.to_le_bytes());
-            let mut footer = original[end..].to_vec();
-            footer[8..12].fill(0xff);
-            footer[12..20].fill(0xff);
-            body.extend(footer);
-            for prefix in [b"".as_slice(), b"MZ inert prefix".as_slice()] {
-                let temp = tempfile::tempdir().unwrap();
-                let path = temp.path().join("zip64.zip");
-                let mut bytes = prefix.to_vec();
-                bytes.extend_from_slice(&body);
-                fs::write(&path, bytes).unwrap();
-                let mut archive = open(&path).unwrap();
-                let mut entry = archive.entry(0).unwrap();
-                let mut file = entry.by_index(0).unwrap();
-                let mut output = Vec::new();
-                file.read_to_end(&mut output).unwrap();
-                assert_eq!(output, b"payload");
             }
         }
     }

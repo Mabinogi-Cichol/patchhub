@@ -40,6 +40,13 @@ struct Parser<'a> {
     pos: usize,
 }
 
+pub(crate) fn field<'a>(object: &'a BTreeMap<String, Value>, key: &str) -> Option<&'a Value> {
+    object
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(key))
+        .map(|(_, v)| v)
+}
+
 pub(crate) fn parse(source: &[u8]) -> Result<BTreeMap<String, Value>, ParseError> {
     if source.len() > MAX_BYTES {
         return Err(ParseError("KeyValues file exceeds 4 MiB".into()));

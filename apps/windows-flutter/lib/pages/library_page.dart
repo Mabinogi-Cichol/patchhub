@@ -7,16 +7,17 @@ import 'package:flutter/services.dart';
 
 import '../app.dart';
 import '../host/steam_artwork.dart';
-import '../presentation/game_artwork.dart';
-import '../presentation/game_status.dart';
-import '../presentation/desktop_toolbar.dart';
 import '../models/app_model.dart';
 import '../models/library.dart';
+import '../presentation/desktop_toolbar.dart';
+import '../presentation/game_artwork.dart';
+import '../presentation/game_status.dart';
 import '../presentation/library_presentation.dart';
+import 'common_ui.dart';
 import 'patch_management_page.dart';
 import 'records_page.dart';
-import 'source_pages.dart';
 import 'settings_page.dart';
+import 'source_pages.dart';
 
 part 'library_sidebar.dart';
 part 'library_overview.dart';
@@ -30,26 +31,10 @@ Widget _themeIcon(ThemeMode mode) => switch (mode) {
     key: ValueKey('system-theme-icon'),
     width: 20,
     height: 20,
-    child: Row(
-      children: [
-        ClipRect(
-          child: Align(
-            widthFactor: 0.5,
-            heightFactor: 1,
-            alignment: Alignment.centerLeft,
-            child: Icon(Icons.light_mode_outlined, size: 20),
-          ),
-        ),
-        ClipRect(
-          child: Align(
-            widthFactor: 0.5,
-            heightFactor: 1,
-            alignment: Alignment.centerRight,
-            child: Icon(Icons.dark_mode_outlined, size: 20),
-          ),
-        ),
-      ],
-    ),
+    child: Row(children: [
+      ClipRect(child: Align(widthFactor: 0.5, alignment: Alignment.centerLeft, child: Icon(Icons.light_mode_outlined, size: 20))),
+      ClipRect(child: Align(widthFactor: 0.5, alignment: Alignment.centerRight, child: Icon(Icons.dark_mode_outlined, size: 20))),
+    ]),
   ),
 };
 
@@ -61,40 +46,29 @@ class LibraryPage extends StatefulWidget {
   State<LibraryPage> createState() => _LibraryPageState();
 }
 
-class _LibraryPageState extends State<LibraryPage>
-    with SingleTickerProviderStateMixin {
+class _LibraryPageState extends State<LibraryPage> with SingleTickerProviderStateMixin {
   GameFilter filter = GameFilter.matched;
-  GameRow? selectedRow;
-  String? selectedKey;
-  String? mirror;
-  String? selectionNotice;
+  GameRow? selectedRow, _outgoingRow;
+  String? selectedKey, mirror, selectionNotice, selectedTransactionId;
   bool settingsOpen = false;
-  int tab = 0;
-  String? selectedTransactionId;
-  final scroll = ScrollController();
-  final _wallScroll = ScrollController();
+  int tab = 0, _navigation = 0;
+  final scroll = ScrollController(), _wallScroll = ScrollController();
   final _search = TextEditingController();
-  String get query => _search.text;
   final _backFocus = FocusNode(debugLabel: 'return to library');
-  final _overview = GlobalKey<_LibraryOverviewState>();
-  final _scene = GlobalKey();
-  final _detailCover = GlobalKey();
+  final _overview = GlobalKey<_LibraryOverviewState>(), _scene = GlobalKey(), _detailCover = GlobalKey();
   late final _motionController = AnimationController(vsync: this)
-    ..addStatusListener((status) {
-      if (status == AnimationStatus.completed) setState(_finishMotion);
+    ..addStatusListener((s) {
+      if (s == AnimationStatus.completed) setState(_finishMotion);
     });
   _LibraryMotion? _motion;
   _CoverFlight? _flight;
-  GameRow? _outgoingRow;
   ({String id, GameFilter filter, String query, double offset})? _entry;
   ({Size size, double pixelRatio, bool reduceMotion})? _window;
-  int _navigation = 0;
-  late final artwork =
-      widget.artwork ??
-      SteamArtworkStore(
-        languageForRoot: (root) => widget.model.snapshot?.steamLanguage(root),
-      );
+  late final artwork = widget.artwork ??
+      SteamArtworkStore(languageForRoot: (root) => widget.model.snapshot?.steamLanguage(root));
   ScanSnapshot? artworkSnapshot;
+
+  String get query => _search.text;
 
   @override
   void initState() {
@@ -133,26 +107,17 @@ class _LibraryPageState extends State<LibraryPage>
       artwork.refresh();
       if (_motion != null) _finishMotion();
     }
-    final row = widget.model.snapshot?.rows
-        .where((row) => row.id == selectedRow?.id)
-        .firstOrNull;
+    final row = widget.model.snapshot?.rows.where((r) => r.id == selectedRow?.id).firstOrNull;
     if (row != null) {
       selectedRow = row;
       final entries = displayEntries(row);
-      if (selectedKey != null &&
-          !entries.any((entry) => entry.selectionKey == selectedKey)) {
+      if (selectedKey != null && !entries.any((e) => e.selectionKey == selectedKey)) {
         selectedKey = entries.firstOrNull?.selectionKey;
         mirror = null;
         selectionNotice = '原补丁已不在当前来源结果中，请重新核对选择。';
       }
-      final entry = entries
-          .where((entry) => entry.selectionKey == selectedKey)
-          .firstOrNull;
-      if (mirror != null &&
-          entry != null &&
-          !entry.choices.any(
-            (patch) => (patch['selection_id'] ?? patch['release_id']) == mirror,
-          )) {
+      final entry = entries.where((e) => e.selectionKey == selectedKey).firstOrNull;
+      if (mirror != null && entry != null && !entry.choices.any((p) => patchKey(p) == mirror)) {
         mirror = null;
         selectionNotice = '原下载项已变化，请重新核对选择。';
       }
@@ -163,10 +128,9 @@ class _LibraryPageState extends State<LibraryPage>
   void _selectGame(GameRow row) {
     selectedRow = row;
     selectedKey = displayEntries(row).firstOrNull?.selectionKey;
-    mirror = null;
+    mirror = selectionNotice = null;
     tab = 0;
     settingsOpen = false;
-    selectionNotice = null;
   }
 
   void selectGame(GameRow row) => setState(() {
@@ -213,11 +177,9 @@ class _LibraryPageState extends State<LibraryPage>
       settingsOpen = !settingsOpen;
     });
     if (!settingsOpen && selectedRow != null) {
-      final navigation = _navigation;
+      final nav = _navigation;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && navigation == _navigation && selectedRow != null) {
-          _backFocus.requestFocus();
-        }
+        if (mounted && nav == _navigation && selectedRow != null) _backFocus.requestFocus();
       });
     }
   }
@@ -225,9 +187,7 @@ class _LibraryPageState extends State<LibraryPage>
   void _beginMotion(_LibraryMotion motion, _CoverAnchor? source) {
     _motion = motion;
     _motionController.value = 0;
-    if (source != null) {
-      _flight = _CoverFlight(source.bounds, source.image.clone());
-    }
+    if (source != null) _flight = _CoverFlight(source.bounds, source.image.clone());
   }
 
   void _startMotion(_CoverAnchor? target) {
@@ -241,9 +201,7 @@ class _LibraryPageState extends State<LibraryPage>
         }
       });
     }
-    _motionController.duration = Duration(
-      milliseconds: _motion == _LibraryMotion.opening ? 320 : 260,
-    );
+    _motionController.duration = Duration(milliseconds: _motion == _LibraryMotion.opening ? 320 : 260);
     _motionController.forward();
   }
 
@@ -259,34 +217,24 @@ class _LibraryPageState extends State<LibraryPage>
   void openGameFromOverview(GameRow row) {
     final animate = !_window!.reduceMotion && _motion == null;
     final from = animate ? _wallCover(row.id) : null;
-    final navigation = ++_navigation;
+    final nav = ++_navigation;
     setState(() {
       _finishMotion();
-      _entry = (
-        id: row.id,
-        filter: filter,
-        query: query,
-        offset: _wallScroll.offset,
-      );
+      _entry = (id: row.id, filter: filter, query: query, offset: _wallScroll.offset);
       _selectGame(row);
       if (animate) _beginMotion(_LibraryMotion.opening, from);
     });
     WidgetsBinding.instance.addPostFrameCallback((_) async {
-      if (!mounted || navigation != _navigation) return;
+      if (!mounted || nav != _navigation) return;
       _backFocus.requestFocus();
       var target = _flight == null ? null : _coverAt(_detailCover);
-      if (_flight != null &&
-          target == null &&
-          _detailCover.currentContext != null) {
-        // The newly mounted artwork builder needs a frame to read the cached image.
+      if (_flight != null && target == null && _detailCover.currentContext != null) {
         WidgetsBinding.instance.ensureVisualUpdate();
         await WidgetsBinding.instance.endOfFrame;
-        if (!mounted || navigation != _navigation) return;
+        if (!mounted || nav != _navigation) return;
         target = _coverAt(_detailCover);
       }
-      if (_motion == _LibraryMotion.opening) {
-        _startMotion(target);
-      }
+      if (_motion == _LibraryMotion.opening) _startMotion(target);
     });
   }
 
@@ -296,7 +244,7 @@ class _LibraryPageState extends State<LibraryPage>
     final motion = animate && !_window!.reduceMotion && _motion == null;
     final from = motion && tab == 0 ? _coverAt(_detailCover) : null;
     final entry = _entry!;
-    final navigation = ++_navigation;
+    final nav = ++_navigation;
     setState(() {
       _finishMotion();
       selectedRow = null;
@@ -306,22 +254,15 @@ class _LibraryPageState extends State<LibraryPage>
       }
     });
     WidgetsBinding.instance.addPostFrameCallback((_) async {
-      if (!mounted || navigation != _navigation) return;
+      if (!mounted || nav != _navigation) return;
       final wall = _overview.currentState!;
       final unchanged = entry.filter == filter && entry.query == query;
-      if (wall.restorePosition(
-        entry.id,
-        savedOffset: unchanged ? entry.offset : null,
-      )) {
+      if (wall.restorePosition(entry.id, savedOffset: unchanged ? entry.offset : null)) {
         await WidgetsBinding.instance.endOfFrame;
       }
-      if (!mounted || navigation != _navigation) return;
-      if (!settingsOpen && ModalRoute.isCurrentOf(context) == true) {
-        wall.focusEntry(entry.id);
-      }
-      if (_motion == _LibraryMotion.returning) {
-        _startMotion(_flight == null ? null : _wallCover(row.id));
-      }
+      if (!mounted || nav != _navigation) return;
+      if (!settingsOpen && ModalRoute.isCurrentOf(context) == true) wall.focusEntry(entry.id);
+      if (_motion == _LibraryMotion.returning) _startMotion(_flight == null ? null : _wallCover(row.id));
     });
   }
 
@@ -329,13 +270,11 @@ class _LibraryPageState extends State<LibraryPage>
     final selected = selectedRow;
     if (selected == null ||
         ModalRoute.isCurrentOf(context) != true ||
-        widget.model.snapshot?.rows.any((row) => row.id == selected.id) ==
-            true) {
+        widget.model.snapshot?.rows.any((r) => r.id == selected.id) == true) {
       return;
     }
     returnToOverview(animate: false);
-    ScaffoldMessenger.of(context)
-        .showSnackBar(const SnackBar(content: Text('该游戏已不在当前游戏库')));
+    showSnack(context, '该游戏已不在当前游戏库');
   }
 
   KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
@@ -347,16 +286,14 @@ class _LibraryPageState extends State<LibraryPage>
       return KeyEventResult.ignored;
     }
     final edit = _search.value;
-    if (edit.isComposingRangeValid && !edit.composing.isCollapsed) {
-      return KeyEventResult.ignored;
-    }
+    if (edit.isComposingRangeValid && !edit.composing.isCollapsed) return KeyEventResult.ignored;
     returnToOverview();
     return KeyEventResult.handled;
   }
 
   Future<void> showIssues(List<(String, Object)> issues) => showDialog<void>(
     context: context,
-    builder: (context) => AlertDialog(
+    builder: (ctx) => AlertDialog(
       title: const Text('读取与刷新详情'),
       content: SizedBox(
         width: 600,
@@ -365,7 +302,7 @@ class _LibraryPageState extends State<LibraryPage>
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               for (final (title, failure) in issues) ...[
-                Text(title, style: Theme.of(context).textTheme.titleMedium),
+                Text(title, style: Theme.of(ctx).textTheme.titleMedium),
                 const SizedBox(height: 8),
                 SelectableText('$failure'),
                 const SizedBox(height: 16),
@@ -374,12 +311,7 @@ class _LibraryPageState extends State<LibraryPage>
           ),
         ),
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('关闭'),
-        ),
-      ],
+      actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('关闭'))],
     ),
   );
 
@@ -387,34 +319,22 @@ class _LibraryPageState extends State<LibraryPage>
   Widget build(BuildContext context) {
     final model = widget.model;
     final issues = <(String, Object)>[
-      if (model.stateRefreshError case final failure?) ('状态刷新失败', failure),
-      if (model.error case final failure?) ('游戏库读取失败', failure),
+      if (model.stateRefreshError case final f?) ('状态刷新失败', f),
+      if (model.error case final f?) ('游戏库读取失败', f),
     ];
     final rows = model.snapshot?.rows ?? <GameRow>[];
     final searched = filterGames(rows, GameFilter.all, query);
-    final visible = filter == GameFilter.all
-        ? searched
-        : searched.where(filter.includes).toList();
+    final visible = filter == GameFilter.all ? searched : searched.where(filter.includes).toList();
     final filterCounts = {
-      for (final value in GameFilter.values)
-        value: switch (value) {
-          _ when value == filter => visible.length,
-          GameFilter.all => searched.length,
-          _ => searched.where(value.includes).length,
-        },
+      for (final v in GameFilter.values)
+        v: v == filter ? visible.length : v == GameFilter.all ? searched.length : searched.where(v.includes).length,
     };
-    final current = ModalRoute.isCurrentOf(context) == true;
-    final selected = selectedRow;
-    if (current &&
-        selected != null &&
-        !rows.any((row) => row.id == selected.id)) {
+    if (ModalRoute.isCurrentOf(context) == true && selectedRow != null && !rows.any((r) => r.id == selectedRow!.id)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _returnIfRemoved();
       });
     }
     final scheme = Theme.of(context).colorScheme;
-    final width = MediaQuery.sizeOf(context).width;
-    final themeMode = PatchHubApp.themeModeOf(context);
     return Focus(
       canRequestFocus: false,
       skipTraversal: true,
@@ -431,26 +351,14 @@ class _LibraryPageState extends State<LibraryPage>
                 ),
                 PopupMenuButton<ThemeMode>(
                   tooltip: '外观',
-                  icon: _themeIcon(themeMode),
-                  onSelected: (mode) => setState(() {
-                    PatchHubApp.setThemeMode(context, mode);
-                  }),
-                  itemBuilder: (context) => [
-                    for (final entry in const {
-                      ThemeMode.system: '跟随系统',
-                      ThemeMode.light: '浅色',
-                      ThemeMode.dark: '深色',
-                    }.entries)
+                  icon: _themeIcon(PatchHubApp.themeModeOf(context)),
+                  onSelected: (mode) => setState(() => PatchHubApp.setThemeMode(context, mode)),
+                  itemBuilder: (ctx) => [
+                    for (final e in const {ThemeMode.system: '跟随系统', ThemeMode.light: '浅色', ThemeMode.dark: '深色'}.entries)
                       CheckedPopupMenuItem(
-                        value: entry.key,
-                        checked: PatchHubApp.themeModeOf(context) == entry.key,
-                        child: Row(
-                          children: [
-                            _themeIcon(entry.key),
-                            const SizedBox(width: 12),
-                            Text(entry.value),
-                          ],
-                        ),
+                        value: e.key,
+                        checked: PatchHubApp.themeModeOf(ctx) == e.key,
+                        child: Row(children: [_themeIcon(e.key), const SizedBox(width: 12), Text(e.value)]),
                       ),
                   ],
                 ),
@@ -459,16 +367,10 @@ class _LibraryPageState extends State<LibraryPage>
             Divider(height: 1, color: scheme.outlineVariant),
             if (issues.isNotEmpty)
               MaterialBanner(
-                content: Text(issues.map((issue) => issue.$1).join('；')),
+                content: Text(issues.map((i) => i.$1).join('；')),
                 actions: [
-                  TextButton(
-                    onPressed: () => showIssues(issues),
-                    child: const Text('查看原因'),
-                  ),
-                  TextButton(
-                    onPressed: model.scanning ? null : model.refresh,
-                    child: const Text('重新读取'),
-                  ),
+                  TextButton(onPressed: () => showIssues(issues), child: const Text('查看原因')),
+                  TextButton(onPressed: model.scanning ? null : model.refresh, child: const Text('重新读取')),
                 ],
               ),
             Expanded(
@@ -477,12 +379,9 @@ class _LibraryPageState extends State<LibraryPage>
                 children: [
                   ExcludeFocus(
                     excluding: settingsOpen,
-                    child: _libraryScene(width, rows, visible, filterCounts),
+                    child: _libraryScene(MediaQuery.sizeOf(context).width, rows, visible, filterCounts),
                   ),
-                  ExcludeFocus(
-                    excluding: !settingsOpen,
-                    child: SettingsPage(model: model),
-                  ),
+                  ExcludeFocus(excluding: !settingsOpen, child: SettingsPage(model: model)),
                 ],
               ),
             ),
@@ -494,49 +393,45 @@ class _LibraryPageState extends State<LibraryPage>
 
   Widget gameDetails(GameRow row) {
     final entries = displayEntries(row);
-    final entry =
-        entries
-            .where((entry) => entry.selectionKey == selectedKey)
-            .firstOrNull ??
-        entries.firstOrNull;
-    final patch =
-        entry?.choices
-            .where(
-              (patch) =>
-                  (patch['selection_id'] ?? patch['release_id']) == mirror,
-            )
-            .firstOrNull ??
-        entry?.patch;
-    final candidate =
-        entry?.candidate ??
-        ((row.discovery?['candidates'] as List?) ?? [])
-            .cast<Map<String, dynamic>>()
-            .where((value) => value['candidate_id'] == patch?['candidate_id'])
-            .firstOrNull;
+    final entry = entries.where((e) => e.selectionKey == selectedKey).firstOrNull ?? entries.firstOrNull;
+    final patch = entry?.choices.where((p) => patchKey(p) == mirror).firstOrNull ?? entry?.patch;
+    final candidate = entry?.candidateFor(row, patch);
     Widget tabs(Widget management) => IndexedStack(
       index: tab,
       children: [
-        managementContent(row, management),
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (widget.model.transactions.any((r) => r['instance_id'] == row.id && needsRecovery(r)))
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                child: Card(
+                  child: ListTile(
+                    leading: const Icon(Icons.info_outline),
+                    title: const Text('此游戏存在未完成操作'),
+                    trailing: TextButton(onPressed: () => _changeTab(1), child: const Text('查看异常记录')),
+                  ),
+                ),
+              ),
+            Expanded(child: management),
+          ],
+        ),
         RecordsPage(
           key: ValueKey('${row.id}:records:$selectedTransactionId'),
           selectedTransactionId: selectedTransactionId,
           model: widget.model,
           row: row,
         ),
-        GameSourcesPage(
-          key: ValueKey('${row.id}:subscriptions'),
-          model: widget.model,
-          row: row,
-        ),
+        GameSourcesPage(key: ValueKey('${row.id}:subscriptions'), model: widget.model, row: row),
       ],
     );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         LayoutBuilder(
-          builder: (context, constraints) {
-            final scheme = Theme.of(context).colorScheme;
-            final compact = constraints.maxWidth < 800;
+          builder: (ctx, c) {
+            final scheme = Theme.of(ctx).colorScheme;
+            final compact = c.maxWidth < 800, inset = c.maxWidth < 660 ? 16.0 : 24.0;
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -545,18 +440,11 @@ class _LibraryPageState extends State<LibraryPage>
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
-                      GameArtwork(
-                        artwork: artwork.load(row.game['appid'] as int),
-                        kind: ArtworkKind.hero,
-                      ),
+                      GameArtwork(artwork: artwork.load(row.game['appid'] as int), kind: ArtworkKind.hero),
                       DecoratedBox(
                         decoration: BoxDecoration(
                           gradient: LinearGradient(
-                            colors: [
-                              scheme.surface,
-                              scheme.surface.withValues(alpha: 0.85),
-                              scheme.surface.withValues(alpha: 0.15),
-                            ],
+                            colors: [scheme.surface, scheme.surface.withValues(alpha: 0.85), scheme.surface.withValues(alpha: 0.15)],
                             stops: const [0, 0.45, 1],
                           ),
                         ),
@@ -566,20 +454,12 @@ class _LibraryPageState extends State<LibraryPage>
                           gradient: LinearGradient(
                             begin: Alignment.topCenter,
                             end: Alignment.bottomCenter,
-                            colors: [
-                              Colors.transparent,
-                              Theme.of(context).scaffoldBackgroundColor,
-                            ],
+                            colors: [Colors.transparent, Theme.of(ctx).scaffoldBackgroundColor],
                           ),
                         ),
                       ),
                       Padding(
-                        padding: EdgeInsets.fromLTRB(
-                          compact ? 20 : 28,
-                          20,
-                          24,
-                          12,
-                        ),
+                        padding: EdgeInsets.fromLTRB(compact ? 20 : 28, 20, 24, 12),
                         child: SingleChildScrollView(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
@@ -592,19 +472,10 @@ class _LibraryPageState extends State<LibraryPage>
                                   SelectionArea(
                                     child: Text(
                                       row.name,
-                                      style: TextStyle(
-                                        fontSize: compact ? 24 : 32,
-                                        fontWeight: FontWeight.w700,
-                                        height: 1.25,
-                                        letterSpacing: -0.5,
-                                      ),
+                                      style: TextStyle(fontSize: compact ? 24 : 32, fontWeight: FontWeight.w700, height: 1.25, letterSpacing: -0.5),
                                     ),
                                   ),
-                                  GameStatus(
-                                    row: row,
-                                    emphasized: true,
-                                    querying: widget.model.queryRunning(row),
-                                  ),
+                                  GameStatus(row: row, emphasized: true, querying: widget.model.queryRunning(row)),
                                 ],
                               ),
                               if (entry != null) ...[
@@ -612,17 +483,10 @@ class _LibraryPageState extends State<LibraryPage>
                                 Text(
                                   '${sourceName((patch?['source_id'] ?? candidate?['source_id']) as String?, widget.model.sources)} · '
                                   '${languageLabel(candidate?['languages'] as List?)} · ${formatLabel(candidate, patch)}',
-                                  style: TextStyle(
-                                    color: scheme.onSurfaceVariant,
-                                    fontSize: 13,
-                                  ),
+                                  style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 13),
                                 ),
                               ],
-                              if (selectionNotice != null)
-                                Text(
-                                  selectionNotice!,
-                                  style: TextStyle(color: scheme.error),
-                                ),
+                              if (selectionNotice != null) Text(selectionNotice!, style: TextStyle(color: scheme.error)),
                             ],
                           ),
                         ),
@@ -631,31 +495,18 @@ class _LibraryPageState extends State<LibraryPage>
                   ),
                 ),
                 Padding(
-                  padding: EdgeInsets.fromLTRB(
-                    constraints.maxWidth < 660 ? 16 : 24,
-                    0,
-                    constraints.maxWidth < 660 ? 16 : 24,
-                    8,
-                  ),
-                  child: _GameDetailToolbar(
-                    row: row,
-                    model: widget.model,
-                    tab: tab,
-                    onTabChanged: _changeTab,
-                  ),
+                  padding: EdgeInsets.fromLTRB(inset, 0, inset, 8),
+                  child: _GameDetailToolbar(row: row, model: widget.model, tab: tab, onTabChanged: _changeTab),
                 ),
               ],
             );
           },
         ),
-
         Expanded(
           child: entry == null
               ? tabs(emptyManagement(row))
               : PatchManagementPage(
-                  key: ValueKey(
-                    '${row.id}:${entry.selectionKey}:${patch?['selection_id'] ?? patch?['release_id']}',
-                  ),
+                  key: ValueKey('${row.id}:${entry.selectionKey}:${patchKey(patch)}'),
                   model: widget.model,
                   artwork: artwork.load(row.game['appid'] as int),
                   row: row,
@@ -663,8 +514,8 @@ class _LibraryPageState extends State<LibraryPage>
                   entries: entries,
                   patch: patch,
                   onEntry: selectEntry,
-                  onMirror: (value) => setState(() {
-                    mirror = value;
+                  onMirror: (v) => setState(() {
+                    mirror = v;
                     selectionNotice = null;
                   }),
                   onRecords: () => _changeTab(1),
@@ -677,120 +528,47 @@ class _LibraryPageState extends State<LibraryPage>
     );
   }
 
-  Widget managementContent(GameRow row, Widget management) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (widget.model.transactions.any(
-          (record) => record['instance_id'] == row.id && needsRecovery(record),
-        ))
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20),
-            child: Card(
-              child: ListTile(
-                leading: const Icon(Icons.info_outline),
-                title: const Text('此游戏存在未完成操作'),
-                trailing: TextButton(
-                  onPressed: () => _changeTab(1),
-                  child: const Text('查看异常记录'),
-                ),
-              ),
-            ),
-          ),
-        Expanded(child: management),
-      ],
-    );
-  }
-
   Widget emptyManagement(GameRow row) => ListView(
     key: PageStorageKey('${row.id}:management-empty'),
     padding: const EdgeInsets.all(20),
     children: [
-      if (widget.model.queryRunning(row))
-        const Card(
-          key: ValueKey('empty-management-querying'),
-          child: Padding(
-            padding: EdgeInsets.all(24),
-            child: Column(
-              children: [
-                SizedBox(
-                  width: 28,
-                  height: 28,
-                  child: CircularProgressIndicator(strokeWidth: 2.5),
-                ),
-                SizedBox(height: 12),
-                Text('正在查询补丁与下载项…'),
-              ],
-            ),
-          ),
-        )
-      else
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              children: [
-                const Icon(Icons.search, size: 40),
-                const SizedBox(height: 12),
-                Text(row.patchInstalled ? '暂无可用来源' : '暂无补丁结果'),
-                TextButton(
-                  onPressed: () => _changeTab(2),
-                  child: const Text('查看游戏订阅'),
-                ),
-              ],
-            ),
-          ),
-        ),
-      Card(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20),
-          child: GameInformation(row: row),
+      paddedCard(
+        key: widget.model.queryRunning(row) ? const ValueKey('empty-management-querying') : null,
+        child: Column(
+          children: widget.model.queryRunning(row)
+              ? const [
+                  SizedBox(width: 28, height: 28, child: CircularProgressIndicator(strokeWidth: 2.5)),
+                  SizedBox(height: 12),
+                  Text('正在查询补丁与下载项…'),
+                ]
+              : [
+                  const Icon(Icons.search, size: 40),
+                  const SizedBox(height: 12),
+                  Text(row.patchInstalled ? '暂无可用来源' : '暂无补丁结果'),
+                  TextButton(onPressed: () => _changeTab(2), child: const Text('查看游戏订阅')),
+                ],
         ),
       ),
+      paddedCard(padding: const EdgeInsets.symmetric(horizontal: 20), child: GameInformation(row: row)),
     ],
   );
 }
 
 class _SettingsEntryButton extends StatelessWidget {
-  const _SettingsEntryButton({
-    required this.settingsOpen,
-    required this.sourceUpdating,
-    required this.onPressed,
-  });
-
-  final bool settingsOpen;
-  final bool sourceUpdating;
+  const _SettingsEntryButton({required this.settingsOpen, required this.sourceUpdating, required this.onPressed});
+  final bool settingsOpen, sourceUpdating;
   final VoidCallback onPressed;
 
   @override
   Widget build(BuildContext context) {
     final updating = !settingsOpen && sourceUpdating;
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
+    final theme = Theme.of(context), scheme = theme.colorScheme;
     final dark = theme.brightness == Brightness.dark;
     final accent = dark ? scheme.secondary : scheme.primary;
-    final backgroundColor = updating
-        ? (dark ? scheme.surfaceContainer : scheme.primaryContainer)
-        : Colors.transparent;
-    final borderColor = updating
-        ? accent.withValues(alpha: dark ? 0.32 : 0.28)
-        : Colors.transparent;
-    final foregroundColor = updating
-        ? (dark ? scheme.secondary : scheme.onPrimaryContainer)
-        : scheme.primary;
-    final tooltip = settingsOpen
-        ? '返回游戏'
-        : updating
-        ? '订阅源正在后台更新，点击打开设置'
-        : '设置';
-    final labelText = settingsOpen
-        ? '返回游戏'
-        : updating
-        ? '订阅更新中'
-        : '设置';
-
+    final fg = updating ? (dark ? scheme.secondary : scheme.onPrimaryContainer) : scheme.primary;
+    final label = settingsOpen ? '返回游戏' : updating ? '订阅更新中' : '设置';
     return Tooltip(
-      message: tooltip,
+      message: settingsOpen ? '返回游戏' : updating ? '订阅源正在后台更新，点击打开设置' : '设置',
       child: TextButton(
         onPressed: onPressed,
         style: TextButton.styleFrom(
@@ -798,16 +576,16 @@ class _SettingsEntryButton extends StatelessWidget {
           minimumSize: Size.zero,
           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
           shape: const StadiumBorder(),
-          foregroundColor: foregroundColor,
+          foregroundColor: fg,
         ),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 220),
           curve: Curves.easeOutCubic,
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
           decoration: BoxDecoration(
-            color: backgroundColor,
+            color: updating ? (dark ? scheme.surfaceContainer : scheme.primaryContainer) : Colors.transparent,
             borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: borderColor),
+            border: Border.all(color: updating ? accent.withValues(alpha: dark ? 0.32 : 0.28) : Colors.transparent),
           ),
           child: AnimatedSize(
             duration: const Duration(milliseconds: 220),
@@ -820,23 +598,12 @@ class _SettingsEntryButton extends StatelessWidget {
                   duration: const Duration(milliseconds: 200),
                   switchInCurve: Curves.easeOutCubic,
                   switchOutCurve: Curves.easeInCubic,
-                  transitionBuilder: (child, animation) => FadeTransition(
-                    opacity: animation,
-                    child: ScaleTransition(
-                      scale: Tween<double>(
-                        begin: 0.82,
-                        end: 1,
-                      ).animate(animation),
-                      child: child,
-                    ),
+                  transitionBuilder: (child, anim) => FadeTransition(
+                    opacity: anim,
+                    child: ScaleTransition(scale: Tween<double>(begin: 0.82, end: 1).animate(anim), child: child),
                   ),
                   child: settingsOpen
-                      ? Icon(
-                          Icons.arrow_back,
-                          key: const ValueKey('settings-entry-back'),
-                          size: 18,
-                          color: foregroundColor,
-                        )
+                      ? Icon(Icons.arrow_back, key: const ValueKey('settings-entry-back'), size: 18, color: fg)
                       : updating
                       ? SizedBox(
                           key: const ValueKey('settings-entry-updating'),
@@ -849,12 +616,7 @@ class _SettingsEntryButton extends StatelessWidget {
                             backgroundColor: accent.withValues(alpha: 0.18),
                           ),
                         )
-                      : Icon(
-                          Icons.settings_outlined,
-                          key: const ValueKey('settings-entry-idle'),
-                          size: 18,
-                          color: foregroundColor,
-                        ),
+                      : Icon(Icons.settings_outlined, key: const ValueKey('settings-entry-idle'), size: 18, color: fg),
                 ),
                 const SizedBox(width: 8),
                 AnimatedSwitcher(
@@ -862,14 +624,11 @@ class _SettingsEntryButton extends StatelessWidget {
                   switchInCurve: Curves.easeOutCubic,
                   switchOutCurve: Curves.easeInCubic,
                   child: Text(
-                    labelText,
-                    key: ValueKey(labelText),
+                    label,
+                    key: ValueKey(label),
                     maxLines: 1,
                     softWrap: false,
-                    style: theme.textTheme.labelLarge?.copyWith(
-                      color: foregroundColor,
-                      fontWeight: updating ? FontWeight.w600 : FontWeight.w500,
-                    ),
+                    style: theme.textTheme.labelLarge?.copyWith(color: fg, fontWeight: updating ? FontWeight.w600 : FontWeight.w500),
                   ),
                 ),
               ],

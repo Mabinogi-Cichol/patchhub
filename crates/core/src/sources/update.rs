@@ -256,18 +256,13 @@ pub fn update_source(
         } else {
             "source_partial"
         };
-        let status = SourceStatus {
-            checked_at: outcome_checked_at(&outcome),
-            cached_at: snapshot_cached_at(official.as_ref()),
-            entry_count: snapshot_entry_count(official.as_ref()),
-            code: code.to_string(),
-        };
-        store.save_status(&rule.id, &status)?;
-        Ok(SourceUpdateOutcome {
-            status,
-            revision: snapshot_revision(official.as_ref()),
-            complete: snapshot_complete(official.as_ref()),
-        })
+        finish_status(
+            store,
+            rule,
+            official.as_ref(),
+            outcome_checked_at(&outcome),
+            code,
+        )
     })
 }
 
@@ -302,19 +297,9 @@ fn publish(
     };
     store.save_index(&index)?;
     store.clear_index_progress(&rule.id)?;
-    let status = SourceStatus {
-        checked_at,
-        cached_at: Some(checked_at),
-        entry_count: index.entries.len() as u64,
-        code: "source_refreshed".to_string(),
-    };
-    store.save_status(&rule.id, &status)?;
+    let result = finish_status(store, rule, Some(&index), checked_at, "source_refreshed")?;
     on_progress(&index);
-    Ok(SourceUpdateOutcome {
-        status,
-        revision,
-        complete: true,
-    })
+    Ok(result)
 }
 
 /// A `304`: keep the published entries and only refresh `checked_at`/validators.
@@ -336,19 +321,15 @@ fn finish_not_modified(
         ..current.clone()
     };
     store.save_index(&index)?;
-    let status = SourceStatus {
+    let result = finish_status(
+        store,
+        rule,
+        Some(current),
         checked_at,
-        cached_at: Some(current.updated_at),
-        entry_count: current.entries.len() as u64,
-        code: "source_not_modified".to_string(),
-    };
-    store.save_status(&rule.id, &status)?;
+        "source_not_modified",
+    )?;
     on_progress(&index);
-    Ok(SourceUpdateOutcome {
-        status,
-        revision: current.revision,
-        complete: current.complete,
-    })
+    Ok(result)
 }
 
 /// Saves the unfinished entries plus the remaining page queue. The official
@@ -415,22 +396,37 @@ fn finish_failure(
             pending,
         })?;
     }
-    let status = SourceStatus {
-        checked_at: adapters::now_unix(),
-        cached_at: snapshot_cached_at(official),
-        entry_count: snapshot_entry_count(official),
-        code: if official.is_some() {
+    finish_status(
+        store,
+        rule,
+        official,
+        adapters::now_unix(),
+        if official.is_some() {
             "source_offline_cached"
         } else {
             "source_refresh_failed"
-        }
-        .to_string(),
+        },
+    )
+}
+
+fn finish_status(
+    store: &SourceStore,
+    rule: &SourceRule,
+    official: Option<&SourceIndex>,
+    checked_at: u64,
+    code: &str,
+) -> Result<SourceUpdateOutcome> {
+    let status = SourceStatus {
+        checked_at,
+        cached_at: snapshot_cached_at(official),
+        entry_count: official.map_or(0, |index| index.entries.len() as u64),
+        code: code.into(),
     };
     store.save_status(&rule.id, &status)?;
     Ok(SourceUpdateOutcome {
         status,
         revision: snapshot_revision(official),
-        complete: snapshot_complete(official),
+        complete: official.is_some_and(|index| index.complete),
     })
 }
 
@@ -444,16 +440,6 @@ fn outcome_checked_at(outcome: &IndexOutcome) -> u64 {
 
 fn snapshot_revision(official: Option<&SourceIndex>) -> u64 {
     official.map(|index| index.revision).unwrap_or(0)
-}
-
-fn snapshot_complete(official: Option<&SourceIndex>) -> bool {
-    official.is_some_and(|index| index.complete)
-}
-
-fn snapshot_entry_count(official: Option<&SourceIndex>) -> u64 {
-    official
-        .map(|index| index.entries.len() as u64)
-        .unwrap_or(0)
 }
 
 fn snapshot_cached_at(official: Option<&SourceIndex>) -> Option<u64> {

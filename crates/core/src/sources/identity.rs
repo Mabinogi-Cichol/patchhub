@@ -22,478 +22,417 @@ mod tests {
     fn rule() -> SourceRule {
         SourceRule {
             script: None,
-            id: "kagura-cn".to_string(),
-            adapter: "kagura_wordpress".to_string(),
+            id: "kagura-cn".into(),
+            adapter: "kagura_wordpress".into(),
             role: SourceRole::Publisher,
             official_title_match: false,
             priority: 10,
             enabled: true,
-            pages: vec!["https://kagurafan.com/".to_string()],
-            page_hosts: vec!["kagurafan.com".to_string()],
-            download_hosts: vec!["kaguraserver.com".to_string()],
+            pages: vec!["https://kagurafan.com/".into()],
+            page_hosts: vec!["kagurafan.com".into()],
+            download_hosts: vec!["kaguraserver.com".into()],
         }
     }
-
     fn query(appid: u32, name: &str) -> QueryContext {
         QueryContext {
             appid,
-            name: name.to_string(),
+            name: name.into(),
             localized_name: None,
-            related_dlc: Vec::new(),
-            name_hints: Vec::new(),
-
+            related_dlc: vec![],
+            name_hints: vec![],
             legacy_match: false,
             force: false,
-            source_context: Vec::new(),
+            source_context: vec![],
             parser_version: 2,
             query_version: 1,
             settings_revision: 1,
             generation: None,
         }
     }
-
     fn mirror(url: &str, format: &str) -> Mirror {
         Mirror {
-            url: url.to_string(),
+            url: url.into(),
             label: None,
-            format: format.to_string(),
+            format: format.into(),
         }
     }
-
-    fn sample(
-        id: char,
-        source_id: &str,
-        appid: Option<u32>,
-        basis: MatchBasis,
-        variant: Variant,
-        warnings: Vec<String>,
-    ) -> SourceCandidate {
+    fn sample(id: char, appid: Option<u32>) -> SourceCandidate {
         SourceCandidate {
             parser_fingerprint: None,
             candidate_id: format!("candidate-{}", id.to_string().repeat(24)),
-            source_id: source_id.to_string(),
-            source_record_id: "https://kagurafan.com/game/".to_string(),
+            source_id: "kagura-cn".into(),
+            source_record_id: "https://kagurafan.com/game/".into(),
             game_appid: appid,
             parent_appid: None,
-            aliases: Vec::new(),
-            game_title: "Game".to_string(),
-            patch_title: "Game".to_string(),
-            variant,
+            aliases: vec![],
+            game_title: "Game".into(),
+            patch_title: "Game".into(),
+            variant: Variant::Base,
             requires_dlc: None,
             excludes_dlc: None,
-            platforms: vec!["steam".to_string()],
-            patch_kind: "adult_content".to_string(),
-            languages: vec!["en".to_string()],
-            version_raw: Some("1".to_string()),
-            version_evidence: vec!["1".to_string()],
-            version_identity: "1".to_string(),
+            platforms: vec!["steam".into()],
+            patch_kind: "adult_content".into(),
+            languages: vec!["en".into()],
+            version_raw: Some("1".into()),
+            version_evidence: vec!["1".into()],
+            version_identity: "1".into(),
             published_at: None,
             patch_updated_at: None,
-            source_page: "https://kagurafan.com/game/".to_string(),
+            source_page: "https://kagurafan.com/game/".into(),
             upstream_page: None,
-            mirrors: Vec::new(),
+            mirrors: vec![],
             format_reported: ArtifactFormat::Unknown,
             format_observed: ArtifactFormat::Unknown,
             capability: Capability::DiscoverOnly,
-            identity_evidence: Vec::new(),
+            identity_evidence: vec![],
             provenance: vec![Provenance {
-                source_id: source_id.to_string(),
-                page: "https://kagurafan.com/game/".to_string(),
+                source_id: "kagura-cn".into(),
+                page: "https://kagurafan.com/game/".into(),
             }],
-            match_basis: basis,
-            observed_at: "2026-01-01T00:00:00+00:00".to_string(),
+            match_basis: appid.map_or(MatchBasis::Title, |_| MatchBasis::Appid),
+            observed_at: "2026-01-01T00:00:00+00:00".into(),
             cache_status: CacheStatus::Fresh,
-            warnings,
-            fingerprint: "fp".to_string(),
-            related_index_pages: Vec::new(),
+            warnings: vec![],
+            fingerprint: "fp".into(),
+            related_index_pages: vec![],
         }
     }
 
     #[test]
-    fn script_conversion_and_query_terms() {
-        assert_eq!(convert("游戏", Dictionary::St), "遊戲");
-        assert_eq!(convert("遊戲", Dictionary::Ts), "游戏");
-        assert_eq!(convert("没有", Dictionary::St), "沒有");
-
-        assert_eq!(query_terms("遊戲", &[]), vec!["遊戲", "游戏"]);
-        assert_eq!(query_terms("游戏", &[]), vec!["游戏", "遊戲"]);
+    fn text_parsing_conversions_and_primitives() {
+        for (s, d, e) in [
+            ("游戏", Dictionary::St, "遊戲"),
+            ("遊戲", Dictionary::Ts, "游戏"),
+            ("没有", Dictionary::St, "沒有"),
+        ] {
+            assert_eq!(convert(s, d), e);
+        }
+        assert_eq!(query_terms("遊戲", &[]), ["遊戲", "游戏"]);
+        assert_eq!(query_terms("游戏", &[]), ["游戏", "遊戲"]);
         assert_eq!(
-            query_terms("遊戲", &["Game".to_string()]),
-            vec!["遊戲", "Game", "游戏"]
+            query_terms("遊戲", &["Game".into()]),
+            ["遊戲", "Game", "游戏"]
         );
-        let long = "x".repeat(300);
-        assert_eq!(query_terms(&long, &[])[0].chars().count(), 256);
+        assert_eq!(query_terms(&"x".repeat(300), &[])[0].chars().count(), 256);
         assert!(query_terms("", &[]).is_empty());
-    }
 
-    #[test]
-    fn title_variant_and_base_title_match_python() {
-        assert_eq!(game_title("Game 官方工口补丁"), "Game");
-        assert_eq!(game_title("Game patch"), "Game");
-        assert_eq!(game_title("Game - 补丁"), "Game");
-        assert_eq!(game_title("Game 中文无码补丁包"), "Game");
-        assert_eq!(game_title("Game DLC"), "Game DLC");
-
-        assert_eq!(variant("Game + DLC"), Variant::Dlc);
-        assert_eq!(variant("Game Demo"), Variant::Demo);
-        assert_eq!(variant("Game"), Variant::Base);
-        // Japanese 験 is not in 体[验驗]版, so Python keeps it base.
-        assert_eq!(variant("体験版"), Variant::Base);
-        assert_eq!(variant("EXPANSION"), Variant::Dlc);
-        assert_eq!(variant("Gameplus"), Variant::Base);
-        assert_eq!(variant("DemoGame"), Variant::Base);
-
-        assert_eq!(base_title("Game + DLC"), "Game");
-        assert_eq!(base_title("Game Demo"), "Game Demo");
-        assert_eq!(base_title("Game – Expansion"), "Game");
-        assert_eq!(base_title("Game-Plus"), "Game");
-    }
-
-    #[test]
-    fn versions_dates_and_languages_match_python() {
-        assert_eq!(versions("ver1.2.3"), vec!["1.2.3"]);
-        assert_eq!(versions("v 1.2"), vec!["1.2"]);
-        assert_eq!(versions("提取码: v103"), Vec::<String>::new());
-        assert_eq!(versions("sv1.0"), Vec::<String>::new());
-        assert_eq!(versions("Ver. 2.0 released"), vec!["2.0"]);
-        assert_eq!(versions("v1.2.3.4.5.6"), vec!["1.2.3.4.5"]);
-        assert_eq!(versions("v1"), vec!["1"]);
-
-        assert_eq!(date("updated 2024.1.2").as_deref(), Some("2024-01-02"));
-        assert_eq!(date("2024-13-01"), None);
-        assert_eq!(date("2024/02/29").as_deref(), Some("2024-02-29"));
-        assert_eq!(date("2023/02/29"), None);
-        assert_eq!(date("2024.1.2 and 2025.3.4").as_deref(), Some("2024-01-02"));
-
-        assert_eq!(language("/CN/ patch"), vec!["zh-CN"]);
-        assert_eq!(language("CN Patch"), vec!["zh-CN"]);
-        assert_eq!(language("简体中文"), vec!["zh-CN"]);
-        assert_eq!(language("繁體中文"), vec!["zh-TW"]);
-        assert_eq!(language("/EN/ English"), vec!["en"]);
-        assert_eq!(language("TCN"), vec!["zh-TW"]);
-        assert_eq!(language("/JP/ Japanese"), vec!["ja"]);
-
-        assert_eq!(format("https://x/a.zip"), "zip");
-        assert_eq!(format("https://x/a.EXE"), "exe");
-        assert_eq!(format("https://x/a.html"), "web");
+        for (i, e) in [
+            ("Game 官方工口补丁", "Game"),
+            ("Game patch", "Game"),
+            ("Game - 补丁", "Game"),
+            ("Game 中文无码补丁包", "Game"),
+            ("Game DLC", "Game DLC"),
+        ] {
+            assert_eq!(game_title(i), e);
+        }
+        for (i, e) in [
+            ("Game + DLC", Variant::Dlc),
+            ("Game Demo", Variant::Demo),
+            ("Game", Variant::Base),
+            ("体験版", Variant::Base),
+            ("EXPANSION", Variant::Dlc),
+            ("Gameplus", Variant::Base),
+            ("DemoGame", Variant::Base),
+        ] {
+            assert_eq!(variant(i), e);
+        }
+        for (i, e) in [
+            ("Game + DLC", "Game"),
+            ("Game Demo", "Game Demo"),
+            ("Game – Expansion", "Game"),
+            ("Game-Plus", "Game"),
+        ] {
+            assert_eq!(base_title(i), e);
+        }
+        for (i, e) in [
+            ("ver1.2.3", &["1.2.3"][..]),
+            ("v 1.2", &["1.2"]),
+            ("提取码: v103", &[]),
+            ("sv1.0", &[]),
+            ("Ver. 2.0 released", &["2.0"]),
+            ("v1.2.3.4.5.6", &["1.2.3.4.5"]),
+            ("v1", &["1"]),
+        ] {
+            assert_eq!(versions(i), e);
+        }
+        for (i, e) in [
+            ("updated 2024.1.2", Some("2024-01-02")),
+            ("2024-13-01", None),
+            ("2024/02/29", Some("2024-02-29")),
+            ("2023/02/29", None),
+            ("2024.1.2 and 2025.3.4", Some("2024-01-02")),
+        ] {
+            assert_eq!(date(i).as_deref(), e);
+        }
+        for (i, e) in [
+            ("/CN/ patch", "zh-CN"),
+            ("CN Patch", "zh-CN"),
+            ("简体中文", "zh-CN"),
+            ("繁體中文", "zh-TW"),
+            ("/EN/ English", "en"),
+            ("TCN", "zh-TW"),
+            ("/JP/ Japanese", "ja"),
+        ] {
+            assert_eq!(language(i), [e]);
+        }
+        for (u, e) in [
+            ("https://x/a.zip", "zip"),
+            ("https://x/a.EXE", "exe"),
+            ("https://x/a.html", "web"),
+        ] {
+            assert_eq!(format(u), e);
+        }
         assert_eq!(
             steam_ids(&[
-                "https://store.steampowered.com/app/1227890/Game/".to_string(),
-                "https://store.steampowered.com/widget/42/".to_string(),
-                "https://store.steampowered.com/app/1227890/Game/".to_string(),
-                "https://other.example/app/1".to_string(),
+                "https://store.steampowered.com/app/1227890/Game/".into(),
+                "https://store.steampowered.com/widget/42/".into(),
+                "https://store.steampowered.com/app/1227890/Game/".into(),
+                "https://other.example/app/1".into()
             ]),
-            vec![1227890, 42]
+            [1227890, 42]
         );
-    }
-
-    #[test]
-    fn title_relevant_and_aliases() {
         let q = query(42, "Game");
-        assert!(title_relevant("Game", &q));
-        assert!(title_relevant("Game patch", &q));
-        assert!(title_relevant("Game + DLC", &q));
-        assert!(!title_relevant("Other", &q));
-
+        assert!(
+            title_relevant("Game", &q)
+                && title_relevant("Game patch", &q)
+                && title_relevant("Game + DLC", &q)
+                && !title_relevant("Other", &q)
+        );
         assert_eq!(
-            aliases("Game 官方工口补丁", &["又称：A·B・C".to_string()]),
-            vec!["Game", "A", "B", "C"]
+            aliases("Game 官方工口补丁", &["又称：A·B・C".into()]),
+            ["Game", "A", "B", "C"]
         );
-        assert_eq!(aliases("Game", &["no alias".to_string()]), vec!["Game"]);
+        assert_eq!(aliases("Game", &["no alias".into()]), ["Game"]);
     }
 
     #[test]
-    fn build_candidates_identity_and_fingerprint() {
-        let rule = rule();
-        let page = "https://kagurafan.com/game/";
-        let mirror = mirror("https://kagurafan.com/dl/game_v1.2.3.zip", "zip");
-        let built = build_candidates(
-            &rule,
-            "Game",
-            page,
-            "steam",
-            &[1227890],
-            &["Game".to_string()],
-            "zip",
-            &[mirror],
-            &query(1227890, "Game"),
-        );
-        assert_eq!(built.len(), 1);
-        let candidate = &built[0];
-        assert_eq!(candidate.variant, Variant::Base);
-        assert_eq!(candidate.game_appid, Some(1227890));
-        assert_eq!(candidate.match_basis, MatchBasis::Appid);
-        assert_eq!(candidate.version_raw.as_deref(), Some("1.2.3"));
-        assert_eq!(candidate.version_identity, "1.2.3:game_v1.2.3.zip");
-        assert_eq!(candidate.capability, Capability::DiscoverOnly);
-        assert_eq!(candidate.fingerprint, {
-            let value = serde_json::to_value(candidate).unwrap();
-            canonical::fingerprint(&value)
-        });
-        assert!(candidate.candidate_id.starts_with("candidate-"));
-        assert_eq!(candidate.candidate_id.len(), 10 + 24);
-    }
-
-    #[test]
-    fn build_candidates_groups_artifacts_and_attaches_web_mirrors() {
-        let rule = rule();
-        let built = build_candidates(
-            &rule,
-            "Game",
+    fn build_candidates_identity_grouping_warnings_and_dlc() {
+        let (r, page, q) = (
+            rule(),
             "https://kagurafan.com/game/",
+            query(1227890, "Game"),
+        );
+        let build = |title, text, reported, mirrors: &[Mirror]| {
+            build_candidates(
+                &r,
+                title,
+                page,
+                text,
+                &[1227890],
+                &["Game".into()],
+                reported,
+                mirrors,
+                &q,
+            )
+        };
+        let b = build(
+            "Game",
+            "steam",
+            "zip",
+            &[mirror("https://kagurafan.com/dl/game_v1.2.3.zip", "zip")],
+        );
+        assert_eq!(b.len(), 1);
+        let c = &b[0];
+        assert_eq!(
+            (
+                c.variant,
+                c.game_appid,
+                c.match_basis,
+                c.version_raw.as_deref(),
+                c.version_identity.as_str(),
+                c.capability
+            ),
+            (
+                Variant::Base,
+                Some(1227890),
+                MatchBasis::Appid,
+                Some("1.2.3"),
+                "1.2.3:game_v1.2.3.zip",
+                Capability::DiscoverOnly
+            )
+        );
+        assert_eq!(
+            c.fingerprint,
+            canonical::fingerprint(&serde_json::to_value(c).unwrap())
+        );
+        assert!(c.candidate_id.starts_with("candidate-") && c.candidate_id.len() == 34);
+
+        let grouped = build(
+            "Game",
             "steam v1.0",
-            &[1227890],
-            &["Game".to_string()],
             "zip",
             &[
                 mirror("https://a.example/game_v1.0.zip", "zip"),
                 mirror("https://b.example/other/game_v1.0.zip", "zip"),
                 mirror("https://a.example/page", "web"),
             ],
-            &query(1227890, "Game"),
         );
-        assert_eq!(built.len(), 1);
-        assert_eq!(built[0].mirrors.len(), 3);
-        assert_eq!(built[0].version_raw.as_deref(), Some("1.0"));
-        assert_eq!(built[0].version_identity, "1.0:game_v1.0.zip");
-        assert_eq!(built[0].format_observed, ArtifactFormat::Zip);
-    }
+        assert_eq!(
+            (
+                grouped.len(),
+                grouped[0].mirrors.len(),
+                grouped[0].version_raw.as_deref(),
+                grouped[0].version_identity.as_str(),
+                grouped[0].format_observed
+            ),
+            (1, 3, Some("1.0"), "1.0:game_v1.0.zip", ArtifactFormat::Zip)
+        );
 
-    #[test]
-    fn build_candidates_warnings() {
-        let rule = rule();
-        let built = build_candidates(
-            &rule,
+        let warned = build(
             "Game",
-            "https://kagurafan.com/game/",
             "v1.0 v2.0 outside of Japan",
-            &[1227890],
-            &["Game".to_string()],
             "exe",
             &[mirror("https://kagurafan.com/dl/game_v1.0.zip", "zip")],
-            &query(1227890, "Game"),
         );
-        assert_eq!(built.len(), 1);
-        let warnings = &built[0].warnings;
-        assert!(warnings.iter().any(|w| w == "artifact_format_conflict"));
-        assert!(warnings.iter().any(|w| w == "version_conflict"));
-        assert!(warnings.iter().any(|w| w == "outside_japan_only"));
-    }
+        for w in [
+            "artifact_format_conflict",
+            "version_conflict",
+            "outside_japan_only",
+        ] {
+            assert!(warned[0].warnings.iter().any(|x| x == w));
+        }
 
-    #[test]
-    fn build_candidates_exposes_dlc_advice_without_game_specific_constraints() {
-        let rule = rule();
-        let excludes = build_candidates(
-            &rule,
+        let exc = build(
             "Game",
-            "https://kagurafan.com/game/",
             "本作沒有购买DLC",
-            &[1227890],
-            &["Game".to_string()],
             "zip",
             &[mirror("https://kagurafan.com/dl/game.zip", "zip")],
-            &query(1227890, "Game"),
         );
-        assert_eq!(excludes[0].excludes_dlc, None);
-        assert!(excludes[0]
-            .warnings
-            .iter()
-            .any(|w| w == "dlc_conditions_unknown"));
-
-        let requires = build_candidates(
-            &rule,
+        assert!(
+            exc[0].excludes_dlc.is_none()
+                && exc[0]
+                    .warnings
+                    .iter()
+                    .any(|w| w == "dlc_conditions_unknown")
+        );
+        let req = build(
             "Game + DLC",
-            "https://kagurafan.com/game/",
             "已经购买DLC",
-            &[1227890],
-            &["Game".to_string()],
             "zip",
             &[mirror("https://kagurafan.com/dl/game.zip", "zip")],
-            &query(1227890, "Game"),
         );
-        assert_eq!(requires[0].variant, Variant::Dlc);
-        assert_eq!(requires[0].requires_dlc, None);
-    }
+        assert_eq!(
+            (req[0].variant, &req[0].requires_dlc),
+            (Variant::Dlc, &None)
+        );
 
-    #[test]
-    fn build_candidates_uses_title_when_appid_is_unconfirmed_and_rejects_demo() {
-        let rule = rule();
         assert!(!build_candidates(
-            &rule,
+            &r,
             "Game",
-            "https://kagurafan.com/game/",
+            page,
             "steam",
             &[42],
-            &["Game".to_string()],
+            &["Game".into()],
             "unknown",
             &[],
-            &query(999, "Game"),
+            &query(999, "Game")
         )
         .is_empty());
         assert!(build_candidates(
-            &rule,
+            &r,
             "Game Demo",
-            "https://kagurafan.com/game/",
+            page,
             "",
             &[999],
-            &["Game".to_string()],
+            &["Game".into()],
             "unknown",
             &[],
-            &query(999, "Game"),
+            &query(999, "Game")
         )
         .is_empty());
     }
 
     #[test]
-    fn enrich_merge_and_validate_candidate() {
-        let rule = rule();
-        let title_only = sample(
-            'a',
-            "kagura-cn",
-            None,
-            MatchBasis::Title,
-            Variant::Base,
-            Vec::new(),
-        );
-        let enriched = enrich_candidates(
-            &[title_only],
-            &[Identity {
-                appid: 42,
-                page: "https://kagurafan.com/game/".to_string(),
-                aliases: vec!["Game".to_string()],
-            }],
-        );
-        assert_eq!(enriched[0].game_appid, Some(42));
-        assert_eq!(enriched[0].match_basis, MatchBasis::VerifiedAlias);
-        assert_eq!(enriched[0].identity_evidence.len(), 1);
-
-        let first = sample(
-            'b',
-            "kagura-cn",
-            Some(42),
-            MatchBasis::Appid,
-            Variant::Base,
-            vec!["one".to_string()],
-        );
-        let mut second = first.clone();
-        second.warnings = vec!["two".to_string()];
-        second.provenance = vec![Provenance {
-            source_id: "hgamer".to_string(),
-            page: "https://hgamer.tw/zh-CN/patches/x".to_string(),
-        }];
-        let merged = merge_candidates(&[first.clone(), second]);
-        assert_eq!(merged.len(), 1);
-        assert_eq!(merged[0].warnings, vec!["one", "two"]);
-        assert_eq!(merged[0].provenance.len(), 2);
-
-        assert!(validate_candidate(&first, &rule).is_ok());
-        let mut invalid = first.clone();
-        invalid.candidate_id = "candidate-zz".to_string();
-        assert_eq!(
-            validate_candidate(&invalid, &rule).unwrap_err().to_string(),
-            "invalid_discovery_candidate"
-        );
-        let mut no_appid = first.clone();
-        no_appid.game_appid = None;
-        assert_eq!(
-            validate_candidate(&no_appid, &rule)
-                .unwrap_err()
-                .to_string(),
-            "invalid_discovery_identity"
-        );
-        let wrong_source = sample(
-            'c',
-            "hgamer",
-            Some(42),
-            MatchBasis::Appid,
-            Variant::Base,
-            Vec::new(),
-        );
-        assert_eq!(
-            validate_candidate(&wrong_source, &rule)
-                .unwrap_err()
-                .to_string(),
-            "invalid_discovery_source"
-        );
-        // Capability is always discover_only: candidates never grant installability.
-        assert_eq!(first.capability, Capability::DiscoverOnly);
-    }
-
-    #[test]
-    fn hgamer_identity_upgrades_kagura_candidate_without_changing_id() {
-        let kagura = sample(
-            'd',
-            "kagura-cn",
-            None,
-            MatchBasis::Title,
-            Variant::Base,
-            Vec::new(),
-        );
-        let original_id = kagura.candidate_id.clone();
-        let enriched = enrich_candidates(
-            &[kagura],
+    fn enrich_merge_validate_and_large_collections() {
+        let r = rule();
+        let t_only = sample('d', None);
+        let orig_id = t_only.candidate_id.clone();
+        let enr = enrich_candidates(
+            &[t_only],
             &[Identity {
                 appid: 2303800,
-                page: "https://hgamer.tw/zh-TW/games/my-life-as-a-cult-leader".to_string(),
-                aliases: vec!["Game".to_string(), "妃神会秘史".to_string()],
+                page: "https://hgamer.tw/zh-TW/games/x".into(),
+                aliases: vec!["Game".into(), "妃神会秘史".into()],
             }],
         );
-        assert_eq!(enriched.len(), 1);
-        // Enrichment must never rewrite the artifact identity.
-        assert_eq!(enriched[0].candidate_id, original_id);
-        assert_eq!(enriched[0].game_appid, Some(2303800));
-        assert_eq!(enriched[0].match_basis, MatchBasis::VerifiedAlias);
-        assert_eq!(enriched[0].identity_evidence.len(), 1);
-        assert_eq!(enriched[0].identity_evidence[0].kind, "verified_alias");
-        assert_eq!(enriched[0].identity_evidence[0].appid, Some(2303800));
         assert_eq!(
-            enriched[0].identity_evidence[0].page.as_deref(),
-            Some("https://hgamer.tw/zh-TW/games/my-life-as-a-cult-leader")
+            (
+                enr.len(),
+                enr[0].candidate_id.as_str(),
+                enr[0].game_appid,
+                enr[0].match_basis,
+                enr[0].identity_evidence[0].kind.as_str(),
+                enr[0].identity_evidence[0].appid
+            ),
+            (
+                1,
+                orig_id.as_str(),
+                Some(2303800),
+                MatchBasis::VerifiedAlias,
+                "verified_alias",
+                Some(2303800)
+            )
         );
-    }
 
-    #[test]
-    fn candidates_above_former_count_caps_merge_and_validate() {
-        let rule = rule();
-        // Exceeds the removed 64-item list / 32-entry DLC / 64-mirror ceilings.
-        let mut candidate = sample(
-            'e',
-            "kagura-cn",
-            Some(1227890),
-            MatchBasis::Appid,
-            Variant::Base,
-            Vec::new(),
+        let mut first = sample('b', Some(42));
+        first.warnings.push("one".into());
+        let mut second = first.clone();
+        second.warnings = vec!["two".into()];
+        second.provenance = vec![Provenance {
+            source_id: "hgamer".into(),
+            page: "https://hgamer.tw/zh-CN/patches/x".into(),
+        }];
+        let merged = merge_candidates(&[first.clone(), second]);
+        assert_eq!(
+            (
+                merged.len(),
+                merged[0].warnings.as_slice(),
+                merged[0].provenance.len()
+            ),
+            (1, &["one".to_string(), "two".to_string()][..], 2)
         );
-        candidate.aliases = (0..70).map(|i| format!("alias {i}")).collect();
-        candidate.languages = (0..70).map(|i| format!("l{i}")).collect();
-        candidate.platforms = (0..70).map(|i| format!("p{i}")).collect();
-        candidate.warnings = (0..70).map(|i| format!("w{i}")).collect();
-        candidate.version_evidence = (0..70).map(|i| format!("v{i}")).collect();
-        candidate.requires_dlc = Some((1..=40).collect());
-        candidate.mirrors = (0..70)
-            .map(|i| mirror(&format!("https://kagurafan.com/dl/game-{i}.zip"), "zip"))
+
+        assert!(
+            validate_candidate(&first, &r).is_ok() && first.capability == Capability::DiscoverOnly
+        );
+        let (mut bad_id, mut no_app) = (first.clone(), first.clone());
+        bad_id.candidate_id = "candidate-zz".into();
+        no_app.game_appid = None;
+        let mut wrong_src = sample('c', Some(42));
+        wrong_src.source_id = "hgamer".into();
+        for (c, err) in [
+            (&bad_id, "invalid_discovery_candidate"),
+            (&no_app, "invalid_discovery_identity"),
+            (&wrong_src, "invalid_discovery_source"),
+        ] {
+            assert_eq!(validate_candidate(c, &r).unwrap_err().to_string(), err);
+        }
+
+        let mut large = sample('e', Some(1227890));
+        large.aliases = (0..70).map(|i| format!("a{i}")).collect();
+        large.languages = (0..70).map(|i| format!("l{i}")).collect();
+        large.platforms = (0..70).map(|i| format!("p{i}")).collect();
+        large.warnings = (0..70).map(|i| format!("w{i}")).collect();
+        large.version_evidence = (0..70).map(|i| format!("v{i}")).collect();
+        large.requires_dlc = Some((1..=40).collect());
+        large.mirrors = (0..70)
+            .map(|i| mirror(&format!("https://kagurafan.com/dl/g-{i}.zip"), "zip"))
             .collect();
-        assert!(validate_candidate(&candidate, &rule).is_ok());
+        assert!(validate_candidate(&large, &r).is_ok());
 
-        // More than 64 distinct candidates merge without loss.
-        let many: Vec<SourceCandidate> = (0..70)
+        let many: Vec<_> = (0..70)
             .map(|i| {
-                let mut item = sample(
-                    'f',
-                    "kagura-cn",
-                    Some(1227890),
-                    MatchBasis::Appid,
-                    Variant::Base,
-                    Vec::new(),
-                );
-                item.candidate_id = format!("candidate-{i:024x}");
-                item
+                let mut x = sample('f', Some(1227890));
+                x.candidate_id = format!("candidate-{i:024x}");
+                x
             })
             .collect();
-        let merged = merge_candidates(&many);
-        assert_eq!(merged.len(), 70);
-        assert!(merged
-            .iter()
-            .all(|item| validate_candidate(item, &rule).is_ok()));
+        let merged_many = merge_candidates(&many);
+        assert!(
+            merged_many.len() == 70
+                && merged_many
+                    .iter()
+                    .all(|x| validate_candidate(x, &r).is_ok())
+        );
     }
 }

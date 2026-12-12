@@ -237,69 +237,49 @@ mod tests {
     }
 
     #[test]
-    fn cancelling_a_running_silent_worker_kills_and_reaps_it() {
-        let root = tempfile::tempdir().unwrap();
-        let pid_path = root.path().join("pid");
-        let descriptor =
-            serde_json::to_vec(&serde_json::json!({"pid_path":pid_path,"stream":false})).unwrap();
-        let cancel = AtomicBool::new(false);
-        std::thread::scope(|scope| {
-            let launched = scope.spawn(|| {
-                run(
-                    &std::env::current_exe().unwrap(),
-                    Path::new("process::tests::worker_process_fixture"),
-                    &descriptor,
-                    &cancel,
-                    None,
-                )
+    fn cancelled_or_disconnected_worker_is_killed_and_reaped() {
+        for (stream, expected_stage) in [(false, "cancelled"), (true, "stdout")] {
+            let root = tempfile::tempdir().unwrap();
+            let pid_path = root.path().join("pid");
+            let descriptor =
+                serde_json::to_vec(&serde_json::json!({"pid_path":pid_path,"stream":stream}))
+                    .unwrap();
+            let cancel = AtomicBool::new(false);
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            std::thread::scope(|scope| {
+                let launched = scope.spawn(|| {
+                    run(
+                        &std::env::current_exe().unwrap(),
+                        Path::new("process::tests::worker_process_fixture"),
+                        &descriptor,
+                        &cancel,
+                        stream.then_some(tx),
+                    )
+                });
+                let ready = if stream {
+                    let first = rx.recv_timeout(Duration::from_secs(10));
+                    drop(rx);
+                    first.is_ok()
+                } else {
+                    let start = Instant::now();
+                    while !pid_path.exists() && start.elapsed() < Duration::from_secs(10) {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    pid_path.exists()
+                };
+                if !stream || !ready {
+                    cancel.store(true, Ordering::Release);
+                }
+                let error = launched.join().unwrap().err().unwrap();
+                assert!(ready, "fixture did not become ready for {expected_stage}");
+                assert_eq!(error.stage, expected_stage);
+                let pid = fs::read_to_string(&pid_path).unwrap().parse().unwrap();
+                assert!(
+                    !process_alive(pid),
+                    "child remained alive after {expected_stage}"
+                );
             });
-            let start = Instant::now();
-            while !pid_path.exists() && start.elapsed() < Duration::from_secs(10) {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            cancel.store(true, Ordering::Release);
-            let error = launched.join().unwrap().err().unwrap();
-            assert_eq!(error.stage, "cancelled");
-            let pid = fs::read_to_string(&pid_path)
-                .expect("fixture started before cancellation")
-                .parse()
-                .unwrap();
-            assert!(!process_alive(pid), "cancelled child remained alive");
-        });
-    }
-
-    #[test]
-    fn closing_stream_consumer_kills_and_reaps_the_worker() {
-        let root = tempfile::tempdir().unwrap();
-        let pid_path = root.path().join("pid");
-        let descriptor =
-            serde_json::to_vec(&serde_json::json!({"pid_path":pid_path,"stream":true})).unwrap();
-        let cancel = AtomicBool::new(false);
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        std::thread::scope(|scope| {
-            let launched = scope.spawn(|| {
-                run(
-                    &std::env::current_exe().unwrap(),
-                    Path::new("process::tests::worker_process_fixture"),
-                    &descriptor,
-                    &cancel,
-                    Some(tx),
-                )
-            });
-            let first = rx.recv_timeout(Duration::from_secs(10));
-            drop(rx);
-            if first.is_err() {
-                cancel.store(true, Ordering::Release);
-            }
-            let error = launched.join().unwrap().err().unwrap();
-            assert!(first.is_ok(), "fixture produced no stream");
-            assert_eq!(error.stage, "stdout");
-            let pid = fs::read_to_string(pid_path).unwrap().parse().unwrap();
-            assert!(
-                !process_alive(pid),
-                "worker remained alive after consumer failure"
-            );
-        });
+        }
     }
 
     #[cfg(windows)]

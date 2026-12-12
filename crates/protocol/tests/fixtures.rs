@@ -33,24 +33,21 @@ fn fixed_cross_language_corpus() {
             c["name"]
         );
     }
-    for c in cases["responses"].as_array().unwrap() {
-        let method = serde_json::from_value(c["method"].clone()).unwrap();
-        let result = validate_response(&c["response"], "fixture", Some(method));
-        assert_eq!(
-            result.err().map(|e| e.code),
-            c["error"].as_str().map(str::to_owned),
-            "response {}",
-            c["name"]
-        );
-    }
-    for c in cases["events"].as_array().unwrap() {
-        let result = validate_event(&c["event"], "fixture");
-        assert_eq!(
-            result.err().map(|e| e.code),
-            c["error"].as_str().map(str::to_owned),
-            "event {}",
-            c["name"]
-        );
+    for (kind, entries) in [("response", "responses"), ("event", "events")] {
+        for c in cases[entries].as_array().unwrap() {
+            let result = if kind == "response" {
+                let method = serde_json::from_value(c["method"].clone()).unwrap();
+                validate_response(&c["response"], "fixture", Some(method)).err()
+            } else {
+                validate_event(&c["event"], "fixture").err()
+            };
+            assert_eq!(
+                result.map(|e| e.code),
+                c["error"].as_str().map(str::to_owned),
+                "{kind} {}",
+                c["name"]
+            );
+        }
     }
     for c in cases["sequences"].as_array().unwrap() {
         let mut cursor = EventSequence::new("fixture".into());
@@ -113,34 +110,6 @@ fn strict_method_params_and_nullable_facts() {
             "invalid_request"
         );
     }
-    for key in [
-        "instance_id",
-        "selection_id",
-        "substage",
-        "total_bytes",
-        "total_files",
-        "current_file",
-        "archive_bytes",
-    ] {
-        let mut e = fixtures::install_event();
-        e.as_object_mut().unwrap().remove(key);
-        assert_eq!(
-            validate_event(&e, "fixture").unwrap_err().code,
-            "invalid_core_response"
-        );
-    }
-    let mut c = fixtures::capabilities();
-    c.as_object_mut().unwrap().remove("contracts");
-    assert_eq!(
-        validate_capabilities(&c).unwrap_err().code,
-        "capability_mismatch"
-    );
-    let mut c = fixtures::capabilities();
-    c["installer"]["schema_version"] = json!(2);
-    assert_eq!(
-        validate_capabilities(&c).unwrap_err().code,
-        "installer_schema_unsupported"
-    );
 }
 
 #[test]

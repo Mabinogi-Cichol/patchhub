@@ -7,37 +7,6 @@ use std::{
     process::{Command, Stdio},
 };
 
-fn wire_params(method: &str, mut legacy: Value) -> Value {
-    let object = legacy.as_object_mut().unwrap();
-    let mut host = serde_json::Map::new();
-    for key in ["roots", "state_dir", "platform"] {
-        let default = match key {
-            "roots" => json!([]),
-            "platform" => json!(if cfg!(windows) { "windows" } else { "steamos" }),
-            _ => Value::Null,
-        };
-        host.insert(
-            key.into(),
-            object
-                .remove(key)
-                .filter(|v| !v.is_null())
-                .unwrap_or(default),
-        );
-    }
-    let keys: &[&str] = match method {
-        "preview" => &["instance_id", "selection_id"],
-        "install_patch" => &["instance_id", "selection_id", "operation", "cleanup_policy"],
-        _ => &[],
-    };
-    object.retain(|key, value| keys.contains(&key.as_str()) && !value.is_null());
-    if method == "install_patch" {
-        object.entry("operation").or_insert(json!("overwrite"));
-        object.entry("cleanup_policy").or_insert(json!("disabled"));
-    }
-    object.insert("host".into(), Value::Object(host));
-    legacy
-}
-
 fn call(method: &str, params: Value) -> Value {
     let mut process = Command::new(env!("CARGO_BIN_EXE_patchhub-core"))
         .arg("serve")
@@ -46,7 +15,7 @@ fn call(method: &str, params: Value) -> Value {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let request = json!({"protocol_version":5,"request_id":"projection-smoke","method":method,"params":wire_params(method, params)});
+    let request = json!({"protocol_version":5,"request_id":"projection-smoke","method":method,"params":params});
     writeln!(process.stdin.take().unwrap(), "{request}").unwrap();
     let output = process.wait_with_output().unwrap();
     assert!(
@@ -90,7 +59,7 @@ fn scan_and_preview_roundtrip_preserve_instance_identity_and_evidence() {
     )
     .unwrap();
     let state = temp.path().join("absent-state");
-    let params = json!({"roots":[left,right],"state_dir":state});
+    let params = json!({"host":{"roots":[left,right],"state_dir":state,"platform":if cfg!(windows) {"windows"} else {"steamos"}}});
     let response = call("scan", params.clone());
     assert_eq!(response["ok"], true, "{response}");
     let rows = response["result"]["installs"].as_array().unwrap();
@@ -120,7 +89,10 @@ fn corrupt_existing_source_state_is_visible_and_preserved() {
     fs::create_dir_all(&sources).unwrap();
     let settings = sources.join("settings.json");
     fs::write(&settings, b"{corrupt").unwrap();
-    let response = call("scan", json!({"roots":[root],"state_dir":state}));
+    let response = call(
+        "scan",
+        json!({"host":{"roots":[root],"state_dir":state,"platform":if cfg!(windows) {"windows"} else {"steamos"}}}),
+    );
     assert_eq!(
         response["ok"], false,
         "corrupt state must not silently disappear: {response}"

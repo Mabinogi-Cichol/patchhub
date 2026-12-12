@@ -325,15 +325,14 @@ pub fn cases() -> Value {
             "invalid_request",
         );
     }
-    let mut r = request(Method::InstallPatch);
-    r["params"].as_object_mut().unwrap().remove("operation");
-    bad(&mut requests, "required-operation", r, "invalid_request");
-    let mut r = request(Method::InstallPatch);
-    r["params"]
-        .as_object_mut()
-        .unwrap()
-        .remove("cleanup_policy");
-    bad(&mut requests, "required-policy", r, "invalid_request");
+    for (field, name) in [
+        ("operation", "required-operation"),
+        ("cleanup_policy", "required-policy"),
+    ] {
+        let mut r = request(Method::InstallPatch);
+        r["params"].as_object_mut().unwrap().remove(field);
+        bad(&mut requests, name, r, "invalid_request");
+    }
     let mut r = request(Method::InstallPatch);
     r["params"]["request_id"] = json!("inner");
     bad(&mut requests, "outer-id-only", r, "invalid_request");
@@ -424,6 +423,10 @@ pub fn cases() -> Value {
     for (name, event) in event_values {
         events.push(json!({"name":name,"event":event}));
     }
+    let mut invalid_event = |name: &str, event: Value, error: &str| {
+        events.push(json!({"name":name,"event":event,"error":error}));
+    };
+    let invalid = "invalid_core_response";
     for (name, field, value, error) in [
         (
             "v4-event",
@@ -431,60 +434,50 @@ pub fn cases() -> Value {
             json!(4),
             "unsupported_protocol",
         ),
-        (
-            "unknown-stage",
-            "stage",
-            json!("done"),
-            "invalid_core_response",
-        ),
-        (
-            "bool-sequence",
-            "sequence",
-            json!(true),
-            "invalid_core_response",
-        ),
+        ("unknown-stage", "stage", json!("done"), invalid),
+        ("bool-sequence", "sequence", json!(true), invalid),
         (
             "unsafe-integer",
             "sequence",
             json!(MAX_SAFE_INTEGER + 1),
-            "invalid_core_response",
+            invalid,
         ),
+        ("request-mismatch", "request_id", json!("other"), invalid),
         (
-            "request-mismatch",
-            "request_id",
-            json!("other"),
-            "invalid_core_response",
+            "substage-only-applying",
+            "stage",
+            json!("downloading"),
+            invalid,
         ),
     ] {
-        let mut e = install_event();
-        e[field] = value;
-        events.push(json!({"name":name,"event":e,"error":error}));
+        let mut event = install_event();
+        event[field] = value;
+        invalid_event(name, event, error);
     }
-    let mut e = install_event();
-    e["stage"] = json!("downloading");
-    events.push(json!({"name":"substage-only-applying","event":e,"error":"invalid_core_response"}));
-    for (name, event) in [
+    invalid_event(
+        "unknown-event",
+        json!({"event":"graph_progress","protocol_version":5,"request_id":"fixture","sequence":0}),
+        invalid,
+    );
+    for (name, mut event, field) in [
         (
-            "unknown-event",
-            json!({"event":"graph_progress","protocol_version":5,"request_id":"fixture","sequence":0}),
+            "source-progress-missing-source",
+            source_progress_event(),
+            "source_id",
         ),
-        ("source-progress-missing-source", {
-            let mut e = source_progress_event();
-            e.as_object_mut().unwrap().remove("source_id");
-            e
-        }),
-        ("source-progress-missing-phase", {
-            let mut e = source_progress_event();
-            e.as_object_mut().unwrap().remove("phase");
-            e
-        }),
-        ("match-update-missing-instance", {
-            let mut e = match_update_event();
-            e.as_object_mut().unwrap().remove("instance_id");
-            e
-        }),
+        (
+            "source-progress-missing-phase",
+            source_progress_event(),
+            "phase",
+        ),
+        (
+            "match-update-missing-instance",
+            match_update_event(),
+            "instance_id",
+        ),
     ] {
-        events.push(json!({"name":name,"event":event,"error":"invalid_core_response"}));
+        event.as_object_mut().unwrap().remove(field);
+        invalid_event(name, event, invalid);
     }
     for (state, disposition) in [
         ("rolled_back", "cancelled"),

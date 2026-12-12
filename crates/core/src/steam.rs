@@ -1,5 +1,5 @@
 //! Read-only Steam library and app manifest discovery.
-use crate::keyvalues::{self, Value};
+use crate::keyvalues::{self, field, Value};
 use crate::steam_metadata;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -388,13 +388,6 @@ fn read_keyvalues(path: &Path) -> Result<BTreeMap<String, Value>, String> {
         .read_to_end(&mut bytes)
         .map_err(|err| err.to_string())?;
     keyvalues::parse(&bytes).map_err(|err| err.to_string())
-}
-
-fn field<'a>(object: &'a BTreeMap<String, Value>, key: &str) -> Option<&'a Value> {
-    object
-        .iter()
-        .find(|(candidate, _)| candidate.eq_ignore_ascii_case(key))
-        .map(|(_, value)| value)
 }
 
 fn required<'a>(object: &'a BTreeMap<String, Value>, key: &str) -> Result<&'a str, String> {

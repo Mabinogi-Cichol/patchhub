@@ -1,5 +1,22 @@
 //! Lua source execution. HTTP borrows the task context; DOM owns its document.
 
+use crate::{
+    operation,
+    sources::{
+        http::{FetchResponse, RequestContext},
+        invalid,
+        model::{
+            Diagnostic, QueryContext, SourceDetail, SourceIndex, SourceIndexEntry, SourceRule,
+        },
+        validate, Result,
+    },
+};
+use mlua::{
+    chunk::ChunkMode, Function, HookTriggers, Lua, LuaOptions, LuaSerdeExt, MultiValue, StdLib,
+    Table, UserData, UserDataMethods, Value, VmState,
+};
+use scraper::{ElementRef, Html, Selector};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{
     cell::RefCell,
     collections::HashSet,
@@ -10,27 +27,6 @@ use std::{
     },
 };
 
-use crate::sources::{
-    invalid,
-    model::{Diagnostic, QueryContext, SourceDetail, SourceIndex, SourceIndexEntry},
-    validate, Result,
-};
-use crate::{
-    operation,
-    sources::{
-        http::{FetchResponse, RequestContext},
-        model::SourceRule,
-    },
-};
-use mlua::{
-    chunk::ChunkMode, Function, HookTriggers, Lua, LuaOptions, LuaSerdeExt, MultiValue, StdLib,
-    Table, UserData, UserDataMethods, Value, VmState,
-};
-use scraper::{ElementRef, Html, Selector};
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
-
-/// Host-bound progress; a script supplies only the message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScriptProgress {
     pub source_id: String,
@@ -65,7 +61,6 @@ struct ScriptIndex {
     diagnostics: Vec<ScriptDiagnostic>,
 }
 
-/// Input state passed to Lua `resolve_detail(ctx, rule, state)`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DetailStepState {
     pub title: String,
@@ -157,16 +152,16 @@ fn run<T: DeserializeOwned>(
     if cancel.load(Ordering::Relaxed) {
         return Err(invalid("task_cancelled"));
     }
-    crate::sources::script::verify(rule, Some(code)).map_err(|error| {
-        let message = error.to_string();
-        let code = if message.starts_with("script_source_digest_mismatch") {
+    crate::sources::script::verify(rule, Some(code)).map_err(|e| {
+        let msg = e.to_string();
+        let code = if msg.starts_with("script_source_digest_mismatch") {
             "script_source_digest_mismatch"
-        } else if message == "unsupported_script_api_version" {
+        } else if msg == "unsupported_script_api_version" {
             "unsupported_script_api_version"
         } else {
             "script_source_contract_error"
         };
-        failure(rule, entry, code, error)
+        failure(rule, entry, code, e)
     })?;
     let phase = std::cell::Cell::new("script_source_runtime_error");
     let result = execute(
@@ -181,7 +176,7 @@ fn run<T: DeserializeOwned>(
                 source_id: rule.id.clone(),
                 entry: entry.into(),
                 message: message.into(),
-            });
+            })
         },
         &phase,
     );
@@ -189,26 +184,25 @@ fn run<T: DeserializeOwned>(
         return Err(invalid("task_cancelled"));
     }
     result
-        .map(|value| value.value)
-        .map_err(|error| failure(rule, entry, phase.get(), error))
+        .map(|v| v.value)
+        .map_err(|e| failure(rule, entry, phase.get(), e))
 }
 
 fn diagnostics(rule: &SourceRule, values: Vec<ScriptDiagnostic>) -> Vec<Diagnostic> {
     values
         .into_iter()
-        .map(|item| Diagnostic {
+        .map(|i| Diagnostic {
             source_id: Some(rule.id.clone()),
-            code: item.code,
-            detail: item.detail,
+            code: i.code,
+            detail: i.detail,
         })
         .collect()
 }
 
 fn contract<T>(rule: &SourceRule, entry: &str, result: Result<T>) -> Result<T> {
-    result.map_err(|error| failure(rule, entry, "script_source_contract_error", error))
+    result.map_err(|e| failure(rule, entry, "script_source_contract_error", e))
 }
 
-/// Execute an imported publisher's index entry, without publishing state.
 pub fn collect_index(
     rule: &SourceRule,
     code: &str,
@@ -217,14 +211,13 @@ pub fn collect_index(
     cancel: Arc<AtomicBool>,
     report: impl FnMut(ScriptProgress),
 ) -> Result<super::IndexOutcome> {
-    let previous_input = previous.map(|index| serde_json::json!({"entries":index.entries,
-        "pending":index.pending,"complete":index.complete,"etag":index.etag,"modified":index.modified}))
+    let prev_in = previous.map(|i| serde_json::json!({"entries":i.entries,"pending":i.pending,"complete":i.complete,"etag":i.etag,"modified":i.modified}))
         .unwrap_or(serde_json::Value::Null);
     let mut output: ScriptIndex = run(
         rule,
         code,
         "collect_index",
-        &[previous_input],
+        &[prev_in],
         ctx,
         Arc::clone(&cancel),
         report,
@@ -234,11 +227,11 @@ pub fn collect_index(
         "collect_index",
         (|| {
             if output.not_modified {
-                let previous = previous
-                    .filter(|index| index.complete)
+                let prev = previous
+                    .filter(|i| i.complete)
                     .ok_or_else(|| invalid("source_cache_missing"))?;
-                output.entries = previous.entries.clone();
-                output.pending = previous.pending.clone();
+                output.entries = prev.entries.clone();
+                output.pending = prev.pending.clone();
                 output.complete = true;
             }
             if output.complete && !output.pending.is_empty() {
@@ -257,9 +250,9 @@ pub fn collect_index(
                 if entry.is_complete() && entry.details.is_empty() {
                     return Err(invalid("invalid_source_entry"));
                 }
-                let require_download_host = entry.is_complete() && !rule.download_hosts.is_empty();
+                let req_dl = entry.is_complete() && !rule.download_hosts.is_empty();
                 for detail in &mut entry.details {
-                    validate_detail(rule, detail, require_download_host)?;
+                    validate_detail(rule, detail, req_dl)?;
                 }
             }
             for page in &output.pending {
@@ -296,18 +289,20 @@ fn validate_detail(
     if require_download_host && detail.mirrors.is_empty() {
         return Err(invalid("invalid_source_detail"));
     }
-    for mirror in &mut detail.mirrors {
+    for m in &mut detail.mirrors {
         if require_download_host {
-            validate::allowed_url(&mirror.url, &rule.download_hosts, true)?;
+            validate::allowed_url(&m.url, &rule.download_hosts, true)?;
         } else {
-            validate::navigation_url(&mirror.url)?;
+            validate::navigation_url(&m.url)?;
         }
-        mirror.format = crate::sources::identity::format(&mirror.url);
+        m.format = crate::sources::identity::format(&m.url);
     }
-    if let Some(reported) = &detail.reported_format {
-        if !matches!(reported.as_str(), "unknown" | "zip" | "exe" | "web") {
-            return Err(invalid("invalid_reported_format"));
-        }
+    if detail
+        .reported_format
+        .as_deref()
+        .is_some_and(|r| !matches!(r, "unknown" | "zip" | "exe" | "web"))
+    {
+        return Err(invalid("invalid_reported_format"));
     }
     if let Some(upstream) = &detail.upstream_page {
         validate::navigation_url(upstream)?;
@@ -324,14 +319,8 @@ pub fn resolve_detail(
     report: impl FnMut(ScriptProgress),
 ) -> Result<DetailStepOutcome> {
     validate::allowed_url(&state.page, &rule.page_hosts, false)?;
-    let state_json = serde_json::to_value(state).map_err(|error| {
-        failure(
-            rule,
-            "resolve_detail",
-            "script_source_contract_error",
-            error,
-        )
-    })?;
+    let state_json = serde_json::to_value(state)
+        .map_err(|e| failure(rule, "resolve_detail", "script_source_contract_error", e))?;
     let mut output: ScriptDetailStep = run(
         rule,
         code,
@@ -345,10 +334,10 @@ pub fn resolve_detail(
         rule,
         "resolve_detail",
         (|| {
-            if output.total_steps == 0 || output.current_step > output.total_steps {
-                return Err(invalid("invalid_detail_step"));
-            }
-            if output.current_step <= state.current_step && output.diagnostics.is_empty() {
+            if output.total_steps == 0
+                || output.current_step > output.total_steps
+                || (output.current_step <= state.current_step && output.diagnostics.is_empty())
+            {
                 return Err(invalid("invalid_detail_step"));
             }
             for detail in &mut output.details {
@@ -397,14 +386,14 @@ pub fn discover(
     cancel: Arc<AtomicBool>,
     report: impl FnMut(ScriptProgress),
 ) -> Result<DiscoveryFacts> {
-    let query = serde_json::json!({"appid":query.appid,"name":query.name,"name_hints":query.name_hints,
+    let q = serde_json::json!({"appid":query.appid,"name":query.name,"name_hints":query.name_hints,
         "terms":crate::sources::identity::query_terms(&query.name, &query.name_hints),"force":query.force});
-    let previous = serde_json::json!({"known_candidates": previous.known_candidates});
+    let prev = serde_json::json!({"known_candidates": previous.known_candidates});
     let mut output: ScriptDiscovery = run(
         rule,
         code,
         "discover",
-        &[query, previous],
+        &[q, prev],
         ctx,
         Arc::clone(&cancel),
         report,
@@ -416,11 +405,11 @@ pub fn discover(
             for detail in &mut output.details {
                 validate_detail(rule, detail, false)?;
             }
-            for identity in &output.identities {
-                if identity.appid == 0 {
+            for id in &output.identities {
+                if id.appid == 0 {
                     return Err(invalid("invalid_source_appid"));
                 }
-                validate::allowed_url(&identity.page, &rule.page_hosts, false)?;
+                validate::allowed_url(&id.page, &rule.page_hosts, false)?;
             }
             Ok(())
         })(),
@@ -441,7 +430,6 @@ struct Node {
     document: Rc<Html>,
     id: ego_tree::NodeId,
 }
-
 impl Node {
     fn element(&self) -> ElementRef<'_> {
         ElementRef::wrap(
@@ -452,22 +440,24 @@ impl Node {
         )
         .expect("element handle")
     }
+    fn wrap(&self, el: ElementRef<'_>) -> Self {
+        Self {
+            document: Rc::clone(&self.document),
+            id: el.id(),
+        }
+    }
 }
-
 impl UserData for Node {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
         methods.add_method("select", |lua, node, css: String| {
-            let selector = Selector::parse(&css)
-                .map_err(|error| mlua::Error::runtime(format!("invalid CSS selector: {error}")))?;
-            let nodes = node
-                .element()
-                .select(&selector)
-                .map(|element| Node {
-                    document: Rc::clone(&node.document),
-                    id: element.id(),
-                })
-                .collect::<Vec<_>>();
-            lua.create_sequence_from(nodes)
+            let sel = Selector::parse(&css)
+                .map_err(|e| mlua::Error::runtime(format!("invalid CSS selector: {e}")))?;
+            lua.create_sequence_from(
+                node.element()
+                    .select(&sel)
+                    .map(|e| node.wrap(e))
+                    .collect::<Vec<_>>(),
+            )
         });
         methods.add_method("text", |_, node, ()| {
             Ok(node
@@ -489,57 +479,48 @@ impl UserData for Node {
                 .element()
                 .parent()
                 .and_then(ElementRef::wrap)
-                .map(|element| Node {
-                    document: Rc::clone(&node.document),
-                    id: element.id(),
-                }))
+                .map(|e| node.wrap(e)))
         });
         methods.add_method("children", |lua, node, ()| {
-            lua.create_sequence_from(node.element().children().filter_map(ElementRef::wrap).map(
-                |element| Node {
-                    document: Rc::clone(&node.document),
-                    id: element.id(),
-                },
-            ))
+            lua.create_sequence_from(
+                node.element()
+                    .children()
+                    .filter_map(ElementRef::wrap)
+                    .map(|e| node.wrap(e)),
+            )
         });
     }
 }
 
 pub(crate) fn environment(lua: &Lua, cancel: &Arc<AtomicBool>) -> mlua::Result<Table> {
     let globals = lua.globals();
-    let environment = lua.create_table()?;
+    let env = lua.create_table()?;
     for name in [
         "_VERSION", "assert", "error", "ipairs", "next", "pairs", "select", "tonumber", "tostring",
         "type", "string", "table", "math", "utf8",
     ] {
-        environment.set(name, globals.get::<Value>(name)?)?;
+        env.set(name, globals.get::<Value>(name)?)?;
     }
-    // Bytecode is neither accepted nor an API output.
-    environment
-        .get::<Table>("string")?
-        .set("dump", Value::Nil)?;
-    // Raw protected-call primitives are private upvalues. Recheck cancellation
-    // before and after them so catching a hook/host error cannot keep running,
-    // including inside non-yieldable C callbacks (string.gsub/table.sort).
+    env.get::<Table>("string")?.set("dump", Value::Nil)?;
     for name in ["pcall", "xpcall"] {
         let protected: Function = globals.get(name)?;
         let flag = Arc::clone(cancel);
-        environment.set(
+        env.set(
             name,
             lua.create_function(move |_, args: MultiValue| {
                 if flag.load(Ordering::Relaxed) {
                     return Err(mlua::Error::runtime("task_cancelled"));
                 }
-                let result = protected.call::<MultiValue>(args);
+                let res = protected.call::<MultiValue>(args);
                 if flag.load(Ordering::Relaxed) {
                     return Err(mlua::Error::runtime("task_cancelled"));
                 }
-                result
+                res
             })?,
         )?;
     }
-    environment.set("_G", environment.clone())?;
-    Ok(environment)
+    env.set("_G", env.clone())?;
+    Ok(env)
 }
 
 pub(crate) fn vm() -> mlua::Result<Lua> {
@@ -549,17 +530,14 @@ pub(crate) fn vm() -> mlua::Result<Lua> {
     )
 }
 
-// mlua's default conversion drops string keys on non-empty sequence tables;
-// detect_mixed_tables also encodes {} as []. Validate the actual JSON/DTO
-// boundary once, then use normal serde conversion to preserve empty objects.
 pub(crate) fn from_value<T: DeserializeOwned>(lua: &Lua, value: Value) -> mlua::Result<T> {
     let mut active = HashSet::new();
     let mut pending = vec![(value.clone(), false)];
-    while let Some((value, leaving)) = pending.pop() {
-        if matches!(value, Value::Number(number) if !number.is_finite()) {
+    while let Some((val, leaving)) = pending.pop() {
+        if matches!(val, Value::Number(n) if !n.is_finite()) {
             return Err(mlua::Error::runtime("non-finite script number"));
         }
-        let Value::Table(table) = value else { continue };
+        let Value::Table(table) = val else { continue };
         if leaving {
             active.remove(&table.to_pointer());
             continue;
@@ -570,8 +548,8 @@ pub(crate) fn from_value<T: DeserializeOwned>(lua: &Lua, value: Value) -> mlua::
         pending.push((Value::Table(table.clone()), true));
         let (mut strings, mut integers, mut largest) = (0, 0, 0);
         for pair in table.pairs::<Value, Value>() {
-            let (key, value) = pair?;
-            match key {
+            let (k, v) = pair?;
+            match k {
                 Value::String(_) => strings += 1,
                 Value::Integer(i) if i > 0 => {
                     integers += 1;
@@ -583,7 +561,7 @@ pub(crate) fn from_value<T: DeserializeOwned>(lua: &Lua, value: Value) -> mlua::
                     ))
                 }
             }
-            pending.push((value, false));
+            pending.push((v, false));
         }
         if integers > 0 && strings > 0 {
             return Err(mlua::Error::runtime("mixed script table"));
@@ -600,46 +578,45 @@ pub(crate) fn from_value<T: DeserializeOwned>(lua: &Lua, value: Value) -> mlua::
 
 fn json_value(lua: &Lua, value: &serde_json::Value) -> mlua::Result<Value> {
     let mut pending = vec![value];
-    while let Some(value) = pending.pop() {
-        match value {
-            serde_json::Value::Number(number) if number.is_u64() && number.as_i64().is_none() => {
+    while let Some(val) = pending.pop() {
+        match val {
+            serde_json::Value::Number(n) if n.is_u64() && n.as_i64().is_none() => {
                 return Err(mlua::Error::runtime(
                     "JSON integer exceeds Lua signed 64-bit range; use a string ID",
                 ));
             }
-            serde_json::Value::Array(values) => pending.extend(values),
-            serde_json::Value::Object(values) => pending.extend(values.values()),
+            serde_json::Value::Array(a) => pending.extend(a),
+            serde_json::Value::Object(o) => pending.extend(o.values()),
             _ => {}
         }
     }
     lua.to_value(value)
 }
 
-fn response(lua: &Lua, response: FetchResponse) -> mlua::Result<Table> {
-    let table = lua.create_table()?;
-    table.set("status", response.status)?;
-    table.set("text", response.text())?;
-    table.set("url", response.final_url)?;
-    table.set("etag", response.etag)?;
-    table.set("modified", response.last_modified)?;
-    Ok(table)
+fn response(lua: &Lua, res: FetchResponse) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    t.set("status", res.status)?;
+    t.set("text", res.text())?;
+    t.set("url", res.final_url)?;
+    t.set("etag", res.etag)?;
+    t.set("modified", res.last_modified)?;
+    Ok(t)
 }
 
-/// The host owns cancellation; a caught Lua error cannot authorize publication.
 fn call(
     function: Function,
     args: impl mlua::IntoLuaMulti,
     cancel: &AtomicBool,
 ) -> mlua::Result<Value> {
     operation::check().map_err(mlua::Error::external)?;
-    let result = function.call::<Value>(args);
+    let res = function.call::<Value>(args);
     if cancel.load(Ordering::Relaxed) {
         return Err(mlua::Error::external(std::io::Error::other(
             "task_cancelled",
         )));
     }
     operation::check().map_err(mlua::Error::external)?;
-    result
+    res
 }
 
 #[derive(Debug)]
@@ -649,7 +626,7 @@ struct Invocation<T> {
     pub lua_bytes: usize,
 }
 
-#[allow(clippy::too_many_arguments)] // Explicit borrowed task context and script inputs.
+#[allow(clippy::too_many_arguments)]
 fn execute<T: DeserializeOwned>(
     code: &str,
     entry: &str,
@@ -663,7 +640,6 @@ fn execute<T: DeserializeOwned>(
     operation::with_cancel(Arc::clone(&cancel), || {
         let lua = vm()?;
         let flag = Arc::clone(&cancel);
-        // Sampling cadence for cancellation, not an instruction quota.
         lua.set_global_hook(
             HookTriggers::new().every_nth_instruction(10_000),
             move |_, _| {
@@ -674,89 +650,91 @@ fn execute<T: DeserializeOwned>(
                 }
             },
         )?;
-        let network = RefCell::new(ctx);
+        let net = RefCell::new(ctx);
         lua.scope(|scope| {
             let host = lua.create_table()?;
-            host.set(
-                "browser_available",
-                network.borrow().has_browser_transport(),
-            )?;
+            host.set("browser_available", net.borrow().has_browser_transport())?;
+            host.set("null", lua.null())?;
             host.set(
                 "get",
-                scope.create_function(|lua, (url, validators): (String, Option<Table>)| {
-                    let etag: Option<String> = validators
-                        .as_ref()
-                        .map(|v| {
-                            v.get::<Value>("etag")
-                                .and_then(|value| from_value(lua, value))
-                        })
-                        .transpose()?
-                        .flatten();
-                    let modified: Option<String> = validators
-                        .as_ref()
-                        .map(|v| {
-                            v.get::<Value>("modified")
-                                .and_then(|value| from_value(lua, value))
-                        })
-                        .transpose()?
-                        .flatten();
-                    let fetched = network
-                        .borrow_mut()
-                        .fetch_conditional(
-                            &url,
-                            &rule.page_hosts,
-                            etag.as_deref(),
-                            modified.as_deref(),
-                        )
-                        .map_err(mlua::Error::external)?;
-                    response(lua, fetched)
+                scope.create_function(|lua, (url, val): (String, Option<Table>)| {
+                    let opt = |k| {
+                        val.as_ref()
+                            .map(|v| {
+                                v.get::<Value>(k)
+                                    .and_then(|x| from_value::<Option<String>>(lua, x))
+                            })
+                            .transpose()
+                            .map(Option::flatten)
+                    };
+                    let (etag, modified) = (opt("etag")?, opt("modified")?);
+                    response(
+                        lua,
+                        net.borrow_mut()
+                            .fetch_conditional(
+                                &url,
+                                &rule.page_hosts,
+                                etag.as_deref(),
+                                modified.as_deref(),
+                            )
+                            .map_err(mlua::Error::external)?,
+                    )
                 })?,
             )?;
             host.set(
                 "post",
-                scope.create_function(
-                    |lua, (url, content_type, body): (String, String, String)| {
-                        let fetched = network
-                            .borrow_mut()
-                            .fetch_post(
-                                &url,
-                                &rule.page_hosts,
-                                Some(&content_type),
-                                body.into_bytes(),
-                            )
-                            .map_err(mlua::Error::external)?;
-                        response(lua, fetched)
-                    },
-                )?,
+                scope.create_function(|lua, (url, ct, body): (String, String, String)| {
+                    response(
+                        lua,
+                        net.borrow_mut()
+                            .fetch_post(&url, &rule.page_hosts, Some(&ct), body.into_bytes())
+                            .map_err(mlua::Error::external)?,
+                    )
+                })?,
+            )?;
+            host.set(
+                "form",
+                scope.create_function(|lua, (url, fields): (String, Value)| {
+                    let fields: Vec<(String, String)> = from_value(lua, fields)?;
+                    response(
+                        lua,
+                        net.borrow_mut()
+                            .fetch_form(&url, &rule.page_hosts, &fields)
+                            .map_err(mlua::Error::external)?,
+                    )
+                })?,
             )?;
             host.set(
                 "browser_get",
                 scope.create_function(|lua, url: String| {
-                    let fetched = network
-                        .borrow()
-                        .fetch_browser(&url, &rule.page_hosts, None)
-                        .map_err(mlua::Error::external)?;
-                    response(lua, fetched)
+                    response(
+                        lua,
+                        net.borrow()
+                            .fetch_browser(&url, &rule.page_hosts, None)
+                            .map_err(mlua::Error::external)?,
+                    )
                 })?,
             )?;
             host.set(
                 "browser_snapshot",
                 scope.create_function(|lua, url: String| {
-                    let fetched = network
-                        .borrow()
-                        .snapshot_browser(&url, &rule.page_hosts)
-                        .map_err(mlua::Error::external)?;
-                    response(lua, fetched)
+                    response(
+                        lua,
+                        net.borrow()
+                            .snapshot_browser(&url, &rule.page_hosts)
+                            .map_err(mlua::Error::external)?,
+                    )
                 })?,
             )?;
             host.set(
                 "browser_click",
-                scope.create_function(|lua, (url, selector): (String, String)| {
-                    let fetched = network
-                        .borrow()
-                        .click_browser(&url, &rule.page_hosts, &selector)
-                        .map_err(mlua::Error::external)?;
-                    response(lua, fetched)
+                scope.create_function(|lua, (url, sel): (String, String)| {
+                    response(
+                        lua,
+                        net.borrow()
+                            .click_browser(&url, &rule.page_hosts, &sel)
+                            .map_err(mlua::Error::external)?,
+                    )
                 })?,
             )?;
             host.set(
@@ -766,38 +744,27 @@ fn execute<T: DeserializeOwned>(
                     let body = url::form_urlencoded::Serializer::new(String::new())
                         .extend_pairs(&fields)
                         .finish();
-                    let fetched = network
-                        .borrow()
-                        .fetch_browser(
-                            &url,
-                            &rule.page_hosts,
-                            Some(("application/x-www-form-urlencoded".into(), body)),
-                        )
-                        .map_err(mlua::Error::external)?;
-                    response(lua, fetched)
+                    response(
+                        lua,
+                        net.borrow()
+                            .fetch_browser(
+                                &url,
+                                &rule.page_hosts,
+                                Some(("application/x-www-form-urlencoded".into(), body)),
+                            )
+                            .map_err(mlua::Error::external)?,
+                    )
                 })?,
             )?;
             host.set(
                 "browser_post",
-                scope.create_function(
-                    |lua, (url, content_type, body): (String, String, String)| {
-                        let fetched = network
-                            .borrow()
-                            .fetch_browser(&url, &rule.page_hosts, Some((content_type, body)))
-                            .map_err(mlua::Error::external)?;
-                        response(lua, fetched)
-                    },
-                )?,
-            )?;
-            host.set(
-                "form",
-                scope.create_function(|lua, (url, fields): (String, Value)| {
-                    let fields: Vec<(String, String)> = from_value(lua, fields)?;
-                    let fetched = network
-                        .borrow_mut()
-                        .fetch_form(&url, &rule.page_hosts, &fields)
-                        .map_err(mlua::Error::external)?;
-                    response(lua, fetched)
+                scope.create_function(|lua, (url, ct, body): (String, String, String)| {
+                    response(
+                        lua,
+                        net.borrow()
+                            .fetch_browser(&url, &rule.page_hosts, Some((ct, body)))
+                            .map_err(mlua::Error::external)?,
+                    )
                 })?,
             )?;
             host.set(
@@ -810,66 +777,66 @@ fn execute<T: DeserializeOwned>(
             )?;
             host.set(
                 "url_join",
-                lua.create_function(|_, (base, reference): (String, String)| {
-                    let base = url::Url::parse(&base).map_err(mlua::Error::external)?;
-                    Ok(base
-                        .join(&reference)
+                lua.create_function(|_, (base, r): (String, String)| {
+                    Ok(url::Url::parse(&base)
+                        .map_err(mlua::Error::external)?
+                        .join(&r)
                         .map_err(mlua::Error::external)?
                         .to_string())
                 })?,
             )?;
-            host.set("null", lua.null())?;
             host.set(
                 "canonical_url",
-                lua.create_function(|_, value: String| {
-                    Ok(crate::sources::canonical::canonical_url(&value))
+                lua.create_function(|_, v: String| {
+                    Ok(crate::sources::canonical::canonical_url(&v))
                 })?,
             )?;
             host.set(
                 "url_parts",
-                lua.create_function(|lua, value: String| {
-                    let url = url::Url::parse(&value).map_err(mlua::Error::external)?;
-                    let parts = lua.create_table()?;
-                    parts.set("host", url.host_str().unwrap_or(""))?;
-                    parts.set("path", url.path())?;
-                    parts.set("query", url.query())?;
-                    Ok(parts)
+                lua.create_function(|lua, v: String| {
+                    let u = url::Url::parse(&v).map_err(mlua::Error::external)?;
+                    let p = lua.create_table()?;
+                    p.set("host", u.host_str().unwrap_or(""))?;
+                    p.set("path", u.path())?;
+                    p.set("query", u.query())?;
+                    Ok(p)
                 })?,
             )?;
             host.set(
                 "navigation_url",
-                lua.create_function(|_, value: String| {
-                    Ok(validate::navigation_url(&value).is_ok())
-                })?,
+                lua.create_function(|_, v: String| Ok(validate::navigation_url(&v).is_ok()))?,
             )?;
             host.set(
                 "steam_ids",
-                lua.create_function(|lua, value: Value| {
-                    let links: Vec<String> = from_value(lua, value)?;
-                    lua.to_value(&crate::sources::identity::steam_ids(&links))
+                lua.create_function(|lua, v: Value| {
+                    lua.to_value(&crate::sources::identity::steam_ids(&from_value::<
+                        Vec<String>,
+                    >(
+                        lua, v
+                    )?))
                 })?,
             )?;
             host.set(
                 "aliases",
-                lua.create_function(|lua, (title, value): (String, Value)| {
-                    let blocks: Vec<String> = from_value(lua, value)?;
-                    lua.to_value(&crate::sources::identity::aliases(&title, &blocks))
+                lua.create_function(|lua, (t, v): (String, Value)| {
+                    lua.to_value(&crate::sources::identity::aliases(
+                        &t,
+                        &from_value::<Vec<String>>(lua, v)?,
+                    ))
                 })?,
             )?;
             host.set(
                 "game_title",
-                lua.create_function(|_, value: String| {
-                    Ok(crate::sources::identity::game_title(&value))
-                })?,
+                lua.create_function(|_, v: String| Ok(crate::sources::identity::game_title(&v)))?,
             )?;
             host.set(
                 "date",
-                lua.create_function(|_, value: String| Ok(crate::sources::identity::date(&value)))?,
+                lua.create_function(|_, v: String| Ok(crate::sources::identity::date(&v)))?,
             )?;
             host.set(
                 "normalize_date",
-                lua.create_function(|_, value: String| {
-                    validate::normalize_date(&value).map_err(mlua::Error::external)
+                lua.create_function(|_, v: String| {
+                    validate::normalize_date(&v).map_err(mlua::Error::external)
                 })?,
             )?;
             host.set(
@@ -878,39 +845,37 @@ fn execute<T: DeserializeOwned>(
                     if word.is_empty() {
                         return Ok(false);
                     }
-                    let lower = text.to_ascii_lowercase();
-                    let word = word.to_ascii_lowercase();
-                    Ok(lower.match_indices(&word).any(|(position, _)| {
-                        let word_char = |c: char| c.is_alphanumeric() || c == '_';
-                        !text[..position].chars().next_back().is_some_and(word_char)
-                            && !text[position + word.len()..]
-                                .chars()
-                                .next()
-                                .is_some_and(word_char)
+                    let (lower, word) = (text.to_ascii_lowercase(), word.to_ascii_lowercase());
+                    let wc = |c: char| c.is_alphanumeric() || c == '_';
+                    Ok(lower.match_indices(&word).any(|(p, _)| {
+                        !text[..p].chars().next_back().is_some_and(wc)
+                            && !text[p + word.len()..].chars().next().is_some_and(wc)
                     }))
                 })?,
             )?;
             host.set(
                 "array",
                 lua.create_function(|lua, ()| {
-                    let array = lua.create_table()?;
-                    array.set_metatable(Some(lua.array_metatable()))?;
-                    Ok(array)
+                    let a = lua.create_table()?;
+                    a.set_metatable(Some(lua.array_metatable()))?;
+                    Ok(a)
                 })?,
             )?;
             host.set(
                 "json_decode",
-                lua.create_function(|lua, text: String| {
-                    let value: serde_json::Value =
-                        serde_json::from_str(&text).map_err(mlua::Error::external)?;
-                    json_value(lua, &value)
+                lua.create_function(|lua, t: String| {
+                    json_value(
+                        lua,
+                        &serde_json::from_str::<serde_json::Value>(&t)
+                            .map_err(mlua::Error::external)?,
+                    )
                 })?,
             )?;
             host.set(
                 "json_encode",
-                lua.create_function(|lua, value: Value| {
-                    let value: serde_json::Value = from_value(lua, value)?;
-                    serde_json::to_string(&value).map_err(mlua::Error::external)
+                lua.create_function(|lua, v: Value| {
+                    serde_json::to_string(&from_value::<serde_json::Value>(lua, v)?)
+                        .map_err(mlua::Error::external)
                 })?,
             )?;
             host.set(
@@ -919,12 +884,13 @@ fn execute<T: DeserializeOwned>(
             )?;
             host.set(
                 "progress",
-                scope.create_function_mut(|_, message: String| {
+                scope.create_function_mut(|_, m: String| {
                     operation::check().map_err(mlua::Error::external)?;
-                    progress(&message);
+                    progress(&m);
                     Ok(())
                 })?,
             )?;
+
             phase.set("script_source_syntax_error");
             let module = lua
                 .load(code)

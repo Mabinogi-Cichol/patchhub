@@ -4,8 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { settingsRoutes } from './route';
 import { updateProgressLabel, updateExecuting, type UpdateExecution } from './app-update-view';
 
-type Update = { state: string; current?: string; tag?: string; notes?: string; published_at?: string; needs_recovery?: boolean;
-  error?: string; skipped?: boolean; execution?: UpdateExecution | null };
+type Update = { state: string; current?: string; tag?: string; notes?: string; published_at?: string; needs_recovery?: boolean; error?: string; skipped?: boolean; execution?: UpdateExecution | null };
 const status = callable<[], Update>('get_app_update_status');
 const check = callable<[], Update>('check_app_update');
 const start = callable<[string, number], Update>('start_app_update');
@@ -17,8 +16,7 @@ function useUpdateStatus(initial: Update) {
   const [value, setValue] = useState(initial);
   const [error, setError] = useState<string>();
   useEffect(() => {
-    let active = true;
-    let timer: ReturnType<typeof setTimeout>;
+    let active = true, timer: ReturnType<typeof setTimeout>;
     const refresh = async () => {
       try { const next = await status(); if (active) { setValue(next); setError(undefined); } }
       catch (e) { if (active) setError(String(e)); }
@@ -32,30 +30,25 @@ function useUpdateStatus(initial: Update) {
 
 export async function waitForAppUpdate() {
   while (true) {
-    const value = await status();
-    if (!['preparing', 'applying'].includes(value.execution?.state ?? '')) {
-      if (value.needs_recovery) throw new Error('应用更新尚需恢复，请在全局设置中恢复更新');
+    const v = await status();
+    if (!['preparing', 'applying'].includes(v.execution?.state ?? '')) {
+      if (v.needs_recovery) throw new Error('应用更新尚需恢复，请在全局设置中恢复更新');
       return;
     }
-    await new Promise(resolve => setTimeout(resolve, 500));
+    await new Promise(r => setTimeout(r, 500));
   }
 }
 
 export function startAppUpdateNotifications() {
-  let active = true;
-  let timer: ReturnType<typeof setTimeout>;
+  let active = true, timer: ReturnType<typeof setTimeout>;
   const inspect = async (startup = false) => {
     try {
-      // Startup always checks now; the backend still respects GitHub's
-      // retry_at and joins any check already in progress.
       if (startup) await check();
       if (!active) return;
-      const value = await claimNotice();
-      if (!active || !value) return;
-      toaster.toast({ title: `发现新版 ${value.tag}`, body: 'PatchHub · 点击查看更新', onClick: () => {
-        Navigation.Navigate(settingsRoutes.about); Navigation.CloseSideMenus();
-      } });
-    } catch (error) { console.warn('app_update_notice_failed', error); }
+      const v = await claimNotice();
+      if (!active || !v) return;
+      toaster.toast({ title: `发现新版 ${v.tag}`, body: 'PatchHub · 点击查看更新', onClick: () => { Navigation.Navigate(settingsRoutes.about); Navigation.CloseSideMenus(); } });
+    } catch (e) { console.warn('app_update_notice_failed', e); }
     finally { if (active) timer = setTimeout(() => void inspect(), 60000); }
   };
   void inspect(true);
@@ -78,40 +71,26 @@ export function AppUpdatePanel() {
     } catch (e) { toaster.toast({ title: '应用更新', body: String(e) }); }
     finally { inFlight.current = false; setBusy(false); setStarting(false); }
   };
-  const execution = value.execution;
-  const executing = starting || updateExecuting(execution);
-  // A new Steam JS context means the previous request must not drive this UI.
-  const restarting = execution?.state === 'completed' && execution.restart === 'requested'
-    && execution.restart_context === clientContext;
-  const restartFailed = execution?.state === 'completed' && execution.restart === 'failed';
-  const label = executing ? updateProgressLabel(starting ? { state: 'preparing', percent: 0 } : execution!)
-    : restarting ? '100% · 正在重新加载界面'
-    : restartFailed ? '重新加载界面'
-    : value.needs_recovery ? '恢复更新'
-    : busy ? '检查中…'
-    : execution?.state === 'failed' ? '更新失败 · 重试'
-    : statusError ? '读取失败 · 重试'
-    : value.error ? '检查失败 · 重试'
-    : value.state === 'available' ? `更新至 ${value.tag}` : '检查更新';
-  const detail = () => {
-    const error = restartFailed ? `更新已安装，界面重新加载失败：${execution?.restart_error}`
-      : execution?.state === 'failed' ? `更新未完成：${execution.error}` : statusError;
-    if (error) toaster.toast({ title: '应用更新', body: error });
-  };
+  const ex = value.execution, executing = starting || updateExecuting(ex);
+  const restarting = ex?.state === 'completed' && ex.restart === 'requested' && ex.restart_context === clientContext;
+  const restartFailed = ex?.state === 'completed' && ex.restart === 'failed';
+  const label = executing ? updateProgressLabel(starting ? { state: 'preparing', percent: 0 } : ex!)
+    : restarting ? '100% · 正在重新加载界面' : restartFailed ? '重新加载界面' : value.needs_recovery ? '恢复更新'
+    : busy ? '检查中…' : ex?.state === 'failed' ? '更新失败 · 重试' : statusError ? '读取失败 · 重试'
+    : value.error ? '检查失败 · 重试' : value.state === 'available' ? `更新至 ${value.tag}` : '检查更新';
   const act = () => {
-    const context = clientContext!;
     if (executing || restarting || busy) return;
-    detail();
-    if (restartFailed) void work(() => restart(context), true);
+    const err = restartFailed ? `更新已安装，界面重新加载失败：${ex?.restart_error}` : ex?.state === 'failed' ? `更新未完成：${ex.error}` : statusError;
+    if (err) toaster.toast({ title: '应用更新', body: err });
+    if (restartFailed) void work(() => restart(clientContext!), true);
     else if (value.needs_recovery) void work(recover, true);
-    else if (value.state === 'available') void work(() => start(value.tag!, context), true);
+    else if (value.state === 'available') void work(() => start(value.tag!, clientContext!), true);
     else void work(check);
   };
   return <PanelSection title="应用更新"><PanelSectionRow>
     <Field label={`当前版本 ${value.current ?? '…'}`} childrenLayout="inline" spacingBetweenLabelAndChild="none">
-      {/* Field 把行内容按左右两半分配，固定 minWidth 会溢出到行内边距外；铺满右半才与数值列对齐。 */}
       <DialogButton style={{ width: '100%', minWidth: 0, minHeight: 44, whiteSpace: 'nowrap' }}
-        ref={(button: HTMLDivElement | null) => { if (button) setClientContext(button.ownerDocument.defaultView!.performance.timeOrigin); }}
+        ref={(b: HTMLDivElement | null) => { if (b) setClientContext(b.ownerDocument.defaultView!.performance.timeOrigin); }}
         aria-label={executing || restarting ? label : `${label}，更新完成后自动重新加载界面`}
         aria-disabled={busy || executing || restarting} onClick={act}>
         <span role="status" aria-live="polite">{label}</span>

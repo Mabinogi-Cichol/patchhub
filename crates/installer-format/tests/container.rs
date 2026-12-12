@@ -33,63 +33,31 @@ fn packed(bytes: &[u8]) -> Vec<u8> {
     result
 }
 fn record(name: &str, directory: &str, data: &[u8], version: &str) -> (Vec<u8>, Vec<u8>) {
-    record_declaring_packages(
-        name,
-        directory,
-        data,
-        version,
-        1,
-        &[String::from("expansion")],
-    )
-}
-fn record_declaring_packages(
-    name: &str,
-    directory: &str,
-    data: &[u8],
-    version: &str,
-    declared_packages: u16,
-    packages: &[String],
-) -> (Vec<u8>, Vec<u8>) {
     let payload = packed(data);
     let mut out = Vec::new();
     for s in [
-        format!("C:\\source\\{name}"),
-        name.into(),
-        "C:\\source".into(),
-        ".txt".into(),
-        "Archive".into(),
-        "".into(),
+        &format!("C:\\source\\{name}"),
+        name,
+        "C:\\source",
+        ".txt",
+        "Archive",
+        "",
     ] {
-        out.extend(string(&s));
+        out.extend(string(s));
     }
     out.extend([0; 2]);
     out.extend((data.len() as i64).to_le_bytes());
-    out.extend([0; 5]);
-    out.extend([0; 8]);
-    out.extend([0; 16]);
-    out.extend([0; 8]);
-    out.extend([0; 25]);
+    out.extend([0; 5 + 8 + 16 + 8 + 25]);
     out.extend(string(directory));
-    out.extend([0; 11]);
-    for _ in 0..5 {
-        out.extend(string(""));
-    }
-    out.push(0);
-    out.extend(string(""));
-    out.extend([0; 8]);
-    out.extend(string(""));
-    out.extend(vec![0; if version == "9.7" { 4 } else { 3 }]);
+    // Fixed fields, five empty strings, flag, empty string, stamp and empty string.
+    out.extend([0; 11 + 5 + 1 + 1 + 8 + 1]);
+    out.resize(out.len() + if version == "9.7" { 4 } else { 3 }, 0);
     out.extend([1, 1, 0]);
-    out.extend([0; 10]);
-    out.extend(0u16.to_le_bytes());
+    out.extend([0; 10 + 2]);
     out.extend(string("NeedsDLC()"));
-    out.extend([0; 2]);
-    out.extend(string(""));
-    out.extend(string(""));
-    out.extend(declared_packages.to_le_bytes());
-    for value in packages {
-        out.extend(string(value));
-    }
+    out.extend([0; 2 + 1 + 1]);
+    out.extend(1u16.to_le_bytes());
+    out.extend(string("expansion"));
     out.extend(string("notes"));
     out.extend((payload.len() as i64).to_le_bytes());
     out.extend(crc(data).to_le_bytes());
@@ -183,15 +151,9 @@ fn container(records: &[(Vec<u8>, Vec<u8>)], resource: &[u8]) -> Vec<u8> {
     out.extend(overlay(records));
     out
 }
-fn sample(
-    records: &[(Vec<u8>, Vec<u8>)],
-    version: &str,
-    certificate: bool,
-    xml: Option<&str>,
-) -> Vec<u8> {
-    let default=format!("<assembly><assemblyIdentity version=\"{version}.1.0\"/><description>Setup Factory Run-time</description><dependency><assemblyIdentity version=\"6.0.0.0\"/></dependency></assembly>");
-    let manifest = xml.unwrap_or(&default).as_bytes();
-    let mut out = container(records, &manifest_resource(manifest));
+fn sample(records: &[(Vec<u8>, Vec<u8>)], version: &str, certificate: bool) -> Vec<u8> {
+    let manifest = format!("<assembly><assemblyIdentity version=\"{version}.1.0\"/><description>Setup Factory Run-time</description><dependency><assemblyIdentity version=\"6.0.0.0\"/></dependency></assembly>");
+    let mut out = container(records, &manifest_resource(manifest.as_bytes()));
     if certificate {
         while !out.len().is_multiple_of(8) {
             out.push(0);
@@ -235,7 +197,6 @@ fn all_versions_extract_all_payloads_including_duplicate_targets() {
             ],
             version,
             true,
-            None,
         );
         let archive = read(&raw).unwrap();
         assert_eq!(archive.members().len(), 2);
@@ -257,7 +218,7 @@ fn scripts_components_conditions_and_unused_invalid_text_do_not_gate_members() {
     rec[1] = 0xff;
     let condition = rec.windows(10).position(|w| w == b"NeedsDLC()").unwrap();
     rec[condition..condition + 10].fill(0xff);
-    let raw = sample(&[(rec, payload)], "9.6", false, None);
+    let raw = sample(&[(rec, payload)], "9.6", false);
     let archive = read(&raw).unwrap();
     let mut sink = Vec::new();
     archive.extract(&raw, 0, &mut sink).unwrap();
@@ -268,20 +229,20 @@ fn gbk_destination_basename_is_preserved() {
     let (mut rec, payload) = record("NAME", "%AppFolder%\\www", b"hello", "9.6");
     let pos = rec.windows(5).position(|w| w == b"\x04NAME").unwrap();
     rec[pos + 1..pos + 5].copy_from_slice(&[0xc4, 0xda, 0xc8, 0xdd]);
-    let raw = sample(&[(rec, payload)], "9.6", false, None);
+    let raw = sample(&[(rec, payload)], "9.6", false);
     assert_eq!(read(&raw).unwrap().members()[0].path, "www/内容");
 }
 #[test]
 fn decoder_checks_size_crc_and_actual_truncation() {
     let mut rows = [record("x", "%AppFolder%", b"hello", "9.6")];
-    let raw = sample(&rows, "9.6", false, None);
+    let raw = sample(&rows, "9.6", false);
     let archive = read(&raw).unwrap();
     let mut damaged = raw.clone();
     *damaged.last_mut().unwrap() = 1;
     assert!(archive.extract(&damaged, 0, &mut Vec::new()).is_err());
     let n = rows[0].0.len();
     rows[0].0[n - 12..n - 8].copy_from_slice(&0u32.to_le_bytes());
-    let raw = sample(&rows, "9.6", false, None);
+    let raw = sample(&rows, "9.6", false);
     let archive = read(&raw).unwrap();
     rejects(
         archive.extract(&raw, 0, &mut Vec::new()),
@@ -291,15 +252,13 @@ fn decoder_checks_size_crc_and_actual_truncation() {
 }
 #[test]
 fn relative_paths_keep_literal_components_and_protect_root_boundary() {
-    assert_eq!(relative_path("%AppFolder%\\www", "x").unwrap(), "www/x");
-    assert_eq!(
-        relative_path("docs", "Readme.txt").unwrap(),
-        "docs/Readme.txt"
-    );
-    assert_eq!(
-        relative_path("%OtherFolder%", "x").unwrap(),
-        "%OtherFolder%/x"
-    );
+    for (directory, name, expected) in [
+        ("%AppFolder%\\www", "x", "www/x"),
+        ("docs", "Readme.txt", "docs/Readme.txt"),
+        ("%OtherFolder%", "x", "%OtherFolder%/x"),
+    ] {
+        assert_eq!(relative_path(directory, name).unwrap(), expected);
+    }
     for directory in [
         "../outside",
         "/outside",

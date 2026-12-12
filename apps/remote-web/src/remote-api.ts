@@ -1,5 +1,14 @@
 export type RemoteError = { code: string; detail?: string | null }
 
+const cancellationCodes = ['cancelled', 'task_cancelled', 'user_cancelled']
+export function isCancellation(error: RemoteError): boolean {
+  return cancellationCodes.includes(error.code)
+}
+
+export function taskPath(id: string): string {
+  return `/tasks/${encodeURIComponent(id)}`
+}
+
 export type TaskSnapshot<Progress, Result> = {
   task_id: string
   running: boolean
@@ -53,36 +62,24 @@ export function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-function httpError(status: number, data: unknown): HttpError {
-  if (status === 401) return new HttpError(status, 'unauthorized')
-  const error = data as Partial<RemoteError> | null
-  return new HttpError(
-    status,
-    typeof error?.code === 'string' ? error.code : `HTTP ${status}`,
-    typeof error?.detail === 'string' ? error.detail : undefined,
-  )
-}
-
-export function createRemoteApi(
-  accessKey: string,
-  onUnauthorized?: () => void,
-): RemoteApi {
+export function createRemoteApi(accessKey: string, onUnauthorized?: () => void): RemoteApi {
   const controller = new AbortController()
   const uploads = new Set<XMLHttpRequest>()
   const authorization = `Bearer ${accessKey}`
   let writes: Promise<unknown> = Promise.resolve()
 
-  function rejectHttp(status: number, data: unknown): HttpError {
-    if (status === 401 && !controller.signal.aborted) onUnauthorized?.()
-    return httpError(status, data)
+  function rejectHttp(status: number, error: Partial<RemoteError> | null): HttpError {
+    if (status === 401) {
+      if (!controller.signal.aborted) onUnauthorized?.()
+      return new HttpError(status, 'unauthorized')
+    }
+    const code = typeof error?.code === 'string' ? error.code : `HTTP ${status}`
+    const detail = typeof error?.detail === 'string' ? error.detail : undefined
+    return new HttpError(status, code, detail)
   }
 
   return {
-    request<T>(
-      path: string,
-      method: Method = 'GET',
-      body?: object,
-    ): Promise<T> {
+    request<T>(path: string, method: Method = 'GET', body?: object): Promise<T> {
       const send = async (): Promise<T> => {
         const response = await fetch(`/api${path}`, {
           method,
@@ -93,11 +90,8 @@ export function createRemoteApi(
           },
           body: body ? JSON.stringify(body) : undefined,
         })
-        if (!response.ok) {
-          const error = await response.json().catch(() => null)
-          throw rejectHttp(response.status, error)
-        }
-        return (await response.json()) as T
+        if (!response.ok) throw rejectHttp(response.status, await response.json().catch(() => null))
+        return response.json()
       }
       if (method === 'GET') return send()
       const result = writes.then(send)
@@ -109,18 +103,13 @@ export function createRemoteApi(
       const xhr = new XMLHttpRequest()
       const result = new Promise<{ task_id: string }>((resolve, reject) => {
         controller.signal.throwIfAborted()
-        xhr.open(
-          'POST',
-          `/api/games/${encodeURIComponent(input.gameId)}/installations`,
-        )
+        xhr.open('POST', `/api/games/${encodeURIComponent(input.gameId)}/installations`)
         xhr.setRequestHeader('Authorization', authorization)
         xhr.setRequestHeader('Content-Type', 'application/octet-stream')
         xhr.setRequestHeader('X-Patch-Format', input.format)
         xhr.setRequestHeader('X-Submission-Id', input.submissionId)
         xhr.responseType = 'json'
-        xhr.addEventListener('loadend', () => uploads.delete(xhr), {
-          once: true,
-        })
+        xhr.onloadend = () => uploads.delete(xhr)
         xhr.upload.onprogress = (event) =>
           events.onProgress({
             sent: event.loaded,
@@ -130,16 +119,9 @@ export function createRemoteApi(
           events.onProgress({ sent: input.file.size, total: input.file.size })
         xhr.onload = () => {
           const data = xhr.response
-          if (
-            xhr.status === 202 &&
-            typeof data?.task_id === 'string' &&
-            data.task_id
-          ) {
+          if (xhr.status === 202 && typeof data?.task_id === 'string' && data.task_id) {
             resolve({ task_id: data.task_id })
-          } else if (
-            (xhr.status >= 400 && typeof data?.code === 'string') ||
-            xhr.status === 401
-          ) {
+          } else if (xhr.status === 401 || (xhr.status >= 400 && typeof data?.code === 'string')) {
             reject(rejectHttp(xhr.status, data))
           } else {
             reject(new Error('无法确认宿主的上传响应'))

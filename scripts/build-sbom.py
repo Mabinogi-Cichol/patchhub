@@ -1,109 +1,71 @@
-"""Create a dependency inventory from locks and the bundled Rust installer.
-
-Run cargo metadata --locked --format-version 1 into a local JSON file first.
-Includes build/development and target-specific dependencies; not a reachability audit.
-"""
-import argparse
-import base64
-import hashlib
-import json
+"""Create a dependency inventory from locks and the bundled Rust installer."""
+import argparse, base64, hashlib, json, tomllib
 from pathlib import Path
-import sys
-import tomllib
 from urllib.parse import quote
 from project_version import project_version
 
 root = Path(__file__).resolve().parents[1]
-parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('metadata')
-parser.add_argument('--flutter-deps')
-parser.add_argument('--flutter-version')
-args = parser.parse_args()
+_sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
+p = argparse.ArgumentParser(description=__doc__)
+p.add_argument('metadata'); p.add_argument('--flutter-deps'); p.add_argument('--flutter-version')
+args = p.parse_args()
 metadata = json.loads(Path(args.metadata).read_text(encoding='utf-8-sig'))
-cargo_lock = tomllib.loads((root / 'Cargo.lock').read_text(encoding='utf-8'))
-checksums = {(p['name'], p['version'], p.get('source')): p.get('checksum')
-             for p in cargo_lock['package']}
+checksums = {(pkg['name'], pkg['version'], pkg.get('source')): pkg.get('checksum')
+             for pkg in tomllib.loads((root / 'Cargo.lock').read_text(encoding='utf-8'))['package']}
 components = {}
 
 
-def component(ecosystem, name, version, license_expression=None):
-    ref = f'pkg:{ecosystem}/{quote(name, safe="/")}@{quote(version, safe="")}'
-    value = {'type': 'library', 'bom-ref': ref, 'name': name, 'version': version, 'purl': ref}
-    if isinstance(license_expression, str) and license_expression:
-        expression = ' OR '.join(part.strip() for part in license_expression.split('/'))
-        value['licenses'] = [{'expression': expression}]
-        if expression != license_expression:
-            value['properties'] = [{'name': 'patchhub:declared-license', 'value': license_expression}]
+def component(eco, name, version, lic=None):
+    ref = f'pkg:{eco}/{quote(name, safe="/")}@{quote(version, safe="")}'
+    val = {'type': 'library', 'bom-ref': ref, 'name': name, 'version': version, 'purl': ref}
+    if isinstance(lic, str) and lic:
+        expr = ' OR '.join(part.strip() for part in lic.split('/'))
+        val['licenses'] = [{'expression': expr}]
+        if expr != lic: val['properties'] = [{'name': 'patchhub:declared-license', 'value': lic}]
     else:
-        value['properties'] = [{'name': 'patchhub:license-review', 'value': 'required'}]
-    components.setdefault(ref, value)
-    return components[ref]
+        val['properties'] = [{'name': 'patchhub:license-review', 'value': 'required'}]
+    return components.setdefault(ref, val)
 
 
-for package in metadata['packages']:
-    value = component('cargo', package['name'], package['version'], package.get('license'))
-    if package['name'] in ('lua-src', 'mlua', 'mlua-sys'):
-        name = 'Lua-5.4-LICENSE.txt' if package['name'] == 'lua-src' else 'mlua-MIT.txt'
-        value.setdefault('properties', []).extend([
-            {'name': 'patchhub:license-path', 'value': f'licenses/{name}'},
-            {'name': 'patchhub:license-sha256', 'value': hashlib.sha256((root / 'scripts/licenses' / name).read_bytes()).hexdigest()},
-        ])
-        if package['name'] == 'lua-src':
-            value['properties'].append({'name': 'patchhub:bundled-runtime', 'value': 'Lua 5.4.9; lua54/vendored; statically embedded; no external interpreter'})
-    checksum = checksums.get((package['name'], package['version'], package.get('source')))
-    if checksum:
-        value['hashes'] = [{'alg': 'SHA-256', 'content': checksum}]
+for pkg in metadata['packages']:
+    val = component('cargo', pkg['name'], pkg['version'], pkg.get('license'))
+    if pkg['name'] in ('lua-src', 'mlua', 'mlua-sys'):
+        n = 'Lua-5.4-LICENSE.txt' if pkg['name'] == 'lua-src' else 'mlua-MIT.txt'
+        val.setdefault('properties', []).extend([{'name': 'patchhub:license-path', 'value': f'licenses/{n}'},
+                                                 {'name': 'patchhub:license-sha256', 'value': _sha(root / 'scripts/licenses' / n)}])
+        if pkg['name'] == 'lua-src':
+            val['properties'].append({'name': 'patchhub:bundled-runtime', 'value': 'Lua 5.4.9; lua54/vendored; statically embedded; no external interpreter'})
+    if cs := checksums.get((pkg['name'], pkg['version'], pkg.get('source'))):
+        val['hashes'] = [{'alg': 'SHA-256', 'content': cs}]
 
-lock = json.loads((root / 'package-lock.json').read_text(encoding='utf-8'))
-for location, package in lock['packages'].items():
-    if 'node_modules/' not in location or package.get('link'):
-        continue
-    name = package.get('name') or location.rsplit('node_modules/', 1)[1]
-    value = component('npm', name, package['version'], package.get('license'))
-    integrity = package.get('integrity', '')
-    if integrity.startswith('sha512-'):
-        value['hashes'] = [{'alg': 'SHA-512', 'content': base64.b64decode(integrity[7:]).hex()}]
-
+for loc, pkg in json.loads((root / 'package-lock.json').read_text(encoding='utf-8'))['packages'].items():
+    if 'node_modules/' not in loc or pkg.get('link'): continue
+    val = component('npm', pkg.get('name') or loc.rsplit('node_modules/', 1)[1], pkg['version'], pkg.get('license'))
+    if (integ := pkg.get('integrity', '')).startswith('sha512-'):
+        val['hashes'] = [{'alg': 'SHA-512', 'content': base64.b64decode(integ[7:]).hex()}]
 
 if args.flutter_deps:
     from flutter_sbom import flutter_components
-    for item in flutter_components(root, args.flutter_deps, args.flutter_version):
-        components[item['bom-ref']] = item
+    for item in flutter_components(root, args.flutter_deps, args.flutter_version): components[item['bom-ref']] = item
 
-# The Python oracle remains developer-only; disclose the shipped Rust engine.
-rust_installer = component('generic', 'patchhub-rust-installer', '1', 'MIT')
-rust_installer['properties'] = [
+ri = component('generic', 'patchhub-rust-installer', '1', 'MIT')
+ri['properties'] = [
     {'name': 'patchhub:implementation', 'value': 'Rust SF9 format library and direct parser worker; Python developer oracles are not bundled.'},
     {'name': 'patchhub:reference-commit', 'value': '21f5c5595a70e9284fff83476c0e307d5b92f573'},
 ]
-for source, destination, prefix in (
-    ('crates/installer-format/Cargo.toml', None, 'format-manifest'),
-    ('crates/installer-worker/Cargo.toml', None, 'worker-manifest'),
-    ('LICENSE', 'LICENSE', 'project-license'),
-    ('scripts/licenses/sfextract-MIT.txt', 'licenses/sfextract-MIT.txt', 'reference-license'),
-):
-    rust_installer['properties'].extend([
-        {'name': f'patchhub:{prefix}-source', 'value': source},
-        {'name': f'patchhub:{prefix}-sha256', 'value': hashlib.sha256((root / source).read_bytes()).hexdigest()},
-    ])
-    if destination:
-        rust_installer['properties'].append({'name': f'patchhub:{prefix}-path', 'value': destination})
+for src, dst, pre in (('crates/installer-format/Cargo.toml', None, 'format-manifest'), ('crates/installer-worker/Cargo.toml', None, 'worker-manifest'),
+                      ('LICENSE', 'LICENSE', 'project-license'), ('scripts/licenses/sfextract-MIT.txt', 'licenses/sfextract-MIT.txt', 'reference-license')):
+    ri['properties'].extend([{'name': f'patchhub:{pre}-source', 'value': src}, {'name': f'patchhub:{pre}-sha256', 'value': _sha(root / src)}])
+    if dst: ri['properties'].append({'name': f'patchhub:{pre}-path', 'value': dst})
 
-
-output = root / '.artifacts/dependencies.cdx.json'
-output.parent.mkdir(exist_ok=True)
-extra_properties = []
-if args.flutter_deps:
-    extra_properties.append({'name': 'patchhub:dart-lock-sha256', 'value': hashlib.sha256((root / 'apps/windows-flutter/pubspec.lock').read_bytes()).hexdigest()})
+output = root / '.artifacts/dependencies.cdx.json'; output.parent.mkdir(exist_ok=True)
+extra = [{'name': 'patchhub:dart-lock-sha256', 'value': _sha(root / 'apps/windows-flutter/pubspec.lock')}] if args.flutter_deps else []
 output.write_text(json.dumps({
     'bomFormat': 'CycloneDX', 'specVersion': '1.6', 'version': 1,
     'metadata': {'component': {'type': 'application', 'name': 'PatchHub', 'version': project_version(root)},
-                 'properties': [{'name': 'patchhub:inventory-scope',
-                                 'value': 'All resolved Rust and locked npm dependencies, including build, development and target-specific packages, plus the bundled Rust installer and its reference license; Flutter/Dart when requested; no reachability analysis.'},
-                                {'name': 'patchhub:cargo-lock-sha256', 'value': hashlib.sha256((root / 'Cargo.lock').read_bytes()).hexdigest()},
-                                {'name': 'patchhub:npm-lock-sha256', 'value': hashlib.sha256((root / 'package-lock.json').read_bytes()).hexdigest()}] + extra_properties},
-    'components': sorted(components.values(), key=lambda item: item['bom-ref'])
+                 'properties': [{'name': 'patchhub:inventory-scope', 'value': 'All resolved Rust and locked npm dependencies, including build, development and target-specific packages, plus the bundled Rust installer and its reference license; Flutter/Dart when requested; no reachability analysis.'},
+                                {'name': 'patchhub:cargo-lock-sha256', 'value': _sha(root / 'Cargo.lock')},
+                                {'name': 'patchhub:npm-lock-sha256', 'value': _sha(root / 'package-lock.json')}] + extra},
+    'components': sorted(components.values(), key=lambda i: i['bom-ref']),
 }, indent=2) + '\n', encoding='utf-8')
-missing = [item['purl'] for item in components.values() if 'licenses' not in item]
-print(json.dumps({'components': len(components), 'license_metadata_missing': missing,
-                  'output': str(output)}, indent=2))
+print(json.dumps({'components': len(components), 'license_metadata_missing': [i['purl'] for i in components.values() if 'licenses' not in i], 'output': str(output)}, indent=2))

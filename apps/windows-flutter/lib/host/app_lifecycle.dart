@@ -4,18 +4,11 @@ import 'package:window_manager/window_manager.dart';
 import 'source_tasks.dart';
 
 class AppLifecycle extends ChangeNotifier with WindowListener {
-  AppLifecycle({
-    this.tasks,
-    this.onReturnToApp,
-    this.beforeClose,
-    this.afterTasksClosed,
-  });
+  AppLifecycle({this.tasks, this.onReturnToApp, this.beforeClose, this.afterTasksClosed});
   final AppTasks? tasks;
   final VoidCallback? onReturnToApp;
-  final Future<void> Function()? beforeClose;
-  final Future<void> Function()? afterTasksClosed;
-  bool closing = false;
-  bool readyToExit = false;
+  final Future<void> Function()? beforeClose, afterTasksClosed;
+  bool closing = false, readyToExit = false;
   Object? error;
 
   Future<void> initialize() async {
@@ -39,8 +32,8 @@ class AppLifecycle extends ChangeNotifier with WindowListener {
         return;
       }
       await finishExit();
-    } catch (failure) {
-      error = failure;
+    } catch (f) {
+      error = f;
       closing = false;
       notifyListeners();
     }
@@ -55,15 +48,11 @@ class AppLifecycle extends ChangeNotifier with WindowListener {
 
   Future<void> finishExit() async {
     try {
-      // Use the normal WM_CLOSE -> WM_DESTROY path after cleanup. On Windows,
-      // plugin destroy() posts WM_QUIT and skips the runner's window teardown.
       await windowManager.setPreventClose(false);
-      // Business cleanup is complete. Stop displaying the window while the
-      // native Flutter engine finishes its synchronous teardown.
       await windowManager.hide();
       await windowManager.close();
-    } catch (failure) {
-      error = failure;
+    } catch (f) {
+      error = f;
       closing = false;
       notifyListeners();
       await windowManager.show();
@@ -72,8 +61,7 @@ class AppLifecycle extends ChangeNotifier with WindowListener {
 
   void returnToApp() {
     tasks?.resume();
-    closing = false;
-    readyToExit = false;
+    closing = readyToExit = false;
     error = null;
     notifyListeners();
     onReturnToApp?.call();

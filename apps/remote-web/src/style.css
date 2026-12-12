@@ -14,17 +14,6 @@
   --danger: #ff9cab;
   --out: cubic-bezier(.22, 1, .36, 1);
   --mask-duration: 160ms;
-  --remote-canvas: var(--canvas);
-  --remote-surface: var(--surface);
-  --remote-control: var(--control);
-  --remote-line: var(--line);
-  --remote-text: var(--text);
-  --remote-muted: var(--muted);
-  --remote-primary: var(--primary);
-  --remote-focus: var(--focus);
-  --remote-success: var(--success);
-  --remote-warning: var(--warn);
-  --remote-error: var(--danger);
 
   font: 15px/1.5 system-ui, "Microsoft YaHei", sans-serif;
   color: var(--text);
@@ -57,11 +46,7 @@ img {
 [hidden] {
   display: none !important;
 }
-button:focus-visible,
-input:focus-visible,
-select:focus-visible,
-textarea:focus-visible,
-summary:focus-visible,
+:is(button, input, select, textarea, summary):focus-visible,
 [tabindex]:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 3px;
@@ -172,6 +157,9 @@ summary:focus-visible,
   gap: 7px;
   margin-bottom: 15px;
 }
+.panel-head.top {
+  align-items: flex-start;
+}
 .panel-head h3 {
   font-size: 18px;
   letter-spacing: -.02em;
@@ -193,8 +181,7 @@ summary:focus-visible,
 .filebox small {
   display: block;
 }
-.filebox .icon,
-.filebox .btn {
+.filebox :is(.icon, .btn) {
   flex: none;
 }
 .filebox .btn {
@@ -387,24 +374,27 @@ body:has(.n-drawer-mask:not(.n-drawer-mask--invisible), .n-modal-mask) .remote-m
   letter-spacing: -.045em;
   font-weight: 750;
 }
-.remote-page-header p,
-.login-card header p {
+.remote-page-header p {
   margin-top: 4px;
+}
+.remote-page-header p, .login-card header p {
   color: var(--muted);
 }
-.remote-menu-panel {
+.drawer-panel, .overlay-panel {
   padding: 19px;
-}
-.remote-menu-panel .panel-head {
-  align-items: flex-start;
 }
 .remote-menu-panel .remote-brand {
   margin-bottom: 24px;
 }
-.remote-menu-drawer.n-drawer {
+.n-drawer:is(.remote-menu-drawer, .source-drawer) {
   border: 1px solid var(--line);
   border-radius: 0;
+}
+.n-drawer:is(.remote-menu-drawer, .source-drawer), .overlay-panel {
   box-shadow: 0 16px 44px #08091299;
+}
+.overlay-panel {
+  overflow: auto;
 }
 .remote-menu-drawer.n-drawer .n-drawer-content-wrapper {
   padding: 0;
@@ -413,27 +403,21 @@ body:has(.n-drawer-mask:not(.n-drawer-mask--invisible), .n-modal-mask) .remote-m
 .n-modal-container .n-modal-mask {
   background-color: rgba(5, 7, 13, .72);
 }
-.n-drawer-container .n-drawer-mask.fade-in-transition-enter-active,
-.n-drawer-container .n-drawer-mask.fade-in-transition-leave-active,
-.n-modal-container .n-modal-mask.fade-in-transition-enter-active,
-.n-modal-container .n-modal-mask.fade-in-transition-leave-active {
+.n-drawer-container .n-drawer-mask:is(.fade-in-transition-enter-active, .fade-in-transition-leave-active),
+.n-modal-container .n-modal-mask:is(.fade-in-transition-enter-active, .fade-in-transition-leave-active) {
   transition: opacity var(--mask-duration) var(--out) !important;
 }
-.n-drawer-container .n-drawer.slide-in-from-right-transition-enter-active,
-.n-drawer-container .n-drawer.slide-in-from-left-transition-enter-active {
+.n-drawer-container .n-drawer:is(.slide-in-from-right-transition-enter-active, .slide-in-from-left-transition-enter-active) {
   transition: transform 220ms var(--out), opacity 220ms var(--out);
 }
-.n-drawer-container .n-drawer.slide-in-from-right-transition-leave-active,
-.n-drawer-container .n-drawer.slide-in-from-left-transition-leave-active {
+.n-drawer-container .n-drawer:is(.slide-in-from-right-transition-leave-active, .slide-in-from-left-transition-leave-active) {
   transition: transform 160ms ease-in, opacity 160ms ease-in;
 }
-.n-drawer.source-drawer.slide-in-from-right-transition-enter-from,
-.n-drawer.source-drawer.slide-in-from-right-transition-leave-to {
+.n-drawer.source-drawer:is(.slide-in-from-right-transition-enter-from, .slide-in-from-right-transition-leave-to) {
   opacity: .65;
   transform: translateX(27px);
 }
-.n-drawer.remote-menu-drawer.slide-in-from-left-transition-enter-from,
-.n-drawer.remote-menu-drawer.slide-in-from-left-transition-leave-to {
+.n-drawer.remote-menu-drawer:is(.slide-in-from-left-transition-enter-from, .slide-in-from-left-transition-leave-to) {
   opacity: .65;
   transform: translateX(-25px);
 }
@@ -443,8 +427,7 @@ body:has(.n-drawer-mask:not(.n-drawer-mask--invisible), .n-modal-mask) .remote-m
 .n-modal-container .n-modal.fade-in-scale-up-transition-leave-active {
   transition: opacity 140ms ease-in, transform 140ms ease-in;
 }
-.n-modal-container .n-modal.fade-in-scale-up-transition-enter-from,
-.n-modal-container .n-modal.fade-in-scale-up-transition-leave-to {
+.n-modal-container .n-modal:is(.fade-in-scale-up-transition-enter-from, .fade-in-scale-up-transition-leave-to) {
   transform: translateY(8px) scale(.985);
 }
 
@@ -473,9 +456,6 @@ body:has(.n-drawer-mask:not(.n-drawer-mask--invisible), .n-modal-mask) .remote-m
 .login-card h1 {
   font-size: 28px;
   letter-spacing: -.032em;
-}
-.login-card header p {
-  margin-top: 0;
 }
 .login-address {
   padding: 9px 11px;
@@ -538,7 +518,7 @@ body:has(.n-drawer-mask:not(.n-drawer-mask--invisible), .n-modal-mask) .remote-m
   .login-card {
     padding: 20px;
   }
-  .remote-menu-panel {
+  .drawer-panel, .overlay-panel {
     padding: 13px;
   }
 }

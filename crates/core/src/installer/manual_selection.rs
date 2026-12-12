@@ -1,8 +1,8 @@
 //! Explicit user selections bind an unchanged cached candidate, download and target instance.
 //! They do not rewrite publisher metadata or claim an automatic identity match.
 use super::resolve::{
-    select_download_url, source_admission_blocker, source_release_id, MirrorKind, ResolveError,
-    ResolveResult, ResolvedZipCandidate,
+    choose_language, select_download_url, source_admission_blocker, source_release_id, MirrorKind,
+    ResolveError, ResolveResult, ResolvedZipCandidate,
 };
 use crate::sources::{canonical, model::SourceCandidate, registry::SourceRegistry, GameQuery};
 use serde_json::json;
@@ -62,13 +62,7 @@ pub fn resolve(
                     MirrorKind::Zip
                 },
             )?;
-            let language = candidate
-                .languages
-                .iter()
-                .find(|x| x.eq_ignore_ascii_case("zh-CN"))
-                .or(candidate.languages.first())
-                .cloned()
-                .unwrap_or_default();
+            let language = choose_language(&candidate);
             return Ok(ResolvedZipCandidate {
                 selection_id: id.into(),
                 release_id: source_release_id(rule, game.appid),
@@ -124,13 +118,7 @@ pub(crate) fn resolve_download(
         &canonical::canonical_sha256(&binding)[..24],
         game.appid
     );
-    let language = candidate
-        .languages
-        .iter()
-        .find(|x| x.eq_ignore_ascii_case("zh-CN"))
-        .or(candidate.languages.first())
-        .cloned()
-        .unwrap_or_default();
+    let language = choose_language(&candidate);
     Ok(ResolvedZipCandidate {
         selection_id,
         release_id: source_release_id(rule, game.appid),

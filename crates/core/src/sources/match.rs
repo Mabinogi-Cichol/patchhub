@@ -94,185 +94,122 @@ mod tests {
     use super::*;
     use crate::sources::model::{FallbackMatchRecord, SourceMatchRecord};
 
-    fn source(status: SourceMatchStatus) -> SourceMatchRecord {
-        SourceMatchRecord {
-            index_revision: 1,
-            status,
-            candidates: Vec::new(),
-            detail_pages: Vec::new(),
-            checked_at: 1,
-            diagnostics: Vec::new(),
-        }
-    }
-
-    fn fallback(status: FallbackMatchStatus) -> FallbackMatchRecord {
-        FallbackMatchRecord {
-            sources_fingerprint: None,
-            query_key: "q".to_string(),
-            status,
-            candidates: Vec::new(),
-            checked_at: 1,
-            diagnostics: Vec::new(),
-        }
-    }
-
     fn record(
         sources: &[(&str, SourceMatchStatus)],
-        fallback_status: Option<FallbackMatchStatus>,
+        fb: Option<FallbackMatchStatus>,
     ) -> GameMatchRecord {
         GameMatchRecord {
             schema_version: 1,
             appid: 42,
-            name: "Game".to_string(),
+            name: "Game".into(),
             localized_name: None,
-            input_key: "key".to_string(),
+            input_key: "key".into(),
             status: GameMatchStatus::Pending,
+            updated_at: 1,
             sources: sources
                 .iter()
-                .map(|(id, status)| (id.to_string(), source(*status)))
+                .map(|(id, st)| {
+                    (
+                        (*id).into(),
+                        SourceMatchRecord {
+                            index_revision: 1,
+                            status: *st,
+                            candidates: vec![],
+                            detail_pages: vec![],
+                            checked_at: 1,
+                            diagnostics: vec![],
+                        },
+                    )
+                })
                 .collect(),
-            fallback: fallback_status.map(fallback),
-            updated_at: 1,
+            fallback: fb.map(|st| FallbackMatchRecord {
+                sources_fingerprint: None,
+                query_key: "q".into(),
+                status: st,
+                candidates: vec![],
+                checked_at: 1,
+                diagnostics: vec![],
+            }),
         }
     }
 
     #[test]
-    fn input_key_changes_only_with_matching_inputs() {
-        let subscriptions = BTreeMap::from([("patchmoe".to_string(), true)]);
-        let base = input_key("Game", Some("游戏"), &[], &subscriptions);
-        assert_eq!(base, input_key("Game", Some("游戏"), &[], &subscriptions));
-        assert_ne!(base, input_key("Game 2", Some("游戏"), &[], &subscriptions));
-        assert_ne!(base, input_key("Game", None, &[], &subscriptions));
-        // Frontend name hints are matching inputs.
-        let hints = vec!["Alias".to_string()];
+    fn input_key_and_status_derivation() {
+        let sub = BTreeMap::from([("patchmoe".into(), true)]);
+        let base = input_key("Game", Some("游戏"), &[], &sub);
+        assert_eq!(base, input_key("Game", Some("游戏"), &[], &sub));
+        assert_ne!(base, input_key("Game 2", Some("游戏"), &[], &sub));
+        assert_ne!(base, input_key("Game", None, &[], &sub));
         assert_ne!(
             base,
-            input_key("Game", Some("游戏"), &hints, &subscriptions)
+            input_key("Game", Some("游戏"), &["Alias".into()], &sub)
         );
-        let other = BTreeMap::from([("patchmoe".to_string(), false)]);
-        assert_ne!(base, input_key("Game", Some("游戏"), &[], &other));
-        // A source added to the snapshot changes the key; map order does not.
-        let mut reordered = BTreeMap::from([
-            ("patchmoe".to_string(), true),
-            ("hgamer".to_string(), false),
-        ]);
+        assert_ne!(
+            base,
+            input_key(
+                "Game",
+                Some("游戏"),
+                &[],
+                &BTreeMap::from([("patchmoe".into(), false)])
+            )
+        );
+        let mut re = BTreeMap::from([("patchmoe".into(), true), ("hgamer".into(), false)]);
         assert_eq!(
-            input_key("Game", Some("游戏"), &[], &reordered),
-            input_key("Game", Some("游戏"), &[], &reordered.clone())
+            input_key("Game", Some("游戏"), &[], &re),
+            input_key("Game", Some("游戏"), &[], &re.clone())
         );
-        reordered.remove("hgamer");
-        assert_eq!(base, input_key("Game", Some("游戏"), &[], &reordered));
-    }
+        re.remove("hgamer");
+        assert_eq!(base, input_key("Game", Some("游戏"), &[], &re));
 
-    #[test]
-    fn publisher_match_wins_over_fallback() {
-        assert_eq!(
-            derive_game_status(&record(
-                &[("patchmoe", SourceMatchStatus::Matched)],
-                Some(FallbackMatchStatus::Matched)
-            )),
-            GameMatchStatus::PublisherMatch
-        );
-    }
-
-    #[test]
-    fn complete_coverage_with_fallback_match_is_fallback_match() {
-        assert_eq!(
-            derive_game_status(&record(
-                &[("kagura-cn", SourceMatchStatus::NoCandidate)],
-                Some(FallbackMatchStatus::Matched)
-            )),
-            GameMatchStatus::FallbackMatch
-        );
-    }
-
-    #[test]
-    fn complete_coverage_with_fallback_no_match_is_no_match() {
-        assert_eq!(
-            derive_game_status(&record(
-                &[("kagura-cn", SourceMatchStatus::NoCandidate)],
-                Some(FallbackMatchStatus::NoMatch)
-            )),
-            GameMatchStatus::NoMatch
-        );
-        // A disabled fallback means "not found in enabled sources", not "HGamer
-        // confirmed no patch".
-        assert_eq!(
-            derive_game_status(&record(
-                &[("kagura-cn", SourceMatchStatus::NoCandidate)],
-                Some(FallbackMatchStatus::Disabled)
-            )),
-            GameMatchStatus::NoMatch
-        );
-    }
-
-    #[test]
-    fn fallback_projection_can_finish_with_incomplete_publishers() {
-        assert_eq!(
-            derive_game_status(&record(
-                &[("patchmoe", SourceMatchStatus::NoIndex)],
-                Some(FallbackMatchStatus::Matched)
-            )),
-            GameMatchStatus::FallbackMatch
-        );
-        // Index incomplete.
-        assert_eq!(
-            derive_game_status(&record(
-                &[("kagura-cn", SourceMatchStatus::IndexIncomplete)],
-                None
-            )),
-            GameMatchStatus::Incomplete
-        );
-        // The failed detail keeps its own status.
-        assert_eq!(
-            derive_game_status(&record(
-                &[("kagura-cn", SourceMatchStatus::DetailIncomplete)],
-                Some(FallbackMatchStatus::NoMatch)
-            )),
-            GameMatchStatus::NoMatch
-        );
-        // Fallback never queried despite complete publisher coverage.
-        assert_eq!(
-            derive_game_status(&record(
-                &[("kagura-cn", SourceMatchStatus::NoCandidate)],
-                None
-            )),
-            GameMatchStatus::Incomplete
-        );
-        // Fallback failed.
-        assert_eq!(
-            derive_game_status(&record(
-                &[("kagura-cn", SourceMatchStatus::NoCandidate)],
-                Some(FallbackMatchStatus::Failed)
-            )),
-            GameMatchStatus::NoMatch
-        );
-    }
-
-    #[test]
-    fn fallback_attempts_without_a_confirmed_candidate_are_no_match() {
-        assert_eq!(
-            derive_game_status(&record(
-                &[("kagura-cn", SourceMatchStatus::DetailFailed)],
-                Some(FallbackMatchStatus::Failed)
-            )),
-            GameMatchStatus::NoMatch
-        );
-        assert_eq!(
-            derive_game_status(&record(&[], Some(FallbackMatchStatus::Failed))),
-            GameMatchStatus::NoMatch
-        );
-        assert_eq!(
-            derive_game_status(&record(&[], Some(FallbackMatchStatus::Incomplete))),
-            GameMatchStatus::NoMatch
-        );
-    }
-
-    #[test]
-    fn fresh_record_is_pending() {
-        assert_eq!(
-            derive_game_status(&record(&[], None)),
-            GameMatchStatus::Pending
-        );
+        use {FallbackMatchStatus as F, GameMatchStatus as G, SourceMatchStatus as S};
+        for (srcs, fb, exp) in [
+            (
+                &[("patchmoe", S::Matched)][..],
+                Some(F::Matched),
+                G::PublisherMatch,
+            ),
+            (
+                &[("kagura-cn", S::NoCandidate)],
+                Some(F::Matched),
+                G::FallbackMatch,
+            ),
+            (
+                &[("kagura-cn", S::NoCandidate)],
+                Some(F::NoMatch),
+                G::NoMatch,
+            ),
+            (
+                &[("kagura-cn", S::NoCandidate)],
+                Some(F::Disabled),
+                G::NoMatch,
+            ),
+            (
+                &[("patchmoe", S::NoIndex)],
+                Some(F::Matched),
+                G::FallbackMatch,
+            ),
+            (&[("kagura-cn", S::IndexIncomplete)], None, G::Incomplete),
+            (
+                &[("kagura-cn", S::DetailIncomplete)],
+                Some(F::NoMatch),
+                G::NoMatch,
+            ),
+            (&[("kagura-cn", S::NoCandidate)], None, G::Incomplete),
+            (
+                &[("kagura-cn", S::NoCandidate)],
+                Some(F::Failed),
+                G::NoMatch,
+            ),
+            (
+                &[("kagura-cn", S::DetailFailed)],
+                Some(F::Failed),
+                G::NoMatch,
+            ),
+            (&[], Some(F::Failed), G::NoMatch),
+            (&[], Some(F::Incomplete), G::NoMatch),
+            (&[], None, G::Pending),
+        ] {
+            assert_eq!(derive_game_status(&record(srcs, fb)), exp);
+        }
     }
 }

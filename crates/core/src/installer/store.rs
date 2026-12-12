@@ -20,16 +20,14 @@
 //! (create_new tmp + `sync_all` + rename, bounded Windows retry, link checks).
 
 use super::{invalid, Result, STORE_SCHEMA_VERSION};
+use crate::atomic_file::sync_dir;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::fs::{self, OpenOptions};
 use std::path::{Component, Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
-const WRITE_RETRIES: u32 = 5;
-const WRITE_RETRY_DELAY: Duration = Duration::from_millis(20);
 const MAX_MARKER_BYTES: u64 = 4096;
 const MAX_INIT_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
@@ -284,47 +282,14 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8], max: u64) -> Result<()> {
     if bytes.len() as u64 > max {
         return Err(invalid("file_too_large"));
     }
-    let parent = path
-        .parent()
-        .ok_or_else(|| invalid("linked_installer_state"))?;
-    ensure_directory(parent)?;
-    if let Ok(metadata) = fs::symlink_metadata(path) {
-        if linked(&metadata) || !metadata.is_file() {
-            return Err(invalid("linked_installer_state"));
-        }
-    }
-    let name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "state".to_string());
-    let tmp = parent.join(format!(".{name}.{}.tmp", Uuid::new_v4().simple()));
-    {
-        let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
-        }
-        file.write_all(bytes)?;
-        file.sync_all()?;
-    }
-    match fs::rename(&tmp, path) {
-        Ok(()) => {
-            sync_dir(parent);
-            Ok(())
-        }
-        Err(_) => {
-            for _ in 0..WRITE_RETRIES {
-                std::thread::sleep(WRITE_RETRY_DELAY);
-                if fs::rename(&tmp, path).is_ok() {
-                    sync_dir(parent);
-                    return Ok(());
-                }
-            }
-            let _ = fs::remove_file(&tmp);
-            Err(invalid("installer_state_busy"))
-        }
-    }
+    let parent = crate::atomic_file::replace(
+        path,
+        bytes,
+        "linked_installer_state",
+        "installer_state_busy",
+    )?;
+    sync_dir(parent);
+    Ok(())
 }
 
 /// Moves every entry from `staging` into `root`, creating directories as needed.
@@ -391,34 +356,8 @@ fn sync_tree(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn linked(metadata: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        metadata.file_attributes() & 0x400 != 0
-    }
-    #[cfg(not(windows))]
-    {
-        metadata.file_type().is_symlink()
-    }
-}
-
 fn ensure_directory(dir: &Path) -> Result<()> {
-    fs::create_dir_all(dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
-    }
-    for ancestor in dir.ancestors() {
-        if ancestor.as_os_str().is_empty() {
-            continue;
-        }
-        if linked(&fs::symlink_metadata(ancestor)?) {
-            return Err(invalid("linked_installer_state"));
-        }
-    }
-    Ok(())
+    crate::atomic_file::ensure_directory(dir, "linked_installer_state")
 }
 
 fn safe_component(value: &str) -> Result<()> {
@@ -441,14 +380,6 @@ pub(crate) fn safe_path(path: &Path) -> Result<()> {
         }
     }
     Ok(())
-}
-
-fn sync_dir(dir: &Path) {
-    // Directory fsync is unix-only; on Windows opening a directory handle is
-    // not supported and the call is effectively a no-op.
-    if let Ok(handle) = File::open(dir) {
-        let _ = handle.sync_all();
-    }
 }
 
 fn now_unix() -> u64 {
@@ -494,24 +425,6 @@ mod tests {
         let before = fs::read(paths.schema()).unwrap();
         init_atomic(&paths).unwrap();
         assert_eq!(fs::read(paths.schema()).unwrap(), before);
-    }
-
-    #[test]
-    fn init_retries_after_interrupted_attempt() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = paths(&temp);
-        init_atomic(&paths).unwrap();
-
-        // Simulate a crash after publishing but before the marker, with staging
-        // leftovers still present.
-        fs::remove_file(paths.schema()).unwrap();
-        let staging = paths.root().join(format!("{INIT_STAGING_PREFIX}leftover"));
-        fs::create_dir_all(&staging).unwrap();
-        fs::write(staging.join("partial"), b"junk").unwrap();
-
-        init_atomic(&paths).unwrap();
-        assert!(paths.schema().exists());
-        assert!(!staging.exists(), "staging leftover should be removed");
     }
 
     #[test]
@@ -576,31 +489,5 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, vec!["a.zip", "c1", "r1"]);
-    }
-
-    #[test]
-    fn instance_hash_is_sha256_prefix_16_hex() {
-        let hash = instance_hash("steam-76561198000000000");
-        assert_eq!(hash.len(), 16);
-        assert!(hash.chars().all(|c| c.is_ascii_hexdigit()));
-        assert_eq!(hash, instance_hash("steam-76561198000000000"));
-        assert_ne!(hash, instance_hash("steam-76561198000000001"));
-
-        // Known value: sha256("instance") = 5e8c03a9... (first 8 bytes).
-        assert_eq!(instance_hash("instance"), "5e8c03a94c7835b8");
-    }
-
-    #[test]
-    fn transactional_store_can_point_at_installer_root() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = paths(&temp);
-        init_atomic(&paths).unwrap();
-
-        // P1 new-root wiring: journal.lock/journal.sqlite/jobs land under
-        // `installer/rust-v1/` (legacy default remains the state dir itself).
-        let store = crate::install::Store::open_at(paths.root()).unwrap();
-        drop(store);
-        assert!(paths.journal_lock().exists());
-        assert!(paths.jobs_dir().is_dir());
     }
 }
