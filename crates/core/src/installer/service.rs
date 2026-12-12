@@ -508,10 +508,7 @@ pub fn discard_plan(
 
 #[cfg(test)]
 mod manual_download_tests {
-    use super::super::{
-        acquire::{FakeTransport, HttpResponse},
-        orchestrator::tests as fixtures,
-    };
+    use super::super::{acquire::FakeTransport, orchestrator::tests as fixtures};
     use super::*;
 
     struct Lease(bool);
@@ -521,19 +518,6 @@ mod manual_download_tests {
         }
         fn cancellation_cause(&self) -> Option<CancellationCause> {
             self.0.then_some(CancellationCause::UserCancelled)
-        }
-    }
-
-    fn response(url: &str, bytes: Vec<u8>) -> HttpResponse {
-        HttpResponse {
-            status: 200,
-            location: None,
-            content_type: Some("application/octet-stream".into()),
-            content_length: Some(bytes.len() as u64),
-            etag: None,
-            last_modified: None,
-            final_url: url.into(),
-            body: Box::new(std::io::Cursor::new(bytes)),
         }
     }
 
@@ -561,7 +545,7 @@ mod manual_download_tests {
 
         let h = host(&state, &game);
         let sel_id = super::super::zip_selection_id(&cand).unwrap();
-        let tr = FakeTransport::new(vec![response("https://kaguraserver.com/a.zip", archive)]);
+        let tr = fixtures::transport(archive);
         let outcome = install(
             InstallRequest {
                 request_id: RequestId::new("req-svc-1").unwrap(),
@@ -605,28 +589,30 @@ mod manual_download_tests {
         .unwrap();
         let tr = FakeTransport::new(vec![]);
 
-        let outcome = install(
-            InstallRequest {
-                request_id: RequestId::new("req-local-1").unwrap(),
-                instance_id: InstanceId::new(&game.instance_id).unwrap(),
-                operation: InstallOperation::Overwrite,
-                target: InstallTarget::LocalArchive {
-                    input: LocalArchiveInput {
-                        upload_id: upload_id.into(),
-                        format: LocalArchiveFormat::Zip,
+        let run = |request_id: &str, instance_id: &str| {
+            install(
+                InstallRequest {
+                    request_id: RequestId::new(request_id).unwrap(),
+                    instance_id: InstanceId::new(instance_id).unwrap(),
+                    operation: InstallOperation::Overwrite,
+                    target: InstallTarget::LocalArchive {
+                        input: LocalArchiveInput {
+                            upload_id: upload_id.into(),
+                            format: LocalArchiveFormat::Zip,
+                        },
                     },
+                    cleanup_policy: CleanupPolicy::Disabled,
                 },
-                cleanup_policy: CleanupPolicy::Disabled,
-            },
-            InstallerDeps {
-                host: &h,
-                transport: &tr,
-                worker: None,
-                control: &Lease(false),
-                emit: &mut |_| {},
-            },
-        )
-        .unwrap();
+                InstallerDeps {
+                    host: &h,
+                    transport: &tr,
+                    worker: None,
+                    control: &Lease(false),
+                    emit: &mut |_| {},
+                },
+            )
+        };
+        let outcome = run("req-local-1", &game.instance_id).unwrap();
         assert_eq!(outcome.state, "committed");
         assert_eq!(
             std::fs::read(game.install_path.join("data.txt")).unwrap(),
@@ -634,28 +620,7 @@ mod manual_download_tests {
         );
         assert!(upload_path.exists());
 
-        let err = install(
-            InstallRequest {
-                request_id: RequestId::new("req-local-bad").unwrap(),
-                instance_id: InstanceId::new("stale-instance").unwrap(),
-                operation: InstallOperation::Overwrite,
-                target: InstallTarget::LocalArchive {
-                    input: LocalArchiveInput {
-                        upload_id: upload_id.into(),
-                        format: LocalArchiveFormat::Zip,
-                    },
-                },
-                cleanup_policy: CleanupPolicy::Disabled,
-            },
-            InstallerDeps {
-                host: &h,
-                transport: &tr,
-                worker: None,
-                control: &Lease(false),
-                emit: &mut |_| {},
-            },
-        )
-        .unwrap_err();
+        let err = run("req-local-bad", "stale-instance").unwrap_err();
         assert_eq!(err.code, "instance_not_found");
     }
 }

@@ -698,7 +698,7 @@ pub(crate) mod tests {
         crate::installer::resolve_zip(h.registry(), &query(), id).unwrap()
     }
 
-    fn transport(archive: Vec<u8>) -> FakeTransport {
+    pub(crate) fn transport(archive: Vec<u8>) -> FakeTransport {
         FakeTransport::new(vec![HttpResponse {
             status: 200,
             location: None,
@@ -851,40 +851,29 @@ pub(crate) mod tests {
         let sel = manual_selection(None, None);
         fs::write(game.install_path.join("data.txt"), b"existing").unwrap();
         let first_zip = build_zip(&[("data.txt", b"first"), ("extra.txt", b"second")]);
-        let tx = run_install(
-            &game,
-            &sel,
-            &paths,
-            &transport(first_zip),
-            &AtomicBool::new(false),
-            "req-dup",
-            InstallOperation::Overwrite,
-        )
-        .unwrap();
-        assert_eq!(tx.state, "committed");
-        assert_eq!(
-            fs::read(game.install_path.join("data.txt")).unwrap(),
-            b"first"
-        );
+        let overwrite = |id, zip, expected: &[u8]| {
+            let tx = run_install(
+                &game,
+                &sel,
+                &paths,
+                &transport(zip),
+                &AtomicBool::new(false),
+                id,
+                InstallOperation::Overwrite,
+            )
+            .unwrap();
+            assert_eq!(tx.state, "committed");
+            assert_eq!(
+                fs::read(game.install_path.join("data.txt")).unwrap(),
+                expected
+            );
+        };
+        overwrite("req-dup", first_zip, b"first");
         assert_eq!(
             fs::read(game.install_path.join("extra.txt")).unwrap(),
             b"second"
         );
-        let tx2 = run_install(
-            &game,
-            &sel,
-            &paths,
-            &transport(archive),
-            &AtomicBool::new(false),
-            "req-re",
-            InstallOperation::Overwrite,
-        )
-        .unwrap();
-        assert_eq!(tx2.state, "committed");
-        assert_eq!(
-            fs::read(game.install_path.join("data.txt")).unwrap(),
-            b"patched"
-        );
+        overwrite("req-re", archive, b"patched");
     }
 
     #[test]

@@ -107,21 +107,23 @@ fn detail_state(page: &str) -> Json {
 
 #[test]
 fn recorded_list_pagination_and_multi_root() {
+    let collect = |rule: &SourceRule, fake: &Arc<FakeFetcher>, progress: &mut Vec<String>| {
+        invoke::<IndexOutput>(
+            CODE,
+            "collect_index",
+            rule,
+            &Json::Null,
+            &mut ctx(fake),
+            Arc::new(AtomicBool::new(false)),
+            progress,
+        )
+    };
     let mut r = rule();
     r.pages.truncate(1);
     let fake = Arc::new(FakeFetcher::new());
     fake.push(resp(LIST, &r.pages[0]));
     let mut progress = Vec::new();
-    let actual = invoke::<IndexOutput>(
-        CODE,
-        "collect_index",
-        &r,
-        &Json::Null,
-        &mut ctx(&fake),
-        Arc::new(AtomicBool::new(false)),
-        &mut progress,
-    )
-    .unwrap();
+    let actual = collect(&r, &fake, &mut progress).unwrap();
     let expected: Vec<SourceIndexEntry> = serde_json::from_str(include_str!(
         "../../../../tests/fixtures/script-sources/kagura-en-index-baseline.json"
     ))
@@ -137,16 +139,7 @@ fn recorded_list_pagination_and_multi_root() {
     fake.push(resp(CATEGORY, &r2.pages[0]));
     fake.push_error("fixture_next_page_unavailable");
     fake.push_error("fixture_next_page_unavailable");
-    let err = invoke::<IndexOutput>(
-        CODE,
-        "collect_index",
-        &r2,
-        &Json::Null,
-        &mut ctx(&fake),
-        Arc::new(AtomicBool::new(false)),
-        &mut Vec::new(),
-    )
-    .unwrap_err();
+    let err = collect(&r2, &fake, &mut Vec::new()).unwrap_err();
     assert!(err.to_string().contains("fixture_next_page_unavailable"));
     assert_eq!(
         fake.calls().last().unwrap().url,
@@ -162,17 +155,7 @@ fn recorded_list_pagination_and_multi_root() {
         LIST,
         "https://www.kaguragames.com/product-category/patches/patch/page/2/",
     ));
-    let res = invoke::<IndexOutput>(
-        CODE,
-        "collect_index",
-        &r3,
-        &Json::Null,
-        &mut ctx(&fake),
-        Arc::new(AtomicBool::new(false)),
-        &mut Vec::new(),
-    )
-    .unwrap()
-    .value;
+    let res = collect(&r3, &fake, &mut Vec::new()).unwrap().value;
     assert!(
         res.complete && res.pending.is_empty() && res.entries.len() == 2 && fake.call_count() == 3
     );
@@ -180,19 +163,22 @@ fn recorded_list_pagination_and_multi_root() {
 
 #[test]
 fn recorded_and_synthetic_detail_extraction() {
-    let fake = Arc::new(FakeFetcher::new());
-    fake.push(resp(DETAIL, DETAIL_URL));
-    let actual = invoke::<DetailStepOutput>(
-        CODE,
-        "resolve_detail",
-        &rule(),
-        &detail_state(DETAIL_URL),
-        &mut ctx(&fake),
-        Arc::new(AtomicBool::new(false)),
-        &mut Vec::new(),
-    )
-    .unwrap()
-    .value;
+    let resolve = |html: &str| {
+        let fake = Arc::new(FakeFetcher::new());
+        fake.push(resp(html, DETAIL_URL));
+        invoke::<DetailStepOutput>(
+            CODE,
+            "resolve_detail",
+            &rule(),
+            &detail_state(DETAIL_URL),
+            &mut ctx(&fake),
+            Arc::new(AtomicBool::new(false)),
+            &mut Vec::new(),
+        )
+        .unwrap()
+        .value
+    };
+    let actual = resolve(DETAIL);
     let expected: SourceDetail = serde_json::from_str(include_str!(
         "../../../../tests/fixtures/script-sources/kagura-en-detail-baseline.json"
     ))
@@ -208,19 +194,7 @@ fn recorded_and_synthetic_detail_extraction() {
         "</div>",
         "<a href=\"https://store.steampowered.com/app/4294967295/\">Steam</a></div>",
     );
-    let fake = Arc::new(FakeFetcher::new());
-    fake.push(resp(&html, DETAIL_URL));
-    let out = invoke::<DetailStepOutput>(
-        CODE,
-        "resolve_detail",
-        &rule(),
-        &detail_state(DETAIL_URL),
-        &mut ctx(&fake),
-        Arc::new(AtomicBool::new(false)),
-        &mut Vec::new(),
-    )
-    .unwrap()
-    .value;
+    let out = resolve(&html);
     assert_eq!(out.details[0].steam_ids, [u32::MAX]);
 }
 
