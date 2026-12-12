@@ -15,9 +15,9 @@ class InstallationRefreshResult {
 }
 
 class AppModel extends ChangeNotifier {
-  AppModel(this.client) : tasks = AppTasks(client) {
+  AppModel(this.client, {RemoteCommandTransport? remoteTransport}) : tasks = AppTasks(client) {
     cache = CacheModel(client, onGameCacheCleaned: () => unawaited(_refreshAfterCurrentScan()));
-    remote = RemoteServer(this);
+    remote = RemoteServer(this, transport: remoteTransport);
     tasks.addListener(_taskChanged);
   }
 

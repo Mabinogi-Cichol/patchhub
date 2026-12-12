@@ -1,3 +1,4 @@
+mod remote;
 mod runtime;
 
 use patchhub_protocol::ValidatedRequest as Request;
@@ -280,14 +281,14 @@ fn run() -> Result<(), String> {
         println!("{HELP}");
         return Ok(());
     };
-    if matches!(command.as_str(), "serve" | "serve-task") {
+    if matches!(command.as_str(), "serve" | "serve-task" | "remote-serve") {
         if args.next().is_some() {
             return Err("serve_accepts_no_arguments".into());
         }
-        return if command == "serve-task" {
-            serve_task()
-        } else {
-            serve(&mut io::stdin().lock(), &mut io::stdout().lock())
+        return match command.as_str() {
+            "serve-task" => serve_task(),
+            "remote-serve" => remote::serve_remote(),
+            _ => serve(&mut io::stdin().lock(), &mut io::stdout().lock()),
         }
         .map_err(|e| e.to_string());
     }

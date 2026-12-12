@@ -8,7 +8,14 @@ import 'support/test_harness.dart';
 
 void main() {
   testWidgets('Remote settings retain the application listener across navigation', (tester) async {
-    final model = AppModel(StubCoreClient());
+    final model = AppModel(
+      StubCoreClient(),
+      remoteTransport: (cmd) async => switch (cmd['cmd']) {
+        'start' => {'enabled': true, 'url': 'http://127.0.0.1:47625', 'access_key': '123456'},
+        'stop' => {'enabled': false, 'url': null, 'access_key': null},
+        _ => const {},
+      },
+    );
     await tester.runAsync(() => model.remote.start('127.0.0.1', port: 0));
     final url = model.remote.url!, key = model.remote.accessKey!;
     String? copied, opened;

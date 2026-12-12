@@ -1106,6 +1106,7 @@ version = "0.8.4"
 dependencies = [
  "base64 0.22.1",
  "fs2",
+ "getrandom 0.4.3",
  "patchhub-core",
  "patchhub-protocol",
  "rusqlite",
@@ -1114,6 +1115,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "uuid",
  "zip",
 ]
 
