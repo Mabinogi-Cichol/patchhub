@@ -111,6 +111,19 @@ impl Sources {
         Self::open_with_rules(state_dir, DEFAULT_RULES_JSON)
     }
 
+    pub fn open_readonly(state_dir: &Path) -> Result<Self> {
+        let builtins = builtin::load_rules(DEFAULT_RULES_JSON)?;
+        let store = match store::SourceStore::open_readonly(state_dir) {
+            Ok(store) => store,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                store::SourceStore::open(state_dir)?
+            }
+            Err(err) => return Err(err),
+        };
+        let registry = registry::SourceRegistry::load(store, builtins)?;
+        Ok(Self { registry })
+    }
+
     /// Opens with an explicit rules document (`schema_version` must be 2).
     pub fn open_with_rules(state_dir: &Path, rules_json: &str) -> Result<Self> {
         let builtins = builtin::load_rules(rules_json)?;

@@ -5,6 +5,12 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
+
+type AppinfoCacheKey = (PathBuf, u64, Option<SystemTime>, Option<String>, Vec<u32>);
+static APPINFO_CACHE: OnceLock<Mutex<HashMap<AppinfoCacheKey, HashMap<u32, ResolvedName>>>> =
+    OnceLock::new();
 
 const MAX_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_APPINFO_BYTES: u64 = 256 * 1024 * 1024;
@@ -363,21 +369,55 @@ pub(crate) fn names_for_root(
             }
             names
         }
-        ShardedDir::Missing | ShardedDir::Present(_) => read_metadata_path(
-            root,
-            &["appcache"],
-            "appinfo.vdf",
-            MAX_APPINFO_BYTES,
-            |file| {
-                let mut names = appinfo::parse_names(file, targets, language)?;
-                let dlc_targets = collect_missing_dlc_targets(&names, targets);
-                if !dlc_targets.is_empty() {
-                    names.extend(appinfo::parse_names(file, &dlc_targets, language)?);
+        ShardedDir::Missing | ShardedDir::Present(_) => {
+            let mut sorted_targets: Vec<u32> = targets.iter().copied().collect();
+            sorted_targets.sort_unstable();
+            let lang_key = language.map(str::to_owned);
+            let mut key_out: Option<AppinfoCacheKey> = None;
+            let result = read_metadata_path(
+                root,
+                &["appcache"],
+                "appinfo.vdf",
+                MAX_APPINFO_BYTES,
+                |file| {
+                    let meta = file.metadata().map_err(|e| e.to_string())?;
+                    let key = (
+                        root.to_path_buf(),
+                        meta.len(),
+                        meta.modified().ok(),
+                        lang_key.clone(),
+                        sorted_targets.clone(),
+                    );
+                    if let Some(cached) = APPINFO_CACHE
+                        .get_or_init(|| Mutex::new(HashMap::new()))
+                        .lock()
+                        .ok()
+                        .and_then(|c| c.get(&key).cloned())
+                    {
+                        return Ok(cached);
+                    }
+                    let mut names = appinfo::parse_names(file, targets, language)?;
+                    let dlc_targets = collect_missing_dlc_targets(&names, targets);
+                    if !dlc_targets.is_empty() {
+                        names.extend(appinfo::parse_names(file, &dlc_targets, language)?);
+                    }
+                    key_out = Some(key);
+                    Ok(names)
+                },
+            );
+            if let (Ok(names), Some(key)) = (&result, key_out) {
+                if let Ok(mut cache) = APPINFO_CACHE
+                    .get_or_init(|| Mutex::new(HashMap::new()))
+                    .lock()
+                {
+                    if cache.len() >= 8 {
+                        cache.clear();
+                    }
+                    cache.insert(key, names.clone());
                 }
-                Ok(names)
-            },
-        )
-        .unwrap_or_default(),
+            }
+            result.unwrap_or_default()
+        }
     }
 }
 

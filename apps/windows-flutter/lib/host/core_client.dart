@@ -8,12 +8,42 @@ import 'protocol_models.dart';
 import 'source_browser.dart';
 export 'protocol_models.dart';
 
+class _ServeSession {
+  _ServeSession(this.process)
+      : _lines = StreamIterator<String>(process.stdout.transform(utf8.decoder).transform(const LineSplitter())),
+        _stderr = process.stderr.transform(utf8.decoder).join();
+  final Process process;
+  final StreamIterator<String> _lines;
+  final Future<String> _stderr;
+  bool _closed = false;
+
+  Future<String> exchange(String line) async {
+    process.stdin.writeln(line);
+    await process.stdin.flush();
+    if (await _lines.moveNext()) return _lines.current;
+    _closed = true;
+    final code = await process.exitCode;
+    throw CoreError('core_process_failed', 'exit=$code\n${await _stderr}');
+  }
+
+  Future<void> close() async {
+    if (_closed) return;
+    _closed = true;
+    try { await process.stdin.close(); } catch (_) {}
+    await _lines.cancel();
+    try { await process.exitCode.timeout(const Duration(seconds: 1)); } catch (_) { process.kill(); }
+  }
+}
+
 class CoreClient {
   CoreClient(this.paths, this.protocol);
   final CorePaths paths;
   final WireProtocol protocol;
   final _calls = <Future<void>>{};
   final _reads = <CoreTask>{};
+  _ServeSession? _session;
+  Future<void> _serveQueue = Future<void>.value();
+  Future<Map<String, dynamic>>? _capabilities;
   bool _closing = false;
   int _counter = 0;
 
@@ -29,7 +59,10 @@ class CoreClient {
 
   Future<void> cancelReads() async {
     _closing = true;
-    await Future.wait(_reads.toList().map((t) => t.cancel()));
+    final session = _session;
+    _session = null;
+    _capabilities = null;
+    await Future.wait([..._reads.toList().map((t) => t.cancel()), if (session != null) session.close()]);
   }
 
   Future<T> _tracked<T>(Future<T> Function() action) async {
@@ -67,29 +100,42 @@ class CoreClient {
     return _invoke(method, args);
   });
 
-  Future<Map<String, dynamic>> capabilities() =>
-      _tracked(() async => await _invoke('get_capabilities', const {}) as Map<String, dynamic>);
-
-  Future<Object?> _invoke(String method, Map<String, Object?> args) async {
-    final id = requestId();
-    final process = await startProcess('serve');
-    final output = process.stdout.transform(utf8.decoder).join();
-    final diagnostic = process.stderr.transform(utf8.decoder).join();
-    Object? writeError;
+  Future<Map<String, dynamic>> capabilities() => _capabilities ??= _tracked(() async {
     try {
-      process.stdin.writeln(encodeRequest(id, method, args));
-      await process.stdin.close();
-    } catch (e) {
-      writeError = e;
+      return await _invoke('get_capabilities', const {}) as Map<String, dynamic>;
+    } catch (_) {
+      _capabilities = null;
+      rethrow;
     }
-    final code = await process.exitCode;
-    final stdout = await output, stderr = await diagnostic;
-    if (writeError != null || code != 0) {
-      throw CoreError('core_process_failed', 'exit=$code\n$stderr${writeError ?? ''}');
+  });
+
+  Future<Object?> _invoke(String method, Map<String, Object?> args) {
+    final next = _serveQueue.then((_) => _exchange(method, args));
+    _serveQueue = next.then((_) {}, onError: (_) {});
+    return next;
+  }
+
+  Future<Object?> _exchange(String method, Map<String, Object?> args) async {
+    final id = requestId();
+    final payload = encodeRequest(id, method, args);
+    final reused = _session != null;
+    final session = _session ??= _ServeSession(await startProcess('serve'));
+    try {
+      final line = await session.exchange(payload);
+      return protocol.response(jsonDecode(line), id, method);
+    } catch (_) {
+      if (identical(_session, session)) _session = null;
+      await session.close();
+      if (!reused) rethrow;
+      final fresh = _session = _ServeSession(await startProcess('serve'));
+      try {
+        final line = await fresh.exchange(payload);
+        return protocol.response(jsonDecode(line), id, method);
+      } catch (_) {
+        if (identical(_session, fresh)) _session = null;
+        await fresh.close();
+        rethrow;
+      }
     }
-    if (!stdout.endsWith('\n') || stdout.substring(0, stdout.length - 1).contains('\n')) {
-      throw const CoreError('invalid_core_response');
-    }
-    return protocol.response(jsonDecode(stdout), id, method);
   }
 }

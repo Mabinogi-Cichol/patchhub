@@ -5,7 +5,8 @@ use super::{
     script::{self, SCRIPT_API_VERSION},
     validate, Result,
 };
-use std::sync::OnceLock;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 
 include!(concat!(env!("OUT_DIR"), "/bundled_sources.rs"));
 
@@ -68,9 +69,27 @@ pub fn bind(rule: &mut SourceRule) {
 }
 
 pub fn descriptor(adapter: &str) -> Option<super::model::ScriptDescriptor> {
-    code(adapter).and_then(|source_code| {
-        script::validate_code(adapter, SCRIPT_API_VERSION, source_code.as_bytes()).ok()
-    })
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<super::model::ScriptDescriptor>>>> =
+        OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(found) = guard.get(adapter) {
+            return found.clone();
+        }
+    }
+    let computed = default_builtins()
+        .into_iter()
+        .find(|entry| entry.rule.adapter == adapter)
+        .and_then(|entry| entry.rule.script)
+        .or_else(|| {
+            code(adapter).and_then(|source_code| {
+                script::validate_code(adapter, SCRIPT_API_VERSION, source_code.as_bytes()).ok()
+            })
+        });
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(adapter.to_owned(), computed.clone());
+    }
+    computed
 }
 
 /// Fresh installations can read a bundled script without creating source state.

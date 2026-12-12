@@ -46,6 +46,8 @@ class CoreBridge:
         self._terminal_observers = set()
         self._preflight_done = False
         self._preflight_lock = asyncio.Lock()
+        self._serve_proc = None
+        self._serve_lock = asyncio.Lock()
         self.process_env = os.environ.copy()
         if (run_uid == 0 or (run_uid is not None and (type(run_uid) is not int or run_uid < 1 or type(run_gid) is not int or run_gid < 1))
                 or (hasattr(os, "geteuid") and os.geteuid() == 0 and run_uid is None)):
@@ -181,6 +183,61 @@ class CoreBridge:
             self._terminal_observers.add(observer)
             observer.add_done_callback(self._terminal_observers.discard)
 
+    async def close_serve(self):
+        proc, self._serve_proc = self._serve_proc, None
+        if proc is not None and proc.returncode is None:
+            try:
+                proc.stdin.close()
+                await asyncio.wait_for(proc.wait(), timeout=1.0)
+            except Exception:
+                proc.kill()
+                await proc.wait()
+
+    async def _exchange_persistent_serve(self, method, request_id, payload):
+        async with self._serve_lock:
+            for attempt in range(2):
+                reused = self._serve_proc is not None and self._serve_proc.returncode is None
+                proc = self._serve_proc if reused else await asyncio.create_subprocess_exec(
+                    str(self.binary), "serve", stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                    limit=float("inf"), env=self.process_env, **self.process_identity)
+                self._serve_proc = proc
+                try:
+                    proc.stdin.write(payload)
+                    await proc.stdin.drain()
+                    line = await proc.stdout.readline()
+                except Exception:
+                    await self.close_serve()
+                    if reused and attempt == 0:
+                        continue
+                    raise RuntimeError("core_process_failed")
+                if not line:
+                    await proc.wait()
+                    self._serve_proc = None
+                    if reused and attempt == 0:
+                        continue
+                    raise RuntimeError("core_process_failed" if proc.returncode != 0 else "contract_mismatch")
+                if not line.endswith(b"\n"):
+                    await self.close_serve()
+                    raise RuntimeError("contract_mismatch")
+                try:
+                    row = json.loads(line, object_pairs_hook=_unique_object,
+                                     parse_constant=lambda v: (_ for _ in ()).throw(ValueError(v)))
+                except (UnicodeDecodeError, ValueError) as exc:
+                    await self.close_serve()
+                    raise RuntimeError("contract_mismatch") from exc
+                if not isinstance(row, dict) or "event" in row or "browser_request" in row:
+                    await self.close_serve()
+                    raise RuntimeError("contract_mismatch")
+                try:
+                    validate_response(row, method, request_id)
+                except Exception:
+                    await self.close_serve()
+                    raise
+                if not row["ok"]:
+                    raise CoreError(row["error"]["code"], row["error"].get("detail"))
+                return row["result"]
+
     async def _exchange_call(self, method, params, on_event, cancel, controlled, request_id, browser_request):
         if method not in METHODS:
             raise ValueError("unsupported_method")
@@ -194,6 +251,8 @@ class CoreBridge:
         payload = json.dumps(request, ensure_ascii=False).encode("utf-8") + b"\n"
         if method not in _SKIP_PREFLIGHT:
             await self.preflight()
+        if not is_ctrl and on_event is None and cancel is None and browser_request is None:
+            return await self._exchange_persistent_serve(method, request_id, payload)
         task = current_task.get()
         cancel = cancel or (task.cancel if task else Event())
         process = await asyncio.create_subprocess_exec(

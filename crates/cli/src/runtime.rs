@@ -7,9 +7,11 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    sync::atomic::AtomicBool,
+    sync::{atomic::AtomicBool, Mutex, OnceLock},
+    time::SystemTime,
 };
 
 #[cfg(test)]
@@ -265,16 +267,35 @@ pub fn execute_controlled(
         GetScriptSourcePrompt(_) => {
             return Ok(json!({"prompt": sources::script::AI_SOURCE_PROMPT}))
         }
+        ListSources(_) => return cached_list_sources(host),
+        SourceUpdateTargets(params) => {
+            let handle = open_sources_ro(host)?;
+            return value(patchhub_protocol::SourceUpdateTargetsResult {
+                source_ids: sources::update_targets::source_update_targets(
+                    handle.registry().rules(),
+                    &params.active_source_ids,
+                ),
+            });
+        }
         BackupStatus(_) => return value(BackupService::new(&validated_host()?).inspect()?),
         CleanupBackups(_) => return value(BackupService::new(&validated_host()?).cleanup()?),
         CacheStatus(_) => return value(CacheService::new(&validated_host()?).inspect()?),
         CleanupCache(_) => return value(CacheService::new(&validated_host()?).cleanup()?),
         GameCacheStatus(_) => return value(sources::store::inspect_game_cache(&state(host)?)),
         CleanupGameCache(_) => {
-            return value(sources::store::cleanup_game_cache(&state(host)?).map_err(err)?)
+            let s = state(host)?;
+            invalidate_list_sources_cache(&s);
+            return value(sources::store::cleanup_game_cache(&s).map_err(err)?);
         }
         UpdateSource(_) | MatchGames(_) | RematchGame(_) => {
-            return execute_streaming_with_browser(params, cancel, None, &mut |_| {})
+            if let Ok(s) = state(host) {
+                invalidate_list_sources_cache(&s);
+            }
+            let res = execute_streaming_with_browser(params, cancel, None, &mut |_| {});
+            if let Ok(s) = state(host) {
+                invalidate_list_sources_cache(&s);
+            }
+            return res;
         }
         _ => (),
     }
@@ -435,6 +456,78 @@ fn open_sources(params: &HostInputs) -> Result<sources::Sources, DomainError> {
     sources::Sources::open(&state).map_err(err)
 }
 
+fn open_sources_ro(params: &HostInputs) -> Result<sources::Sources, DomainError> {
+    let state = state(params)?;
+    state_safe(&state)?;
+    sources::Sources::open_readonly(&state).map_err(err)
+}
+
+type SourcesDirStamp = (
+    Option<(u64, Option<SystemTime>)>,
+    Option<SystemTime>,
+    Option<SystemTime>,
+);
+
+fn sources_dir_stamp(state_dir: &Path) -> SourcesDirStamp {
+    let root = sources::store::StorePaths::new(state_dir)
+        .root()
+        .to_path_buf();
+    let settings = fs::metadata(root.join("settings.json"))
+        .ok()
+        .map(|m| (m.len(), m.modified().ok()));
+    let status = fs::metadata(root.join("status"))
+        .ok()
+        .and_then(|m| m.modified().ok());
+    let indexes = fs::metadata(root.join("indexes"))
+        .ok()
+        .and_then(|m| m.modified().ok());
+    (settings, status, indexes)
+}
+
+static LIST_SOURCES_CACHE: OnceLock<Mutex<HashMap<PathBuf, (SourcesDirStamp, Value)>>> =
+    OnceLock::new();
+
+fn invalidate_list_sources_cache(state_dir: &Path) {
+    if let Some(cache) = LIST_SOURCES_CACHE.get() {
+        if let Ok(mut guard) = cache.lock() {
+            guard.remove(state_dir);
+        }
+    }
+}
+
+fn cached_list_sources(host: &HostInputs) -> Result<Value, DomainError> {
+    let state_dir = state(host)?;
+    let stamp = sources_dir_stamp(&state_dir);
+    if stamp.0.is_some() {
+        if let Some(hit) = LIST_SOURCES_CACHE
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .ok()
+            .and_then(|c| {
+                c.get(&state_dir)
+                    .filter(|(s, _)| *s == stamp)
+                    .map(|(_, v)| v.clone())
+            })
+        {
+            return Ok(hit);
+        }
+    }
+    let val = value(open_sources_ro(host)?.registry().list_snapshot())?;
+    let fresh_stamp = sources_dir_stamp(&state_dir);
+    if fresh_stamp.0.is_some() {
+        if let Ok(mut c) = LIST_SOURCES_CACHE
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+        {
+            if c.len() >= 16 {
+                c.clear();
+            }
+            c.insert(state_dir, (fresh_stamp, val.clone()));
+        }
+    }
+    Ok(val)
+}
+
 fn scan_roots(params: &HostInputs) -> Vec<PathBuf> {
     if params.roots.is_empty() {
         steam::discover_roots()
@@ -515,6 +608,9 @@ fn execute_source_method(
 ) -> Result<Value, DomainError> {
     use RequestParams::*;
     let host = params.host();
+    if let Ok(s) = state(host) {
+        invalidate_list_sources_cache(&s);
+    }
     match params {
         ListSources(_) => value(open_sources(host)?.registry().list_snapshot()),
         SourceUpdateTargets(params) => {
