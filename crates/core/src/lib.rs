@@ -18,6 +18,8 @@ pub mod steam;
 pub mod steam_artwork;
 mod steam_metadata;
 
+#[cfg(windows)]
+mod windows_file;
 pub mod zip_metadata;
 
 #[cfg(test)]

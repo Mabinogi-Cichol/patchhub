@@ -648,24 +648,11 @@ mod native {
     use super::*;
     use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
     #[repr(C)]
-    struct Information {
-        attributes: u32,
-        times: [u32; 6],
-        volume: u32,
-        high: u32,
-        low: u32,
-        links: u32,
-        index_high: u32,
-        index_low: u32,
-    }
-    #[repr(C)]
     struct Disposition {
         delete: u8,
     }
     #[link(name = "kernel32")]
     unsafe extern "system" {
-        fn GetFileInformationByHandle(handle: *mut std::ffi::c_void, info: *mut Information)
-            -> i32;
         fn SetFileInformationByHandle(
             handle: *mut std::ffi::c_void,
             class: i32,
@@ -692,10 +679,7 @@ mod native {
         if !meta.is_dir() && !meta.is_file() {
             return Err(unknown());
         }
-        let mut info: Information = unsafe { std::mem::zeroed() };
-        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
+        let info = crate::windows_file::information(file)?;
         if meta.is_file() && info.links != 1 {
             return Err(unsafe_path());
         }

@@ -334,29 +334,7 @@ fn ensure_single_link(file: &File, m: &fs::Metadata) -> io::Result<()> {
     }
     #[cfg(windows)]
     {
-        use std::os::windows::io::AsRawHandle;
-        #[repr(C)]
-        struct FileInformation {
-            attributes: u32,
-            times: [u32; 6],
-            volume: u32,
-            size_high: u32,
-            size_low: u32,
-            links: u32,
-            index_high: u32,
-            index_low: u32,
-        }
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn GetFileInformationByHandle(
-                handle: *mut std::ffi::c_void,
-                info: *mut FileInformation,
-            ) -> i32;
-        }
-        let mut info: FileInformation = unsafe { std::mem::zeroed() };
-        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
+        let info = crate::windows_file::information(file)?;
         if info.links != 1 {
             return Err(invalid("hard_link_rejected"));
         }

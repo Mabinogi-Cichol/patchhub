@@ -332,7 +332,11 @@ fn validate_file(file: &File) -> Result<()> {
         }
     }
     #[cfg(windows)]
-    if information(file)?.links != 1 {
+    if crate::windows_file::information(file)
+        .map_err(io_error)?
+        .links
+        != 1
+    {
         return Err(unsafe_state());
     }
     Ok(())
@@ -345,41 +349,12 @@ fn file_identity(file: &File) -> Result<(u64, u64)> {
 }
 #[cfg(windows)]
 fn file_identity(file: &File) -> Result<(u64, u64)> {
-    let info = information(file)?;
+    let info = crate::windows_file::information(file).map_err(io_error)?;
     Ok((
         u64::from(info.volume),
         u64::from(info.index_high) << 32 | u64::from(info.index_low),
     ))
 }
-#[cfg(windows)]
-#[repr(C)]
-struct FileInformation {
-    attributes: u32,
-    times: [u32; 6],
-    volume: u32,
-    size_high: u32,
-    size_low: u32,
-    links: u32,
-    index_high: u32,
-    index_low: u32,
-}
-#[cfg(windows)]
-fn information(file: &File) -> Result<FileInformation> {
-    use std::os::windows::io::AsRawHandle;
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetFileInformationByHandle(
-            handle: *mut std::ffi::c_void,
-            info: *mut FileInformation,
-        ) -> i32;
-    }
-    let mut info = unsafe { std::mem::zeroed() };
-    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
-        return Err(io_error(io::Error::last_os_error()));
-    }
-    Ok(info)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
