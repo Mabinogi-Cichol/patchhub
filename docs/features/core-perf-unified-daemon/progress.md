@@ -93,3 +93,14 @@
   - 本分支当前：**58,560 行**（生产 38,380 + 测试 20,180，净再减 **1,385 行**；含新增 310 行性能基准工具，扣除基准工具后核心/宿主净减 **~1,695 行**；较仓库最初 104,929 行累计削减 **~44.2%**）
 - **遗留项说明**：
   - 方案中 Remote HTTP Server 整体下沉进 Rust Core 及 Flutter UI 组件合并尚未动工（因涉及在 Rust 新增嵌入式 HTTP/大文件上传流路由及重写双端 Remote 协议测试）；当前分支工作树干净、功能零破坏、全部自动化全绿，可随时合并或按需开启下一轮 Remote 下沉专项。
+
+## 2026-12-13 批次 A：Remote HTTP Server 统一下沉进 `patchhub-core`
+
+- **核心改动（提交 `8d31783`）**：
+  - 新增 `crates/cli/src/remote.rs` 与 `patchhub-core remote-serve` 子命令（零新增外部 crate 依赖），将局域网 Remote HTTP Server 统一收进 Rust Core：完整保留 Host 校验、6 位随机 PIN 轮换与 Bearer 恒定时间鉴权、Origin 校验、CSP nonce 动态注入、>4 GiB ZIP64 流式上传落盘与断连/孤儿清理、后台任务进度/取消以及全部 13 条 `/api/*` 契约，且不改动 v5 `METHODS` 列表（`v5 contracts check: ok` 0 漂移）。
+  - Windows Flutter `apps/windows-flutter/lib/host/remote_server.dart`（467 → 185 行）与 Decky `apps/decky/backend/remote_server.py`（327 → 132 行）均收敛为通过 JSON-Lines 驱动 `patchhub-core remote-serve` 的薄控制壳，双端重复的 Remote HTTP 协议测试（`remote_server_test.dart`、`test_remote_server.py`）收敛为薄控制壳测试（双端宿主与测试共净减 **878 行**；新增 Rust 唯一实现与回环集成测试）。
+- **验证门禁**：
+  - Rust：`cargo fmt --all -- --check`、`clippy --workspace --all-targets -- -D warnings`、`patchhub-contract-gen -- check`（`v5 contracts check: ok`）、`cargo test --workspace -- --skip real_transport --skip junction` 与 `remote_real_transport_full_lifecycle_and_security_boundaries` 回环测试全绿。
+  - Windows Flutter：`flutter analyze --no-pub`（0 issues）、`flutter test --no-pub`（229 passed / 3 skipped / 0 failed，含真实 `remote_native_test.dart`）。
+  - Decky 后端（WSL）：`unittest discover -s apps/decky/backend` 39 passed / 1 skipped / 0 failed（WSL 已验证，待实机终验）。
+  - 契约与脚本：`npm run test:contracts`、`scripts/`（15/15，2 skipped）与 `.github/ci`（9/9）全绿。
