@@ -5,8 +5,7 @@ from unittest.mock import AsyncMock, patch, Mock
 from bridge import CoreBridge, CoreError, _unique_object, METHODS
 from protocol_validation import validate_event, validate_id, validate_capabilities
 from protocol_test_support import (
-    CASES, FakeProcess as _FakeProcess, FakeProcess, ControlledPeer as Peer,
-    ControlledPeer as ControlledProcess, response, event, outcome, make_bridge,
+    CASES, FakeProcess, ControlledPeer as Peer, response, event, outcome, make_bridge,
     validate_request as validate_contract_request, validate_response as validate_contract_response,
     validate_event as validate_contract_event,
 )
@@ -14,6 +13,10 @@ from tasks import Task, TaskManager, current_task
 
 
 SEL = "zip-selection-0123456789abcdef01234567-42"
+
+
+def spawn_peer(peer):
+    return patch("bridge.asyncio.create_subprocess_exec", return_value=peer)
 
 
 class GeneratedContractTests(unittest.TestCase):
@@ -78,7 +81,7 @@ class BridgeStreamTests(unittest.IsolatedAsyncioTestCase):
                 elif key == "schema": row["result"]["installer"]["schema_version"] = value
                 else: row["result"][key] = value
                 return [], row
-            with patch("bridge.asyncio.create_subprocess_exec", side_effect=lambda *a, **kw: _FakeProcess(factory)):
+            with patch("bridge.asyncio.create_subprocess_exec", side_effect=lambda *a, **kw: FakeProcess(factory)):
                 with self.assertRaisesRegex((RuntimeError, ValueError), expected):
                     await self.bridge.install_patch("instance", SEL, operation="overwrite")
             self.assertEqual([r["method"] for r in captured], ["get_capabilities"])
@@ -88,7 +91,7 @@ class BridgeStreamTests(unittest.IsolatedAsyncioTestCase):
             self.bridge._preflight_done = False
             def cap_factory(rid, req, c=case):
                 row = copy.deepcopy(c["response"]); row["request_id"] = rid; return [], row
-            with patch("bridge.asyncio.create_subprocess_exec", return_value=_FakeProcess(cap_factory)):
+            with spawn_peer(FakeProcess(cap_factory)):
                 if case.get("error"):
                     with self.assertRaisesRegex((ValueError, RuntimeError), case["error"]): await self.bridge.preflight()
                     self.assertFalse(self.bridge._preflight_done)
@@ -96,7 +99,7 @@ class BridgeStreamTests(unittest.IsolatedAsyncioTestCase):
                     await self.bridge.preflight()
                     self.assertTrue(self.bridge._preflight_done)
         captured = []
-        with patch("bridge.asyncio.create_subprocess_exec", side_effect=lambda *a, **kw: _FakeProcess(lambda rid, req: (captured.append(req) or [], response(req["method"], rid)))):
+        with patch("bridge.asyncio.create_subprocess_exec", side_effect=lambda *a, **kw: FakeProcess(lambda rid, req: (captured.append(req) or [], response(req["method"], rid)))):
             with self.assertRaisesRegex(ValueError, "invalid_operation"):
                 await self.bridge.install_patch("instance", SEL)
             await self.bridge.install_patch("instance", SEL, operation="overwrite", request_id="same")
@@ -107,7 +110,7 @@ class BridgeStreamTests(unittest.IsolatedAsyncioTestCase):
     async def test_events_envelopes_and_errors(self):
         self.bridge._preflight_done = True
         seen = []
-        with patch("bridge.asyncio.create_subprocess_exec", return_value=_FakeProcess(
+        with spawn_peer(FakeProcess(
                 lambda rid, req: ([event("source_progress", rid, sequence=0), event("source_progress", rid, sequence=0),
                                    event("source_progress", rid, sequence=1), event("source_progress", rid, sequence=0),
                                    response("update_source", rid)], {"event": "source_progress"}))):
@@ -118,21 +121,21 @@ class BridgeStreamTests(unittest.IsolatedAsyncioTestCase):
                        lambda r: r.update(sequence=9007199254740992)):
             def bad_ev(rid, req, m=mutate):
                 r = event("source_progress", rid); m(r); return [r], response("update_source", rid)
-            with patch("bridge.asyncio.create_subprocess_exec", return_value=_FakeProcess(bad_ev)):
+            with spawn_peer(FakeProcess(bad_ev)):
                 with self.assertRaisesRegex(RuntimeError, "contract_mismatch|unsupported_protocol"):
                     await self.bridge._call("update_source", {"source_id": "fixture"})
         for make in (lambda rid: {**response("scan", rid), "extra": True},
                      lambda rid: {"protocol_version": 5, "request_id": rid, "ok": False, "error": {"code": "bad; text", "detail": None}},
                      lambda rid: {"protocol_version": 5, "request_id": rid, "ok": False, "error": {"code": "valid", "detail": 1}}):
-            with patch("bridge.asyncio.create_subprocess_exec", return_value=_FakeProcess(lambda rid, req, f=make: ([], f(rid)))):
+            with spawn_peer(FakeProcess(lambda rid, req, f=make: ([], f(rid)))):
                 with self.assertRaisesRegex(RuntimeError, "contract_mismatch"): await self.bridge.scan()
         payload = {"future": {"value": 1.5}}
-        with patch("bridge.asyncio.create_subprocess_exec", return_value=_FakeProcess(
+        with spawn_peer(FakeProcess(
                 lambda rid, req: ([], {"protocol_version": 5, "request_id": rid, "ok": True, "result": payload}))):
             self.assertEqual(await self.bridge.scan(), payload)
         for detail in ({}, {"detail": None}, {"detail": "完整错误\n" * 1000}):
             err = {"code": "invalid_core_response", **detail}
-            with patch("bridge.asyncio.create_subprocess_exec", return_value=_FakeProcess(
+            with spawn_peer(FakeProcess(
                     lambda rid, req, e=err: ([], {"protocol_version": 5, "request_id": rid, "ok": False, "error": e}))):
                 with self.assertRaises(CoreError) as cap: await self.bridge.scan()
             self.assertEqual((cap.exception.code, cap.exception.detail), (err["code"], err.get("detail")))
@@ -158,26 +161,26 @@ class BridgeStreamTests(unittest.IsolatedAsyncioTestCase):
         for tail in (b"{malformed\n", b"\xff\n", b"x" * (1 << 20) + b"\n",
                      lambda rid: json.dumps(response("install_patch", rid, outcome("rolled_back", "task_cancelled"))).encode() + b"\n"):
             peer = TailProc(tail)
-            with patch("bridge.asyncio.create_subprocess_exec", return_value=peer), self.assertLogs("bridge", level="WARNING") as cap:
+            with spawn_peer(peer), self.assertLogs("bridge", level="WARNING") as cap:
                 res = await self.bridge.install_patch("instance", SEL, operation="overwrite")
             self.assertEqual((res["state"], res["disposition"], peer.readline_calls, peer.closed), ("committed", "completed", 1, True))
             self.assertTrue(peer.drained > 0 and all(s == 65536 for s in peer.read_sizes))
             self.assertIn("core_output_after_terminal:", cap.output[0])
-        class NonZero(_FakeProcess):
+        class NonZero(FakeProcess):
             async def wait(self): self.returncode = 17
         for state, err, disp in (("committed", None, "completed"), ("rolled_back", "task_cancelled", "cancelled")):
-            with patch("bridge.asyncio.create_subprocess_exec", return_value=NonZero(lambda rid, req: ([], response("install_patch", rid, outcome(state, err))))):
+            with spawn_peer(NonZero(lambda rid, req: ([], response("install_patch", rid, outcome(state, err))))):
                 with self.assertLogs("bridge", level="WARNING") as cap:
                     self.assertEqual((await self.bridge.install_patch("instance", SEL, operation="overwrite"))["disposition"], disp)
             self.assertIn("core_exit_after_terminal: 17", cap.output[0])
         params = copy.deepcopy(next(c["request"]["params"] for c in CASES["requests"] if c["name"] == "script-import-large-new"))
         params.pop("host", None)
-        peer = _FakeProcess(lambda rid, req: ([], response("import_script_source", rid)))
-        with patch("bridge.asyncio.create_subprocess_exec", return_value=peer):
+        peer = FakeProcess(lambda rid, req: ([], response("import_script_source", rid)))
+        with spawn_peer(peer):
             await self.bridge._call("import_script_source", params, request_id="large")
         self.assertEqual(json.loads(peer.payload.split(b"\n", 1)[0])["params"]["code"], params["code"])
         line_size, captured = 9 * 1024 * 1024, {}
-        class BigProc(_FakeProcess):
+        class BigProc(FakeProcess):
             def __init__(self, limit): super().__init__(None); self.stdout = asyncio.StreamReader(limit=limit)
             def write(self, data):
                 enc = json.dumps(response("scan", json.loads(data.split(b"\n", 1)[0])["request_id"])).encode()
@@ -269,7 +272,7 @@ class V5BridgeTests(unittest.IsolatedAsyncioTestCase):
         task = Task("install", {})
         token = current_task.set(task)
         try:
-            with patch("bridge.asyncio.create_subprocess_exec", return_value=peer):
+            with spawn_peer(peer):
                 pending = asyncio.create_task(self.bridge.install_patch("local", selection_id="exe-selection-aaaaaaaaaaaaaaaaaaaaaaaa-1", request_id="same", operation="overwrite"))
                 while peer.request is None: await asyncio.sleep(0)
                 self.assertEqual((peer.request["request_id"], peer.request["params"]["cleanup_policy"], peer.request["method"]), ("same", "disabled", "install_patch"))
@@ -289,14 +292,14 @@ class V5BridgeTests(unittest.IsolatedAsyncioTestCase):
                 await self.bridge.install_patch("local", selection_id=SEL, operation="overwrite", cleanup_policy="enabled")
             spawn.assert_not_called()
         peer2 = Peer()
-        with patch("bridge.asyncio.create_subprocess_exec", return_value=peer2):
+        with spawn_peer(peer2):
             pending = asyncio.create_task(self.bridge.install_patch("local", selection_id=SEL, cleanup_policy="after_commit", operation="overwrite"))
             while peer2.request is None: await asyncio.sleep(0)
             self.assertEqual(peer2.request["params"]["cleanup_policy"], "after_commit")
             peer2.finish({"state": "committed"})
             await pending
         manager, peer3 = TaskManager(), Peer()
-        with patch("bridge.asyncio.create_subprocess_exec", return_value=peer3):
+        with spawn_peer(peer3):
             t = manager.get(manager.start("install", lambda _: self.bridge.install_patch("local", selection_id=SEL, operation="overwrite"))["task_id"])
             while peer3.request is None: await asyncio.sleep(0)
             t.request_cancel()
@@ -309,7 +312,7 @@ class V5BridgeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_terminal_tail_and_deferred_observation(self):
         for extra in ({"event": "install_progress"}, {"ok": True, "result": {}}):
-            with patch("bridge.asyncio.create_subprocess_exec", return_value=FakeProcess(lambda rid, req, e=extra: ([response("install_patch", rid)], e))):
+            with spawn_peer(FakeProcess(lambda rid, req, e=extra: ([response("install_patch", rid)], e))):
                 with self.assertLogs("bridge", level="WARNING") as cap:
                     self.assertEqual((await self.bridge.install_patch("local", SEL, operation="overwrite"))["state"], "committed")
             self.assertIn("core_output_after_terminal:", cap.output[0])
@@ -336,7 +339,7 @@ class V5BridgeTests(unittest.IsolatedAsyncioTestCase):
         for mode, diag in (("never_eof", "timeout"), ("continuous_tail", "byte_limit"), ("exit_wait", "timeout")):
             peer, pending_call = TailPeer(mode), None
             try:
-                with patch("bridge.asyncio.create_subprocess_exec", return_value=peer), patch("bridge.TERMINAL_DRAIN_SECONDS", .2), patch("bridge.TERMINAL_DRAIN_BYTES", 1024):
+                with spawn_peer(peer), patch("bridge.TERMINAL_DRAIN_SECONDS", .2), patch("bridge.TERMINAL_DRAIN_BYTES", 1024):
                     with self.assertLogs("bridge", level="WARNING") as cap:
                         pending_call = asyncio.create_task(self.bridge.install_patch("local", SEL, operation="overwrite"))
                         done, _ = await asyncio.wait({pending_call}, timeout=.5)
@@ -359,7 +362,7 @@ class V5BridgeTests(unittest.IsolatedAsyncioTestCase):
                 await self.bridge._call("scan", {"state_dir": "/tmp/attacker"})
             spawn.assert_not_called()
         manager = TaskManager()
-        with patch("bridge.asyncio.create_subprocess_exec", return_value=FakeProcess(
+        with spawn_peer(FakeProcess(
                 lambda rid, req: ([], {"protocol_version": 5, "request_id": rid, "ok": False, "error": {"code": "analysis_failed", "detail": "bounded diagnostic"}}))):
             t = manager.get(manager.start("install", lambda _: self.bridge.install_patch("local", SEL, operation="overwrite"))["task_id"])
             await t.worker
@@ -377,28 +380,22 @@ class V5BridgeTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(TypeError): CoreBridge(self.bridge.binary, timeout=1)
         self.assertFalse(hasattr(self.bridge, "timeout"))
         peer = Peer()
-        with patch("bridge.asyncio.create_subprocess_exec", return_value=peer):
+        with spawn_peer(peer):
             pending = asyncio.create_task(self.bridge.install_patch("local", selection_id=SEL, operation="overwrite"))
             while peer.request is None: await asyncio.sleep(0)
             self.assertEqual((await asyncio.wait({pending}, timeout=.2))[0], set())
             peer.finish({"state": "committed"})
             self.assertEqual((await pending)["state"], "committed")
-
-
-class ControlledBridgeAndTaskTests(unittest.IsolatedAsyncioTestCase):
-    def setUp(self):
-        self.bridge = make_bridge(self)
-
     async def test_controlled_progress_pre_cancel_and_rpc_cancel(self):
         task = Task("install", {}); task.update(archive_bytes=48)
         token = current_task.set(task); self.addCleanup(current_task.reset, token)
-        p1 = ControlledProcess(auto_progress=True)
-        with patch("bridge.asyncio.create_subprocess_exec", return_value=p1) as spawn:
+        p1 = Peer(auto_progress=True)
+        with spawn_peer(p1) as spawn:
             res = await self.bridge.install_patch("instance", SEL, operation="overwrite")
         self.assertEqual((spawn.call_args.args[1], res["state"], task.snapshot()["bytes_done"], task.snapshot()["archive_bytes"]), ("serve-task", "committed", 12, 48))
-        p2 = ControlledProcess(restoring=True, auto_progress=True)
+        p2 = Peer(restoring=True, auto_progress=True)
         task.request_cancel()
-        with patch("bridge.asyncio.create_subprocess_exec", return_value=p2):
+        with spawn_peer(p2):
             call = asyncio.create_task(self.bridge.install_patch("instance", SEL, operation="overwrite"))
             await asyncio.wait_for(p2.cancelled.wait(), 1)
             await asyncio.sleep(.01)
@@ -407,9 +404,9 @@ class ControlledBridgeAndTaskTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 p2.finish("rolled_back")
             self.assertEqual((await call)["state"], "rolled_back")
-        p3 = ControlledProcess(restoring=True, auto_progress=True)
+        p3 = Peer(restoring=True, auto_progress=True)
         task2 = Task("install", {}); token2 = current_task.set(task2); self.addCleanup(current_task.reset, token2)
-        with patch("bridge.asyncio.create_subprocess_exec", return_value=p3):
+        with spawn_peer(p3):
             call = asyncio.create_task(self.bridge.install_patch("instance", SEL, operation="overwrite"))
             while p3.request is None: await asyncio.sleep(0)
             call.cancel()
