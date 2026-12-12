@@ -683,16 +683,18 @@ fn source_match_from_candidate(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sources::{builtin::BuiltinSource, store::SourceStore, FakeClock};
+    use crate::sources::{
+        builtin::default_builtins,
+        store::SourceStore,
+        test_fixtures::{complete_index, default_rule},
+        FakeClock,
+    };
     use std::path::Path;
 
-    fn builtins() -> Vec<BuiltinSource> {
-        crate::sources::builtin::default_builtins()
-    }
     fn registry_at(dir: &Path) -> SourceRegistry {
         SourceRegistry::load_with_clock(
             SourceStore::open(dir).unwrap(),
-            builtins(),
+            default_builtins(),
             Box::new(FakeClock::new(1_700_000_000)),
         )
         .unwrap()
@@ -708,56 +710,49 @@ mod tests {
             instance_id: None,
         }
     }
-    fn entry(title: &str, url: &str, appid: Option<u32>) -> SourceIndexEntry {
-        SourceIndexEntry {
-            title: title.into(),
-            aliases: vec![],
+    fn game_detail(appid: u32) -> SourceDetail {
+        SourceDetail {
+            title: "Game".into(),
             page: "https://www.patch.moe/".into(),
-            appid,
+            steam_ids: vec![appid],
+            mirrors: vec![Mirror {
+                url: "https://download.patch.moe/g.zip".into(),
+                label: None,
+                format: "zip".into(),
+            }],
+            languages: vec!["zh-CN".into()],
+            reported_format: Some("zip".into()),
+            ..Default::default()
+        }
+    }
+    fn game_entry(appid: u32) -> SourceIndexEntry {
+        let detail = game_detail(appid);
+        SourceIndexEntry {
+            title: detail.title.clone(),
+            aliases: vec![],
+            page: detail.page.clone(),
+            appid: Some(appid),
             current_step: 1,
             total_steps: 1,
             step_data: None,
-            details: vec![SourceDetail {
-                title: title.into(),
-                page: "https://www.patch.moe/".into(),
-                steam_ids: appid.into_iter().collect(),
-                mirrors: vec![Mirror {
-                    url: url.into(),
-                    label: None,
-                    format: "zip".into(),
-                }],
-                languages: vec!["zh-CN".into()],
-                reported_format: Some("zip".into()),
-                ..Default::default()
-            }],
+            details: vec![detail],
         }
     }
     fn index(entries: Vec<SourceIndexEntry>) -> SourceIndex {
-        SourceIndex {
-            parser_fingerprint: super::super::index::parser_fingerprint(
-                &super::super::test_fixtures::default_rule("patchmoe"),
-            ),
-            schema_version: SOURCE_INDEX_SCHEMA_VERSION,
-            source_id: "patchmoe".into(),
-            revision: 3,
-            complete: true,
-            checked_at: 1_000,
-            updated_at: 1_000,
-            etag: None,
-            modified: None,
+        complete_index(
+            "patchmoe",
+            super::super::index::parser_fingerprint(&default_rule("patchmoe")),
+            3,
+            1_000,
             entries,
-            pending: vec![],
-        }
+        )
     }
     fn candidate(source_id: &str, appid: u32) -> SourceCandidate {
-        let rule = super::super::test_fixtures::default_rule(source_id);
-        let detail = entry("Game", "https://download.patch.moe/g.zip", Some(appid))
-            .details
-            .remove(0);
+        let rule = default_rule(source_id);
         let q = matching::query_context(&game(appid), &[], false, vec![]);
         super::super::identity::build_candidates_from_detail_with_options(
             &rule,
-            &detail,
+            &game_detail(appid),
             &[appid],
             &q,
             Some(super::super::identity::iso8601_utc(1_000)),
@@ -853,7 +848,7 @@ mod tests {
         let rev = reg.settings_revision();
         drop(reg);
 
-        let mut updated = builtins();
+        let mut updated = default_builtins();
         updated[0].rule.pages = vec!["https://www.patch.moe/updated".into()];
         let reg = SourceRegistry::load(SourceStore::open(temp.path()).unwrap(), updated).unwrap();
         assert_eq!(
@@ -883,14 +878,16 @@ mod tests {
         let t2 = tempfile::tempdir().unwrap();
         let mut r2 = registry_at(t2.path());
         let before = std::fs::read(r2.store().paths().settings()).unwrap();
-        assert_eq!(
-            r2.set_name("missing", "N").unwrap_err().to_string(),
-            "unknown_source"
-        );
-        assert_eq!(
-            r2.set_name("patchmoe", " \t\n ").unwrap_err().to_string(),
-            "invalid_source_name"
-        );
+        for (id, name, error) in [
+            ("missing", "N", "unknown_source"),
+            ("patchmoe", " \t\n ", "invalid_source_name"),
+        ] {
+            assert_eq!(
+                r2.set_name(id, name).unwrap_err().to_string(),
+                error,
+                "{id}"
+            );
+        }
         assert_eq!(
             std::fs::read(r2.store().paths().settings()).unwrap(),
             before
@@ -1000,11 +997,7 @@ mod tests {
             )
             .unwrap();
         reg.store()
-            .save_index(&index(vec![entry(
-                "Game",
-                "https://download.patch.moe/g.zip",
-                Some(42),
-            )]))
+            .save_index(&index(vec![game_entry(42)]))
             .unwrap();
         let list2 = registry_at(temp.path()).list_sources();
         let pm = list2.iter().find(|s| s.rule.id == "patchmoe").unwrap();
@@ -1031,7 +1024,7 @@ mod tests {
         let mut reg = registry_at(temp.path());
         reg.store()
             .save_index(&index(vec![
-                entry("Game", "https://download.patch.moe/g.zip", Some(42)),
+                game_entry(42),
                 SourceIndexEntry {
                     title: "Cat".into(),
                     aliases: vec![],

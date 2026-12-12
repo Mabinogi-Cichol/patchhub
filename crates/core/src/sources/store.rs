@@ -574,16 +574,10 @@ mod tests {
     use super::*;
     use crate::{
         installer::outcome::{CleanupErrorCode, CleanupStatus},
-        sources::validate,
+        sources::{builtin::default_builtins, test_fixtures::default_rule, validate},
     };
     use std::sync::Arc;
 
-    fn builtins() -> Vec<crate::sources::model::SourceRule> {
-        crate::sources::builtin::default_builtins()
-            .into_iter()
-            .map(|e| e.rule)
-            .collect()
-    }
     fn entry(title: &str, url: &str, appid: Option<u32>) -> super::super::model::SourceEntry {
         super::super::model::SourceEntry {
             title: title.into(),
@@ -613,10 +607,7 @@ mod tests {
                 && s.enabled.is_empty()
                 && s.games.is_empty()
         );
-        let rule = builtins()
-            .into_iter()
-            .find(|r| r.id == "kagura-cn")
-            .unwrap();
+        let rule = default_rule("kagura-cn");
         let bumped = store
             .update_settings(|st| {
                 st.enabled.insert("patchmoe".into(), false);
@@ -703,7 +694,7 @@ mod tests {
             store.settings().unwrap(),
             fs::read(store.paths().settings()).unwrap(),
         );
-        let mut rule = builtins().remove(0);
+        let mut rule = default_builtins().remove(0).rule;
         rule.id = "custom".into();
         rule.adapter = "lua".into();
         rule.script =
@@ -798,7 +789,7 @@ mod tests {
                 ("linked_source_state".into(), "linked_source_state".into())
             );
         }
-        let pm = builtins().into_iter().find(|r| r.id == "patchmoe").unwrap();
+        let pm = default_rule("patchmoe");
         assert_eq!(
             validate::validate_entries(
                 &pm,

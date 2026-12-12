@@ -80,9 +80,9 @@ fn ctx(fake: &Arc<FakeFetcher>) -> RequestContext {
     RequestContext::with_settings(Box::new(Arc::clone(fake)), Duration::ZERO)
 }
 
-fn resp(status: u16, html: &str, url: &str) -> FetchResponse {
+fn response(html: &str, url: &str) -> FetchResponse {
     FetchResponse {
-        status,
+        status: 200,
         body: html.as_bytes().to_vec(),
         final_url: url.into(),
         ..FetchResponse::default()
@@ -128,7 +128,7 @@ fn matching_deduplicates_instances_reuses_cache_and_preserves_candidates_on_fail
         ],
     );
     let fake = Arc::new(FakeFetcher::new());
-    fake.push(resp(200, &article("Game", &[42]), page));
+    fake.push(response(&article("Game", &[42]), page));
     let queries = ["instance-a", "instance-b"].map(|instance| GameQuery {
         instance_id: Some(instance.into()),
         ..game(42, "Game")
@@ -186,7 +186,7 @@ fn cancellation_keeps_only_finished_matches() {
         ],
     );
     let fake = Arc::new(FakeFetcher::new());
-    fake.push(resp(200, &article("Game A", &[42]), page));
+    fake.push(response(&article("Game A", &[42]), page));
     let cancel = Arc::new(AtomicBool::new(false));
     let err = match_games(
         &store,
@@ -221,8 +221,7 @@ fn exact_localized_titles_bind_base_and_dlc() {
     save_index(&store, &kr, vec![entry(bt, bp), entry(dt, dp)]);
     let fake = Arc::new(FakeFetcher::new());
     for (t, p, s) in [(bt, bp, "base"), (dt, dp, "plus")] {
-        fake.push(resp(
-            200,
+        fake.push(response(
             &article(t, &[]).replace(
                 "</p>",
                 &format!("</p><a href='https://kaguraserver.com/{s}.zip'>下载 Mirror 1</a>"),
@@ -278,13 +277,11 @@ fn fallback_upstream_only_fetches_published_publisher_pages() {
         let store = SourceStore::open(root.path()).unwrap();
         save_index(&store, &rules[0], vec![entry("Venus Blood Frontier", page)]);
         let fake = Arc::new(FakeFetcher::new());
-        fake.push(resp(
-            200,
+        fake.push(response(
             search,
             "https://hgamer.tw/zh-CN/search?q=VenusBlood+FRONTIER+International",
         ));
-        fake.push(resp(
-            200,
+        fake.push(response(
             &format!(
                 r#"<div data-patch-body><h1>VenusBlood FRONTIER International patch</h1>
             <a href="https://store.steampowered.com/app/1189440/Game/">Steam</a>
@@ -292,7 +289,7 @@ fn fallback_upstream_only_fetches_published_publisher_pages() {
             ),
             patch,
         ));
-        fake.push(resp(200, detail, page));
+        fake.push(response(detail, page));
         let found = run(
             &store,
             &rules,
@@ -301,8 +298,8 @@ fn fallback_upstream_only_fetches_published_publisher_pages() {
             &fake,
             200,
         );
-        assert_eq!(found[0].status, status);
-        assert_eq!(fake.call_count(), requests);
+        assert_eq!(found[0].status, status, "{upstream}");
+        assert_eq!(fake.call_count(), requests, "{upstream}");
         if status == GameMatchStatus::PublisherMatch {
             let candidate = &found[0].candidates[0];
             assert_eq!(candidate.match_basis, MatchBasis::VerifiedAlias);

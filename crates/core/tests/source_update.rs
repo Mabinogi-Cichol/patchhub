@@ -25,12 +25,11 @@ fn ctx(fake: &Arc<FakeFetcher>) -> RequestContext {
     RequestContext::with_settings(Box::new(Arc::clone(fake)), Duration::ZERO)
 }
 
-fn resp(status: u16, html: &str, url: &str, etag: Option<&str>) -> FetchResponse {
+fn response(html: &str, url: &str) -> FetchResponse {
     FetchResponse {
-        status,
+        status: 200,
         body: html.as_bytes().to_vec(),
         final_url: url.into(),
-        etag: etag.map(str::to_string),
         ..FetchResponse::default()
     }
 }
@@ -80,14 +79,13 @@ fn run_update(
 }
 
 fn push_patchmoe(fake: &FakeFetcher, html: &str, etag: Option<&str>) {
-    fake.push(resp(
-        200,
-        PATCHMOE_FORMS,
-        "https://www.patch.moe/?flag=1",
-        etag,
-    ));
-    fake.push(resp(200, html, "https://www.patch.moe/zh", None));
-    fake.push(resp(200, html, "https://www.patch.moe/en", None));
+    fake.push(FetchResponse {
+        etag: etag.map(str::to_owned),
+        ..response(PATCHMOE_FORMS, "https://www.patch.moe/?flag=1")
+    });
+    for url in ["https://www.patch.moe/zh", "https://www.patch.moe/en"] {
+        fake.push(response(html, url));
+    }
 }
 
 fn table_row(title: &str, slug: &str, appid: &str) -> String {
@@ -117,13 +115,8 @@ fn published_index_backfills_subscribed_apps_and_preserves_partial_work() {
             table_row("Second", &format!("second-{slug}"), "43"),
             table_row("Unsubscribed", "unsub", "44")
         );
-        fake.push(resp(200, &body, "https://example.com/list1", None));
-        fake.push(resp(
-            200,
-            "<table></table>",
-            "https://example.com/list2",
-            None,
-        ));
+        fake.push(response(&body, "https://example.com/list1"));
+        fake.push(response("<table></table>", "https://example.com/list2"));
     };
     let games = || {
         Ok([
@@ -144,43 +137,36 @@ fn published_index_backfills_subscribed_apps_and_preserves_partial_work() {
         .collect())
     };
     let cancel = Arc::new(AtomicBool::new(false));
+    let refresh = |emit: &mut dyn FnMut(SourceRefreshEvent<'_>)| {
+        update_source_with_matches(
+            &sources,
+            &id,
+            true,
+            &[],
+            &mut ctx(&fake),
+            &cancel,
+            games,
+            emit,
+        )
+        .unwrap()
+    };
 
     queue("v1");
-    let first = update_source_with_matches(
-        &sources,
-        &id,
-        true,
-        &[],
-        &mut ctx(&fake),
-        &cancel,
-        games,
-        |_| {},
-    )
-    .unwrap();
+    let first = refresh(&mut |_| {});
     assert_eq!(first.affected_appids, [42, 43]);
     assert!(sources.store().load_match(44).unwrap().is_none());
     let rev_43 = sources.store().load_match(43).unwrap().unwrap().sources[&id].index_revision;
 
     queue("v2");
     let mut pub_rev = None;
-    let partial = update_source_with_matches(
-        &sources,
-        &id,
-        true,
-        &[],
-        &mut ctx(&fake),
-        &cancel,
-        games,
-        |ev| match ev {
-            SourceRefreshEvent::Published(p) => pub_rev = Some(p.revision),
-            SourceRefreshEvent::Match(m) => {
-                assert_eq!(m.appid, 42);
-                cancel.store(true, Ordering::Relaxed);
-            }
-            SourceRefreshEvent::Progress { .. } => {}
-        },
-    )
-    .unwrap();
+    let partial = refresh(&mut |ev| match ev {
+        SourceRefreshEvent::Published(p) => pub_rev = Some(p.revision),
+        SourceRefreshEvent::Match(m) => {
+            assert_eq!(m.appid, 42);
+            cancel.store(true, Ordering::Relaxed);
+        }
+        SourceRefreshEvent::Progress { .. } => {}
+    });
     assert_eq!(
         (
             pub_rev,
@@ -219,7 +205,10 @@ fn patchmoe_conditional_refresh_preserves_published_entries_on_network_failure()
     let mut index = store.load_index("patchmoe").unwrap().unwrap();
     index.checked_at = 100;
     store.save_index(&index).unwrap();
-    fake.push(resp(304, "", "", None));
+    fake.push(FetchResponse {
+        status: 304,
+        ..FetchResponse::default()
+    });
     let cached = run_update(&store, &pm, false, &fake);
     assert_eq!(
         (cached.status.code.as_str(), cached.revision),
@@ -253,7 +242,7 @@ fn kagura_refresh_resumes_pending_page_after_failure_and_cancel() {
     let t1 = tempfile::tempdir().unwrap();
     let s1 = SourceStore::open(t1.path()).unwrap();
     let f_part = Arc::new(FakeFetcher::new());
-    f_part.push(resp(200, p1, "https://kagurafan.com/", None));
+    f_part.push(response(p1, "https://kagurafan.com/"));
     f_part.push_error("discovery_network_error");
     f_part.push_error("discovery_network_error");
     let o_part = run_update(&s1, &cn, true, &f_part);
@@ -297,7 +286,7 @@ fn kagura_refresh_resumes_pending_page_after_failure_and_cancel() {
     );
 
     let f_res = Arc::new(FakeFetcher::new());
-    f_res.push(resp(200, p2, "https://kagurafan.com/page/2/", None));
+    f_res.push(response(p2, "https://kagurafan.com/page/2/"));
     let o_res = run_update(&s1, &cn, true, &f_res);
     assert_eq!(
         (

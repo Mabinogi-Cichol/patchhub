@@ -535,11 +535,23 @@ mod tests {
             official_title_match: false,
         }
     }
-    fn desc() -> ScriptDescriptor {
-        ScriptDescriptor {
-            api_version: 1,
-            sha256: "a".repeat(64),
-        }
+    fn build_rule(
+        id: &str,
+        adapter: &str,
+        meta: &ScriptMeta,
+        role: SourceRole,
+    ) -> io::Result<(SourceRule, String)> {
+        build_rule_from_meta(
+            id.into(),
+            adapter.into(),
+            true,
+            meta,
+            role,
+            ScriptDescriptor {
+                api_version: 1,
+                sha256: "a".repeat(64),
+            },
+        )
     }
     fn entry() -> SourceEntry {
         SourceEntry {
@@ -563,15 +575,8 @@ mod tests {
             "https://sub.example.com/extra".into(),
             "https://other.example.com/".into(),
         ];
-        let (r, def_name) = build_rule_from_meta(
-            "sub-example-com".into(),
-            "lua".into(),
-            true,
-            &m,
-            SourceRole::Publisher,
-            desc(),
-        )
-        .unwrap();
+        let (r, def_name) =
+            build_rule("sub-example-com", "lua", &m, SourceRole::Publisher).unwrap();
         assert_eq!(
             (
                 r.role,
@@ -594,15 +599,7 @@ mod tests {
 
         let mut d = meta();
         d.download_hosts.clear();
-        let (r, _) = build_rule_from_meta(
-            "hgamer".into(),
-            "hgamer_html".into(),
-            true,
-            &d,
-            SourceRole::FallbackIndexer,
-            desc(),
-        )
-        .unwrap();
+        let (r, _) = build_rule("hgamer", "hgamer_html", &d, SourceRole::FallbackIndexer).unwrap();
         assert!(r.role == SourceRole::FallbackIndexer && !r.official_title_match);
 
         for (id, adp, role, mutator, err) in [
@@ -660,10 +657,9 @@ mod tests {
                 f(&mut m);
             }
             assert_eq!(
-                build_rule_from_meta(id.into(), adp.into(), true, &m, role, desc())
-                    .unwrap_err()
-                    .to_string(),
-                err
+                build_rule(id, adp, &m, role).unwrap_err().to_string(),
+                err,
+                "{id} ({adp}, {role:?}, {m:?})"
             );
         }
 
@@ -743,31 +739,18 @@ mod tests {
         }
         assert!(allowed_url("https://example.com/patch.zip#frag", &hosts, true).is_err());
 
-        for ok_nav in [
-            "https://mirror.example/page",
-            "https://mirror.example/page#x",
+        for (url, allowed) in [
+            ("https://mirror.example/page", true),
+            ("https://mirror.example/page#x", true),
+            ("http://mirror.example/page", false),
+            ("https://user@mirror.example/page", false),
+            ("https://10.0.0.1/page", false),
+            ("not a url", false),
         ] {
-            assert!(navigation_url(ok_nav).is_ok());
-        }
-        for bad_nav in [
-            "http://mirror.example/page",
-            "https://user@mirror.example/page",
-            "https://10.0.0.1/page",
-            "not a url",
-        ] {
-            assert!(navigation_url(bad_nav).is_err());
+            assert_eq!(navigation_url(url).is_ok(), allowed, "{url}");
         }
 
-        let rule = build_rule_from_meta(
-            "example".into(),
-            "lua".into(),
-            true,
-            &meta(),
-            SourceRole::Publisher,
-            desc(),
-        )
-        .unwrap()
-        .0;
+        let (rule, _) = build_rule("example", "lua", &meta(), SourceRole::Publisher).unwrap();
         assert_eq!(validate_entries(&rule, &[entry()]).unwrap().len(), 1);
         assert_eq!(
             validate_entries(&rule, &[]).unwrap_err().to_string(),

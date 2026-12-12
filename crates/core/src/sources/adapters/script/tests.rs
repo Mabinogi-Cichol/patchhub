@@ -2,9 +2,9 @@ use crate::{
     operation,
     sources::{
         adapters::script as runtime,
-        builtin::default_builtins,
         http::{FakeFetcher, FetchRequest, FetchResponse, Fetcher, RequestContext},
         model::{SourceDetail, SourceIndexEntry, SourceRule},
+        test_fixtures::{default_rule, read_request, redirect, response, Loopback},
     },
 };
 use mlua::{chunk::ChunkMode, HookTriggers, VmState};
@@ -68,20 +68,11 @@ fn invoke<T: DeserializeOwned>(
 }
 
 fn rule() -> SourceRule {
-    default_builtins()
-        .into_iter()
-        .find(|e| e.rule.id == "kagura-en")
-        .unwrap()
-        .rule
+    default_rule("kagura-en")
 }
 
 fn resp(html: &str, url: &str) -> FetchResponse {
-    FetchResponse {
-        status: 200,
-        body: html.as_bytes().to_vec(),
-        final_url: url.into(),
-        ..Default::default()
-    }
+    response(200, html.as_bytes(), url)
 }
 
 fn ctx(fake: &Arc<FakeFetcher>) -> RequestContext {
@@ -313,11 +304,7 @@ fn malformed_values_css_and_script_errors_are_explicit() {
 fn network_policy_and_real_transport_cookies() {
     let fake = Arc::new(FakeFetcher::new());
     fake.push(resp("form", "https://www.kaguragames.com/"));
-    fake.push(FetchResponse {
-        status: 302,
-        location: Some("/done".into()),
-        ..Default::default()
-    });
+    fake.push(redirect("/done", ""));
     fake.push(resp("完成", "https://www.kaguragames.com/done"));
     let res = run_lua(r#"return {run=function(ctx)
         assert(ctx.get('https://www.kaguragames.com/').text == 'form')
@@ -344,11 +331,7 @@ fn network_policy_and_real_transport_cookies() {
     .to_string()
     .contains("invalid_discovery_url"));
     assert_eq!(fake2.call_count(), 0);
-    fake2.push(FetchResponse {
-        status: 302,
-        location: Some("https://example.com/".into()),
-        ..Default::default()
-    });
+    fake2.push(redirect("https://example.com/", ""));
     assert!(
         run_lua(
             "return {run=function(ctx) return ctx.get('https://www.kaguragames.com/') end}",
@@ -359,39 +342,16 @@ fn network_policy_and_real_transport_cookies() {
             && fake2.call_count() == 1
     );
 
-    use std::{
-        io::{BufRead, BufReader, Read, Write},
-        net::TcpListener,
-    };
-    struct Loopback(crate::sources::http::ReqwestFetcher, String);
-    impl Fetcher for Loopback {
-        fn fetch(&self, req: &FetchRequest) -> std::io::Result<FetchResponse> {
-            let mut local = req.clone();
-            local.url.clone_from(&self.1);
-            self.0.fetch(&local)
-        }
-    }
+    use std::{io::Write, net::TcpListener};
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());
     let server = std::thread::spawn(move || {
         ["HTTP/1.1 200 OK\r\nSet-Cookie: lang=zh; Path=/\r\nContent-Length: 4\r\nConnection: close\r\n\r\nform",
          "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"].into_iter().map(|r| {
             let (mut sock, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(&mut sock);
-            let (mut hdrs, mut len) = (String::new(), 0);
-            loop {
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                if line == "\r\n" { break; }
-                if let Some((n, v)) = line.split_once(':') {
-                    if n.eq_ignore_ascii_case("content-length") { len = v.trim().parse().unwrap(); }
-                }
-                hdrs.push_str(&line.to_ascii_lowercase());
-            }
-            let mut body = vec![0; len];
-            reader.read_exact(&mut body).unwrap();
+            let request = read_request(&mut sock, true);
             sock.write_all(r.as_bytes()).unwrap();
-            (hdrs, body)
+            request
         }).collect::<Vec<_>>()
     });
     let mut c = RequestContext::with_settings(

@@ -98,10 +98,9 @@ fn projection_is_instance_scoped_readonly_and_uses_frozen_sources() {
         related_dlc: vec![],
         instance_id: Some(game.instance_id.clone()),
     };
+    let queries = std::slice::from_ref(&query);
     let now = sources::Clock::now_unix(&sources::SystemClock);
-    let source = SourceSnapshot::load(&state, &[query], now)
-        .unwrap()
-        .unwrap();
+    let source = SourceSnapshot::load(&state, queries, now).unwrap().unwrap();
     let tx = TransactionSnapshot::load_ro(&state, &steam).unwrap();
     let caps = HostCapabilities::default();
     let cancel = AtomicBool::new(false);
@@ -161,19 +160,7 @@ fn projection_is_instance_scoped_readonly_and_uses_frozen_sources() {
             .automatic
             .available
     );
-    let refreshed = SourceSnapshot::load(
-        &state,
-        &[sources::GameQuery {
-            appid: 42,
-            name: "Test".into(),
-            localized_name: None,
-            related_dlc: vec![],
-            instance_id: Some(game.instance_id.clone()),
-        }],
-        now,
-    )
-    .unwrap()
-    .unwrap();
+    let refreshed = SourceSnapshot::load(&state, queries, now).unwrap().unwrap();
     let changed = ProjectionInputs {
         sources: Some(&refreshed),
         ..input

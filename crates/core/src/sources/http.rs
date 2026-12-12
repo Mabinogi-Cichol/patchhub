@@ -642,6 +642,7 @@ fn sniff_meta_charset(body: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sources::test_fixtures::{read_request, redirect, response, Loopback};
     use std::sync::atomic::{AtomicBool, Ordering};
 
     fn fake() -> Arc<FakeFetcher> {
@@ -651,12 +652,7 @@ mod tests {
         vec!["example.com".into()]
     }
     fn ok(status: u16, body: &[u8]) -> FetchResponse {
-        FetchResponse {
-            status,
-            body: body.to_vec(),
-            final_url: "https://example.com/".into(),
-            ..Default::default()
-        }
+        response(status, body, "https://example.com/")
     }
     fn ctx(f: &Arc<FakeFetcher>, interval: Duration) -> RequestContext {
         RequestContext::with_settings(Box::new(Arc::clone(f)), interval)
@@ -681,29 +677,6 @@ mod tests {
             .unwrap();
         f
     }
-    fn read_req(sock: &mut std::net::TcpStream, read_body: bool) -> (String, Vec<u8>) {
-        use std::io::{BufRead, BufReader, Read};
-        let (mut r, mut hdrs, mut len) = (BufReader::new(sock), String::new(), 0);
-        loop {
-            let mut line = String::new();
-            assert!(r.read_line(&mut line).unwrap() > 0);
-            if line == "\r\n" {
-                break;
-            }
-            if let Some((n, v)) = line.split_once(':') {
-                if n.eq_ignore_ascii_case("content-length") {
-                    len = v.trim().parse().unwrap();
-                }
-            }
-            hdrs.push_str(&line.to_ascii_lowercase());
-        }
-        let mut body = vec![0; if read_body { len } else { 0 }];
-        if read_body {
-            r.read_exact(&mut body).unwrap();
-        }
-        (hdrs, body)
-    }
-
     #[test]
     fn fetch_cache_throttle_retry_and_conditional() {
         let f = fake();
@@ -813,9 +786,7 @@ mod tests {
             ("https://other.example/next", "invalid_discovery_url"),
         ] {
             let f = fake();
-            let mut r = ok(302, b"");
-            r.location = Some(loc.into());
-            f.push(r);
+            f.push(redirect(loc, "https://example.com/"));
             f.push(ok(200, b"no"));
             assert_eq!(
                 ctx(&f, Duration::ZERO)
@@ -827,9 +798,7 @@ mod tests {
             assert_eq!(f.call_count(), 1);
         }
         let f = fake();
-        let mut r = ok(302, b"");
-        r.location = Some("https://example.com/next".into());
-        f.push(r);
+        f.push(redirect("https://example.com/next", "https://example.com/"));
         f.push(ok(200, b"final"));
         assert_eq!(
             ctx(&f, Duration::ZERO)
@@ -841,9 +810,10 @@ mod tests {
         assert_eq!(f.call_count(), 2);
 
         let f = fake();
-        let mut r = ok(302, b"");
-        r.location = Some("https://example.com/after".into());
-        f.push(r);
+        f.push(redirect(
+            "https://example.com/after",
+            "https://example.com/",
+        ));
         f.push(ok(200, b"done"));
         ctx(&f, Duration::ZERO)
             .fetch_form(
@@ -946,18 +916,14 @@ mod tests {
             .is_err()
                 && f.call_count() == 0
         );
-        assert!(crate::operation::run(
-            Arc::new(AtomicBool::new(true)),
-            |_| {},
-            crate::operation::check
-        )
-        .is_err());
-        assert!(crate::operation::run(
-            Arc::new(AtomicBool::new(false)),
-            |_| {},
-            crate::operation::check
-        )
-        .is_ok());
+        for cancelled in [true, false] {
+            let result = crate::operation::run(
+                Arc::new(AtomicBool::new(cancelled)),
+                |_| {},
+                crate::operation::check,
+            );
+            assert_eq!(result.is_err(), cancelled, "cancelled={cancelled}");
+        }
     }
 
     #[test]
@@ -972,7 +938,7 @@ mod tests {
              "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
              "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"].into_iter().map(|r| {
                 let (mut s, _) = l.accept().unwrap();
-                let (h, _) = read_req(&mut s, false);
+                let (h, _) = read_request(&mut s, false);
                 s.write_all(r.as_bytes()).unwrap();
                 h
             }).collect::<Vec<_>>()
@@ -997,19 +963,11 @@ mod tests {
         );
 
         // Form roundtrip
-        struct Loopback(ReqwestFetcher, String);
-        impl Fetcher for Loopback {
-            fn fetch(&self, req: &FetchRequest) -> Result<FetchResponse> {
-                let mut r = req.clone();
-                r.url.clone_from(&self.1);
-                self.0.fetch(&r)
-            }
-        }
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/", l.local_addr().unwrap());
         let srv = std::thread::spawn(move || {
             let (mut s, _) = l.accept().unwrap();
-            let (_, body) = read_req(&mut s, true);
+            let (_, body) = read_request(&mut s, true);
             s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                 .unwrap();
             url::form_urlencoded::parse(&body)
@@ -1033,7 +991,7 @@ mod tests {
             let cf = Arc::clone(&flag);
             let srv = std::thread::spawn(move || {
                 let (mut s, _) = l.accept().unwrap();
-                read_req(&mut s, false);
+                read_request(&mut s, false);
                 if send_hdrs {
                     s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npart")
                         .unwrap();
@@ -1058,7 +1016,7 @@ mod tests {
         let url = format!("http://{}/", l.local_addr().unwrap());
         let srv = std::thread::spawn(move || {
             let (mut s, _) = l.accept().unwrap();
-            read_req(&mut s, false);
+            read_request(&mut s, false);
             write!(
                 s,
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
