@@ -1,7 +1,28 @@
-//! Static Setup Factory member reader and streaming decoder.
-//! File table framing derived from CybercentreCanada/sfextract
-//! 21f5c5595a70e9284fff83476c0e307d5b92f573 (licenses/sfextract-MIT.txt).
-use crate::{require, Error, Result};
+//! Static Setup Factory member parsing and streaming decoder. No scripts or installer code are executed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Error(pub String);
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Error {}
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Self {
+        Self(format!("io_error:{e}"))
+    }
+}
+pub type Result<T> = std::result::Result<T, Error>;
+pub fn require(ok: bool, code: &str) -> Result<()> {
+    if ok {
+        Ok(())
+    } else {
+        Err(Error(code.to_owned()))
+    }
+}
+// Static Setup Factory member reader and streaming decoder.
+// File table framing derived from CybercentreCanada/sfextract
+// 21f5c5595a70e9284fff83476c0e307d5b92f573 (licenses/sfextract-MIT.txt).
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{Cursor, Read, Write};

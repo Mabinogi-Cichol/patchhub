@@ -7,15 +7,14 @@ from project_version import project_version
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / '.artifacts'
 INSTALLER_FILES = (
-    ('crates/installer-format/Cargo.toml', None, 'format-manifest'),
-    ('crates/installer-worker/Cargo.toml', None, 'worker-manifest'),
+    ('crates/core/Cargo.toml', None, 'core-manifest'),
     ('LICENSE', 'LICENSE', 'project-license'),
     ('scripts/licenses/sfextract-MIT.txt', 'licenses/sfextract-MIT.txt', 'reference-license'),
 )
 SCRIPT_LICENSES = ('Lua-5.4-LICENSE.txt', 'mlua-MIT.txt')
 SFEXTRACT_COMMIT = '21f5c5595a70e9284fff83476c0e307d5b92f573'
 PRODUCTION_BACKEND = {'bridge.py', 'source_service.py', 'source_browser.py', 'tasks.py', 'plugin_settings.py', 'state_host.py', 'protocol.py', 'protocol_validation.py', 'app_update.py', 'install-decky.py', 'remote_server.py'}
-WIN_REQUIRED = ('patchhub.exe', 'patchhub-core.exe', 'patchhub-worker.exe', 'flutter_windows.dll', 'msvcp140.dll', 'vcruntime140.dll',
+WIN_REQUIRED = ('patchhub.exe', 'patchhub-core.exe', 'flutter_windows.dll', 'msvcp140.dll', 'vcruntime140.dll',
                 'vcruntime140_1.dll', 'url_launcher_windows_plugin.dll', 'window_manager_plugin.dll', 'screen_retriever_windows_plugin.dll',
                 'webview_flutter_windows_plugin.dll', 'WebView2Loader.dll', 'data/icudtl.dat', 'data/app.so',
                 'data/flutter_assets/AssetManifest.bin', 'data/flutter_assets/NOTICES.Z', 'resources/licenses/Flutter-LICENSE', 'resources/licenses/Dart-LICENSE')
@@ -65,7 +64,7 @@ def validate_decky(plugin):
     if rt.get('protocol_version') != 5 or rt.get('worker_protocol') != 1:
         raise ValueError('Rebuild Decky plugin: invalid runtime manifest')
     files = rt.get('files', [])
-    if {i.get('path') for i in files} != {'bin/patchhub-core', 'bin/patchhub-worker'} or len(files) != 2:
+    if {i.get('path') for i in files} != {'bin/patchhub-core'} or len(files) != 1:
         raise ValueError('Rebuild Decky plugin: incomplete runtime manifest')
     for i in files:
         data = (plugin / i['path']).read_bytes()
@@ -104,7 +103,7 @@ def main():
     if platform in ('all', 'decky'):
         if not plugin.is_dir(): raise FileNotFoundError('Build apps/decky package:plugin first')
         validate_decky(plugin)
-    decky = [(f, 'patchhub/' + f.relative_to(plugin).as_posix(), f.relative_to(plugin).as_posix() in ('bin/patchhub-core', 'bin/patchhub-worker'))
+    decky = [(f, 'patchhub/' + f.relative_to(plugin).as_posix(), f.relative_to(plugin).as_posix() == 'bin/patchhub-core')
              for f in sorted(plugin.rglob('*')) if f.is_file()] + [(sbom, 'patchhub/' + sbom.name, False)]
     props = validate_sbom(sbom, plugin, platform in ('all', 'decky'))
     selected = []

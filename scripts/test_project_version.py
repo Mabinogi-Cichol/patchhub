@@ -79,7 +79,7 @@ class ProjectVersionTests(unittest.TestCase):
             t = self.root / rel; t.parent.mkdir(parents=True, exist_ok=True); shutil.copyfile(versions.ROOT / rel, t)
         for rel in ('LICENSE', 'packages/contracts/generated/v5.schema.json', 'packages/contracts/generated/protocol.py',
                     'apps/remote-web/dist/licenses.md', 'apps/remote-web/dist/index.html', 'apps/remote-web/dist/app.js', 'apps/remote-web/dist/style.css',
-                    'target/release/patchhub-core.exe', 'target/release/patchhub-worker.exe', 'scripts/install-decky.py'):
+                    'target/release/patchhub-core.exe', 'scripts/install-decky.py'):
             t = self.root / rel; t.parent.mkdir(parents=True, exist_ok=True); t.write_text('fixture', encoding='utf-8')
         (self.root / 'apps/windows-flutter/assets').mkdir()
         sdk = self.root / 'fake sdk'; (sdk / 'bin/cache/dart-sdk').mkdir(parents=True)
@@ -100,11 +100,11 @@ class ProjectVersionTests(unittest.TestCase):
         for rel in ('main.py', 'plugin.json', 'README.md', 'dist/index.js', 'backend/bridge.py', 'backend/source_service.py', 'backend/source_browser.py',
                     'backend/tasks.py', 'backend/plugin_settings.py', 'backend/state_host.py', 'backend/protocol_validation.py', 'backend/app_update.py', 'backend/remote_server.py'):
             t = app / rel; t.parent.mkdir(parents=True, exist_ok=True); t.write_text('fixture', encoding='utf-8')
-        for n in ('patchhub-core', 'patchhub-worker'):
+        for n in ('patchhub-core',):
             t = self.root / 'target/linux/release' / n; t.parent.mkdir(parents=True, exist_ok=True); t.write_bytes(b'\x7fELFfixture')
         (app / 'plugin-output').mkdir(); (app / 'plugin-output/package.json').write_text('{"version":"0.0.1"}', encoding='utf-8')
         self.bump('9.8.8')
         r2 = subprocess.run(['node', str(app / 'scripts/package-plugin.mjs')], capture_output=True, text=True)
         self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
         self.assertEqual(json.loads((app / 'plugin-output/package.json').read_text())['version'], '9.8.8')
-        self.assertEqual({p.name for p in (app / 'plugin-output/bin').iterdir()}, {'patchhub-core', 'patchhub-worker', 'runtime.json'})
+        self.assertEqual({p.name for p in (app / 'plugin-output/bin').iterdir()}, {'patchhub-core', 'runtime.json'})

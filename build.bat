@@ -92,7 +92,7 @@ if errorlevel 1 goto build_failed
 
 echo [3/6] Building the Windows CLI and worker with Cargo.lock...
 set "STEP=cargo build --release -p patchhub-cli --locked"
-call cargo build --release --locked -p patchhub-cli -p patchhub-installer-worker --bin patchhub-core --bin patchhub-worker
+call cargo build --release --locked -p patchhub-cli --bin patchhub-core
 if errorlevel 1 goto build_failed
 
 echo [4/6] Checking and building the Flutter application...

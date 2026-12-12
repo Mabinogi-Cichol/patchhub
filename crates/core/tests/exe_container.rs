@@ -1,4 +1,4 @@
-use patchhub_installer_format::archive::*;
+use patchhub_core::installer::exe_format::*;
 
 fn crc(data: &[u8]) -> u32 {
     let mut n = !0u32;
@@ -169,7 +169,7 @@ fn sample(records: &[(Vec<u8>, Vec<u8>)], version: &str, certificate: bool) -> V
     }
     out
 }
-fn rejects<T>(result: patchhub_installer_format::Result<T>, code: &str) {
+fn rejects<T>(result: patchhub_core::installer::exe_format::Result<T>, code: &str) {
     assert_eq!(result.err().unwrap().0, code);
 }
 

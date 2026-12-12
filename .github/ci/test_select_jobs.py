@@ -31,7 +31,7 @@ class SelectionTests(unittest.TestCase):
             ("crates/core/resources/ai-source-prompt.md", JOBS),
             ("crates/contract-gen/src/main.rs", JOBS),
             ("crates/protocol/src/fixtures.rs", JOBS),
-            ("crates/installer-worker/src/main.rs", JOBS),
+            ("crates/core/src/installer/exe_format.rs", JOBS),
             ("packages/contracts/fixtures/v5/cases.json", JOBS),
             ("Cargo.lock", JOBS),
             ("rust-toolchain.toml", JOBS),

@@ -34,7 +34,7 @@ class Probe{static int Main(string[] args){
         for d in (self.target, self.bundle, self.work): d.mkdir()
         for r, ver in ((self.target, '0.3.0'), (self.bundle, '0.4.0')):
             shutil.copyfile(self.executable, r / 'patchhub.exe')
-            (r / 'patchhub-core.exe').write_text(ver); (r / 'patchhub-worker.exe').write_text(ver)
+            (r / 'patchhub-core.exe').write_text(ver)
         (self.target / 'obsolete.dll').write_text('old'); (self.bundle / 'added.dll').write_text('new')
         prepare(self.target, '0.3.0'); (self.target / 'user.txt').write_text('preserve')
 

@@ -10,7 +10,7 @@ pub mod acquire;
 pub mod backup;
 pub mod cache;
 mod cache_lock;
-mod direct;
+pub mod exe_format;
 pub mod exe_orchestrator;
 pub mod exe_resolve;
 pub mod facts;
@@ -50,8 +50,6 @@ pub type Result<T> = std::io::Result<T>;
 pub fn invalid(code: impl Into<String>) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidData, code.into())
 }
-
-pub use patchhub_installer_worker::production::WorkerRuntime;
 
 /// The trusted Linux host must launch the whole core under its chosen non-root user.
 pub fn host_identity_blocker() -> Option<&'static str> {

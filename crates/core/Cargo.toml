@@ -6,7 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-patchhub-installer-worker = { path = "../installer-worker" }
+lzma-rust2 = { version = "0.21", default-features = false, features = ["std"] }
+quick-xml = "0.38"
+memmap2 = "0.9"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

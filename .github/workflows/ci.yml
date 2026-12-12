@@ -75,7 +75,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: cargo build --release --locked -p patchhub-cli -p patchhub-installer-worker --bin patchhub-core --bin patchhub-worker
+      - run: cargo build --release --locked -p patchhub-cli --bin patchhub-core
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.47.7'
@@ -188,7 +188,7 @@ jobs:
           python-version: '3.12'
       - run: npm ci
       - run: npm run typecheck
-      - run: cargo build --release --locked -p patchhub-cli -p patchhub-installer-worker --bin patchhub-core --bin patchhub-worker
+      - run: cargo build --release --locked -p patchhub-cli --bin patchhub-core
       - name: Check Decky protocol and real Core RPC
         working-directory: apps/decky/backend
         run: python -m unittest -v test_bridge.GeneratedContractTests test_bridge.BridgeIntegrationTests.test_real_core_v5_scan_and_error

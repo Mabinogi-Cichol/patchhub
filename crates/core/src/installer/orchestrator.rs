@@ -13,7 +13,6 @@ use crate::catalog::FileMapping;
 use crate::install::{self, InstallOperation, Transaction};
 use crate::operation;
 use crate::steam::GameInstall;
-use patchhub_installer_worker::production::WorkerRuntime;
 use std::fmt;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -320,9 +319,9 @@ pub(crate) fn record_extraction_terminal(
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum ArchiveKind<'a> {
+pub(crate) enum ArchiveKind {
     Zip,
-    Exe(&'a WorkerRuntime),
+    Exe,
 }
 
 pub(crate) struct ArchiveInstallInputs<'a> {
@@ -332,18 +331,18 @@ pub(crate) struct ArchiveInstallInputs<'a> {
     pub request_id: &'a str,
 }
 
-fn cancellation_code(deps: &ZipInstallDeps<'_>, kind: ArchiveKind<'_>) -> Option<&'static str> {
+fn cancellation_code(deps: &ZipInstallDeps<'_>, kind: ArchiveKind) -> Option<&'static str> {
     match kind {
         ArchiveKind::Zip => (deps.cancel_reason)()
             .map(CancellationCause::code)
             .or_else(|| deps.cancel.load(Ordering::Relaxed).then_some("cancelled")),
-        ArchiveKind::Exe(_) => (deps.cancel.load(Ordering::Acquire)
+        ArchiveKind::Exe => (deps.cancel.load(Ordering::Acquire)
             || (deps.cancel_reason)().is_some())
         .then_some("cancelled"),
     }
 }
 
-pub(crate) fn boundary(deps: &ZipInstallDeps<'_>, kind: ArchiveKind<'_>) -> ZipTaskResult<()> {
+pub(crate) fn boundary(deps: &ZipInstallDeps<'_>, kind: ArchiveKind) -> ZipTaskResult<()> {
     if let Some(code) = cancellation_code(deps, kind) {
         return Err(ZipTaskError::code(code));
     }
@@ -360,7 +359,7 @@ pub(crate) fn execute_archive(
     inputs: ArchiveInstallInputs<'_>,
     deps: ZipInstallDeps<'_>,
     acquired: Option<acquire::AcquiredArchive>,
-    kind: ArchiveKind<'_>,
+    kind: ArchiveKind,
 ) -> ZipTaskResult<super::InstallExecution> {
     let ArchiveInstallInputs {
         game,
@@ -399,7 +398,7 @@ pub(crate) fn execute_archive(
             };
             let acquire = match kind {
                 ArchiveKind::Zip => acquire::acquire_with,
-                ArchiveKind::Exe(_) => acquire::acquire_exe_with,
+                ArchiveKind::Exe => acquire::acquire_exe_with,
             };
             acquire(deps.transport, &request, deps.paths, deps.cancel, |_, _| {})
                 .map_err(map_download_error)?
@@ -411,8 +410,8 @@ pub(crate) fn execute_archive(
     // Keep the game's write lock until the terminal request record is saved.
     let (_plan, mut transaction, content) = match kind {
         ArchiveKind::Zip => extract_zip(&inputs, &deps, &binding, acquired, warnings),
-        ArchiveKind::Exe(runtime) => {
-            exe_orchestrator::extract_exe(&inputs, &deps, &binding, acquired, warnings, runtime)
+        ArchiveKind::Exe => {
+            exe_orchestrator::extract_exe(&inputs, &deps, &binding, acquired, warnings)
         }
     }?;
     operation::stage("cleanup", None, None);
@@ -485,7 +484,7 @@ pub(crate) fn finish_extraction(
     outcome: ZipTaskResult<Vec<(String, String)>>,
     wrote: bool,
     deps: &ZipInstallDeps<'_>,
-    kind: ArchiveKind<'_>,
+    kind: ArchiveKind,
 ) -> ZipTaskResult<Transaction> {
     match outcome {
         Ok(installed) => install::commit_direct_at(plan, &installed).map_err(map_plan_error),

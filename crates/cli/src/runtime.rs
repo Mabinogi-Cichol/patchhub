@@ -121,22 +121,6 @@ fn capabilities() -> Value {
     })
 }
 
-/// The bundled worker next to the running host executable. Only the trusted
-/// host fixes the executable location; RPC cannot set it.
-fn bundled_worker() -> Option<PathBuf> {
-    let host = std::env::current_exe().ok()?;
-    Some(host.parent()?.join(if cfg!(windows) {
-        "patchhub-worker.exe"
-    } else {
-        "patchhub-worker"
-    }))
-}
-
-fn worker_runtime() -> Result<patchhub_core::installer::WorkerRuntime, DomainError> {
-    let worker = bundled_worker().ok_or_else(|| DomainError::code("bundled_worker_missing"))?;
-    installer::WorkerRuntime::new(worker).map_err(|e| failed("worker_start_failed", e.to_string()))
-}
-
 /// Preserve exact machine codes. Only established diagnostic prefixes are split;
 /// free-form OS/database text remains detail and can never become a wire code.
 fn err(error: impl std::fmt::Display) -> DomainError {
@@ -250,15 +234,6 @@ fn validate_state_boundary(
 pub fn execute(params: &RequestParams, request_id: &str) -> Result<Value, DomainError> {
     let cancel = Arc::new(AtomicBool::new(false));
     execute_controlled(params, request_id, &cancel)
-}
-
-pub fn failed(code: impl Into<String>, detail: impl Into<String>) -> DomainError {
-    let detail = detail.into();
-    if detail.is_empty() {
-        DomainError::code(code)
-    } else {
-        DomainError::new(code, detail)
-    }
 }
 
 /// Executes one method with the task control channel available to
@@ -968,21 +943,6 @@ fn install_patch(
     let state = state(&params.host)?;
     let host = ValidatedHostContext::new(&state, &params.host.roots, params.host.platform)?;
     let transport = installer::https_transport().map_err(err)?;
-    let runtime_result = if matches!(
-        target,
-        InstallTarget::PublisherExeSelection { .. }
-            | InstallTarget::ManualDownload { .. }
-            | InstallTarget::LocalArchive {
-                input: LocalArchiveInput {
-                    format: LocalArchiveFormat::Exe,
-                    ..
-                }
-            }
-    ) {
-        Some(worker_runtime())
-    } else {
-        None
-    };
     let lease = HostLease { cancel };
     let result = installer::service::install(
         InstallRequest {
@@ -995,24 +955,10 @@ fn install_patch(
         InstallerDeps {
             host: &host,
             transport: transport.as_ref(),
-            worker: runtime_result
-                .as_ref()
-                .and_then(|result| result.as_ref().ok()),
             control: &lease,
             emit: &mut |_| {},
         },
-    )
-    .map_err(|error| {
-        if error.code == "bundled_worker_missing" {
-            runtime_result
-                .as_ref()
-                .and_then(|result| result.as_ref().err())
-                .cloned()
-                .unwrap_or(error)
-        } else {
-            error
-        }
-    })?;
+    )?;
     value(result)
 }
 

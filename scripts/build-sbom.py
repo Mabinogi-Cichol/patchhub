@@ -50,10 +50,10 @@ if args.flutter_deps:
 
 ri = component('generic', 'patchhub-rust-installer', '1', 'MIT')
 ri['properties'] = [
-    {'name': 'patchhub:implementation', 'value': 'Rust SF9 format library and direct parser worker; Python developer oracles are not bundled.'},
+    {'name': 'patchhub:implementation', 'value': 'In-process Rust SF9 format library and direct extractor inside patchhub-core; Python developer oracles are not bundled.'},
     {'name': 'patchhub:reference-commit', 'value': '21f5c5595a70e9284fff83476c0e307d5b92f573'},
 ]
-for src, dst, pre in (('crates/installer-format/Cargo.toml', None, 'format-manifest'), ('crates/installer-worker/Cargo.toml', None, 'worker-manifest'),
+for src, dst, pre in (('crates/core/Cargo.toml', None, 'core-manifest'),
                       ('LICENSE', 'LICENSE', 'project-license'), ('scripts/licenses/sfextract-MIT.txt', 'licenses/sfextract-MIT.txt', 'reference-license')):
     ri['properties'].extend([{'name': f'patchhub:{pre}-source', 'value': src}, {'name': f'patchhub:{pre}-sha256', 'value': _sha(root / src)}])
     if dst: ri['properties'].append({'name': f'patchhub:{pre}-path', 'value': dst})

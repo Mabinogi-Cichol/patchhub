@@ -21,11 +21,11 @@ function Read-Manifest($Root) {
     if ($m.schema -ne 1 -or $m.version -notmatch '^\d+\.\d+\.\d+([+-].+)?$') { throw 'Invalid update manifest' }
     $seen = @{}
     foreach ($n in $m.files) { $null = Safe-Path $Root $n; if ($seen.ContainsKey($n)) { throw "Duplicate managed path: $n" }; $seen[$n] = $true }
-    foreach ($req in @('patchhub.exe','patchhub-core.exe','patchhub-worker.exe','windows-update.ps1','update-manifest.json')) { if (-not $seen.ContainsKey($req)) { throw "Missing managed file: $req" } }
+    foreach ($req in @('patchhub.exe','patchhub-core.exe','windows-update.ps1','update-manifest.json')) { if (-not $seen.ContainsKey($req)) { throw "Missing managed file: $req" } }
     return $m
 }
 function Assert-Idle([switch]$Preparing) {
-    $names = if ($Preparing) { @('patchhub') } else { @('patchhub','patchhub-core','patchhub-worker') }
+    $names = if ($Preparing) { @('patchhub') } else { @('patchhub','patchhub-core') }
     foreach ($p in Get-Process -Name $names -ErrorAction SilentlyContinue) {
         if ($Preparing -and $p.Id -eq $ParentId) { continue }
         if ($p.Path -and [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($p.Path)).Equals($taskTarget, [StringComparison]::OrdinalIgnoreCase)) { throw "Application still running in target directory: $($p.ProcessName) (PID $($p.Id)). Close other PatchHub windows and retry." }

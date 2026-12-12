@@ -48,7 +48,7 @@ def clean_orphan_uploads(state_dir):
     if not leftovers: return True
     for proc in Path("/proc").glob("[0-9]*/comm"):
         try:
-            if proc.read_bytes().strip() in (b"patchhub-core", b"patchhub-worker"): return False
+            if proc.read_bytes().strip() == b"patchhub-core": return False
         except (FileNotFoundError, ProcessLookupError): continue
     for p in leftovers: p.unlink(missing_ok=True)
     return True

@@ -1,4 +1,4 @@
-"""Decky host for the bundled protocol-v5 Rust installer and patchhub-worker."""
+"""Decky host for the bundled protocol-v5 Rust core."""
 from functools import wraps
 from pathlib import Path
 import asyncio, logging, os, sys, uuid

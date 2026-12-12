@@ -6,7 +6,7 @@
 
 root Loader 启动时按可信用户目录降权运行整个 CLI。当前来源配置继续使用 sources/rust-v1，任务历史使用 host-v3；旧 Python 来源、任务和安装日志不会作为当前运行时输入。切换前必须通过旧插件完成事务收尾并保留完整备份。安装按钮使用覆盖安装语义，只写入本次配方目标；已有补丁或旧保护文件不会阻止安装，执行中的事务仍需先完成恢复。
 
-生产包固定包含 bin/patchhub-core、bin/patchhub-worker、协议与哈希清单、签名目录、许可及 SBOM，不包含旧 Python SF、publisher/exe 或引擎切换实现。受支持的 EXE 只由 Rust 核心在 worker 沙箱中静态分析和流式提取；不能把任意 EXE 当作游戏安装程序运行。
+生产包固定包含 bin/patchhub-core、协议与哈希清单、签名目录、许可及 SBOM，不包含旧 Python SF、publisher/exe 或引擎切换实现。受支持的 EXE 只由 Rust 核心静态分析和流式提取；不能把任意 EXE 当作游戏安装程序运行。
 
 仓库根目录执行 npm ci、npm run typecheck、npm run test -w apps/decky；在 Linux/WSL 执行 sh scripts/build-linux.sh，再执行 npm run package:plugin -w apps/decky。生成当前依赖元数据后运行 python scripts/build-sbom.py .artifacts/cargo-metadata.json 与 python scripts/package-artifacts.py --platform decky。完整包通过 Loader 正式 ZIP 安装，不能裸替换后手工结束后端进程。
 

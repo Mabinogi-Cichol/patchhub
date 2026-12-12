@@ -59,7 +59,6 @@ fn invoke(host: &ValidatedHostContext, id: &str) -> DomainError {
         InstallerDeps {
             host,
             transport: &Offline,
-            worker: None,
             control: &Lease,
             emit: &mut emit,
         },
@@ -219,7 +218,6 @@ fn ids_context_rescan_recovery_and_download_cancel_boundaries() {
             InstallerDeps {
                 host: &host,
                 transport: &DownloadFailure(t_code),
-                worker: None,
                 control: &Lease,
                 emit: &mut emit,
             },
@@ -301,7 +299,6 @@ fn isolated_zip_install_commits_and_is_visible_in_projection() {
         InstallerDeps {
             host: &host,
             transport: &Offline,
-            worker: None,
             control: &Lease,
             emit: &mut |_| {},
         },

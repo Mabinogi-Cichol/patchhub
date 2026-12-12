@@ -4,7 +4,7 @@ use super::{
         CancellationCause, CleanupErrorCode, CleanupFailure, CleanupResult, CleanupStatus,
         InstallerOutcome,
     },
-    InstallerPaths, Transport, WorkerRuntime,
+    InstallerPaths, Transport,
 };
 use crate::{
     catalog::Platform,
@@ -228,7 +228,6 @@ pub trait TaskLease: Sync {
 pub struct InstallerDeps<'a> {
     pub host: &'a ValidatedHostContext,
     pub transport: &'a dyn Transport,
-    pub worker: Option<&'a WorkerRuntime>,
     pub control: &'a dyn TaskLease,
     pub emit: &'a mut dyn FnMut(operation::Progress),
 }
@@ -282,10 +281,7 @@ pub fn install(
         let _finish = Finish(done);
         let execute = |selection: Option<&super::ResolvedZipCandidate>, acquired, exe| {
             let kind = if exe {
-                super::orchestrator::ArchiveKind::Exe(
-                    deps.worker
-                        .ok_or_else(|| DomainError::code("bundled_worker_missing"))?,
-                )
+                super::orchestrator::ArchiveKind::Exe
             } else {
                 super::orchestrator::ArchiveKind::Zip
             };
@@ -558,7 +554,6 @@ mod manual_download_tests {
             InstallerDeps {
                 host: &h,
                 transport: &tr,
-                worker: None,
                 control: &Lease(false),
                 emit: &mut |_| {},
             },
@@ -605,7 +600,6 @@ mod manual_download_tests {
                 InstallerDeps {
                     host: &h,
                     transport: &tr,
-                    worker: None,
                     control: &Lease(false),
                     emit: &mut |_| {},
                 },

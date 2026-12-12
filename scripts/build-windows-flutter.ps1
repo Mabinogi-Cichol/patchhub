@@ -21,7 +21,7 @@ if (-not $SkipRust) {
     $cargo = Join-Path $root '.tools/cargo/bin/cargo.exe'
     if (Test-Path -LiteralPath $cargo) { $env:CARGO_HOME = Join-Path $root '.tools/cargo'; $env:RUSTUP_HOME = Join-Path $root '.tools/rustup' }
     else { $cargo = (Get-Command cargo -ErrorAction Stop).Source }
-    Push-Location $root; try { Run $cargo @('build','--release','--locked','-p','patchhub-cli','-p','patchhub-installer-worker','--bin','patchhub-core','--bin','patchhub-worker') } finally { Pop-Location }
+    Push-Location $root; try { Run $cargo @('build','--release','--locked','-p','patchhub-cli','--bin','patchhub-core') } finally { Pop-Location }
 }
 Push-Location $app
 try {
@@ -38,7 +38,7 @@ try {
 $out = Join-Path $app 'build/windows/x64/runner/Release'
 $remAssets = Join-Path $out 'data/flutter_assets/packages/patchhub_remote_web'
 foreach ($n in @('index.html','app.js','style.css','tabler.min.css','LICENSE-tabler.txt')) { $p = Join-Path $remAssets $n; if (Test-Path -LiteralPath $p -PathType Leaf) { Remove-Item -LiteralPath $p -Force } }
-foreach ($b in @('patchhub-core.exe','patchhub-worker.exe')) { Copy-Item -LiteralPath (Join-Path $root "target/release/$b") -Destination $out }
+Copy-Item -LiteralPath (Join-Path $root 'target/release/patchhub-core.exe') -Destination $out
 $res = Join-Path $out 'resources'; New-Item -ItemType Directory -Path (Join-Path $res 'licenses'),(Join-Path $out 'licenses') -Force | Out-Null
 foreach ($old in @('catalog.json','signed-catalog.json','trust-keys.json')) { $p = Join-Path $res $old; if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force } }
 $picker = Join-Path $out 'file_selector_windows_plugin.dll'; if (Test-Path -LiteralPath $picker) { Remove-Item -LiteralPath $picker -Force }

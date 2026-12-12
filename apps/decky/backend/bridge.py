@@ -50,7 +50,6 @@ class CoreBridge:
         if (run_uid == 0 or (run_uid is not None and (type(run_uid) is not int or run_uid < 1 or type(run_gid) is not int or run_gid < 1))
                 or (hasattr(os, "geteuid") and os.geteuid() == 0 and run_uid is None)):
             raise ValueError("unprivileged_user_required")
-        self.worker = self.binary.with_name("patchhub-worker")
         if user_home is not None:
             home = str(user_home)
             self.process_env.update(HOME=home, USER=user_home.name, LOGNAME=user_home.name,

@@ -11,15 +11,15 @@ def create_package(path, version="0.2.0", changes=None):
     files = {n: b"fixture" for n in ("main.py", "dist/index.js", "backend/bridge.py", "backend/tasks.py", "backend/protocol.py", "backend/v5.schema.json", "LICENSE", "licenses/sfextract-MIT.txt", "dependencies.cdx.json")}
     files["plugin.json"] = json.dumps({"name": m.NAME, "api_version": 1, "flags": []}).encode()
     files["package.json"] = json.dumps({"name": "@patchhub/decky", "version": version, "type": "module"}).encode()
-    entries = [{"path": n, "size": len(elf), "sha256": m.hashlib.sha256(elf).hexdigest()} for n in ("bin/patchhub-core", "bin/patchhub-worker")]
-    for n in ("bin/patchhub-core", "bin/patchhub-worker"): files[n] = elf
+    entries = [{"path": "bin/patchhub-core", "size": len(elf), "sha256": m.hashlib.sha256(elf).hexdigest()}]
+    files["bin/patchhub-core"] = elf
     files["bin/runtime.json"] = json.dumps({"protocol_version": 5, "worker_protocol": 1, "files": entries}).encode()
     files.update(changes or {})
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as b:
         for n, data in files.items():
             if data is None: continue
             info = zipfile.ZipInfo(m.FOLDER + "/" + n); info.create_system = 3
-            info.external_attr = (0o100755 if n in ("bin/patchhub-core", "bin/patchhub-worker") else 0o100644) << 16
+            info.external_attr = (0o100755 if n == "bin/patchhub-core" else 0o100644) << 16
             b.writestr(info, data)
     return {"tag": "v" + version, "sha256": m.digest(path), **m.validate_package(path)} if not changes else None
 

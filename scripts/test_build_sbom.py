@@ -6,13 +6,12 @@ SCRIPT = Path(__file__).with_name('build-sbom.py')
 
 
 class BuildSbomTests(unittest.TestCase):
-    def test_locked_dependencies_and_bundled_worker_are_disclosed(self):
+    def test_locked_dependencies_and_inprocess_installer_are_disclosed(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); scripts, lic_dir = root / 'scripts', root / 'scripts/licenses'; lic_dir.mkdir(parents=True)
             for n in ('build-sbom.py', 'project_version.py'): shutil.copyfile(SCRIPT.with_name(n), scripts / n)
             (root / 'Cargo.toml').write_text('[workspace.package]\nversion = "9.8.7-rc.1"\n', encoding='utf-8')
-            for n in ('installer-format', 'installer-worker'):
-                m = root / 'crates' / n / 'Cargo.toml'; m.parent.mkdir(parents=True); m.write_bytes(n.encode())
+            m = root / 'crates/core/Cargo.toml'; m.parent.mkdir(parents=True); m.write_bytes(b'core')
             lic_txt, proj_lic = b'MIT reference license\n', b'MIT License\nCopyright (c) test contributors\n'
             (lic_dir / 'sfextract-MIT.txt').write_bytes(lic_txt); (root / 'LICENSE').write_bytes(proj_lic)
             for n in ('Lua-5.4-LICENSE.txt', 'mlua-MIT.txt'): (lic_dir / n).write_text(n, encoding='utf-8')
@@ -31,7 +30,7 @@ class BuildSbomTests(unittest.TestCase):
             self.assertEqual(lua['patchhub:license-path'], 'licenses/Lua-5.4-LICENSE.txt')
             self.assertIn('Lua 5.4.9', lua['patchhub:bundled-runtime'])
             sf = {p['name']: p['value'] for p in comps['patchhub-rust-installer']['properties']}
-            self.assertEqual(sf['patchhub:format-manifest-sha256'], hashlib.sha256(b'installer-format').hexdigest())
+            self.assertEqual(sf['patchhub:core-manifest-sha256'], hashlib.sha256(b'core').hexdigest())
             self.assertEqual(sf['patchhub:reference-license-sha256'], hashlib.sha256(lic_txt).hexdigest())
             self.assertEqual(sf['patchhub:project-license-sha256'], hashlib.sha256(proj_lic).hexdigest())
             self.assertEqual(sf['patchhub:reference-commit'], '21f5c5595a70e9284fff83476c0e307d5b92f573')
