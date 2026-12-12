@@ -121,3 +121,18 @@
   - 保护 `crates/protocol` 与 `packages/contracts` v5 生成物 0 漂移。
 - **验证门禁**：
   - `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`patchhub-contract-gen -- check`（`v5 contracts check: ok`）、`cargo test -p patchhub-cli -p patchhub-protocol -- --skip real_transport` 全绿。
+
+## 2026-12-13 批次 D：Windows Flutter 共享组件收敛与全量终验
+
+- **核心改动（提交 `1b22a5d`）**：
+  - 在 `apps/windows-flutter/lib/pages/common_ui.dart` 抽取 `leftAligned` 与 `borderlessExpansionTile` 共享 UI 原语，并在 `source_pages.dart`、`remote_page.dart` 中统一复用，保持视觉布局与交互零破坏。
+- **跨端自动化终验（全部 0 失败）**：
+  1. Rust 工作区：`cargo fmt --all -- --check`、`clippy --workspace --all-targets -- -D warnings`、`patchhub-contract-gen -- check`（`v5 contracts check: ok`）、`cargo test --workspace -- --skip real_transport --skip junction` 与 `remote_real_transport_full_lifecycle_and_security_boundaries` 全绿。
+  2. Windows Flutter：`flutter analyze --no-pub`（0 issues）、`flutter test --no-pub`（229 passed / 3 skipped / 0 failed，含真实 `remote_native_test.dart`）。
+  3. Decky 后端（WSL）：`unittest discover -s apps/decky/backend`（39 passed / 1 skipped / 0 failed；WSL 已验证，待实机终验）。
+  4. Decky 前端 & Remote Web：`npm run build:remote`（Vite 2.26s）、`npm run test:contracts`、`apps/decky` `typecheck` + `npm test`（27/27 通过）。
+  5. Scripts & CI：`scripts/`（15/15，2 skipped）与 `.github/ci`（9/9）全绿。
+- **性能防退化终验（Release 构建，对比阶段 0 初始基线）**：
+  - 500 游戏离线批量匹配：中位数 **2,698.31 ms**（185.30 games/s，相对 85,513.86 ms 提速 **31.69x**）。
+  - 500 游戏 + V29 `appinfo.vdf` 扫描：首轮 **116.43 ms** / 热中位数 **115.37 ms**（相对 947.87 ms 提速 **8.22x**）。
+  - 50 次常驻 RPC 往返：总耗时 **94.94 ms**（**33.77x**）、**P50 = 0.302 ms**（**211.52x**）、**P95 = 0.557 ms**（**192.82x**）。
