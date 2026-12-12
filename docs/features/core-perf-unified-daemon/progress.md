@@ -112,3 +112,12 @@
   - 移除 `installer/service.rs` 中与 `tests/installer_service.rs` 完全重复的 117 行内联测试，并收敛 `resolve.rs` 与 `orchestrator.rs` 的重复内联测试夹具，净减 **475 行**（`+369 / -844`），完整保留路径逃逸防护、锁互斥、ZIP/EXE 纯解压与事务中断恢复语义。
 - **验证门禁**：
   - `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`patchhub-contract-gen -- check`（`v5 contracts check: ok`）、`cargo test --workspace -- --skip real_transport --skip junction` 全绿。
+
+## 2026-12-13 批次 C：`crates/cli` 与 `crates/protocol` 收敛
+
+- **核心改动（提交 `ede2af5`）**：
+  - `crates/cli/src/main.rs`：使用 `host_only!` 宏收敛 12 个重复 `HostParams` 分派分支，并消除重复硬编码的 `V5_METHODS` 列表。
+  - `crates/cli/src/runtime.rs`：移除 `execute_source_method` 中已由前置快路径接管的 `ListSources` / `SourceUpdateTargets` 死分支，并收敛 `sources_tests` 冗长样板，净减 **83 行**（`+90 / -173`）。
+  - 保护 `crates/protocol` 与 `packages/contracts` v5 生成物 0 漂移。
+- **验证门禁**：
+  - `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`patchhub-contract-gen -- check`（`v5 contracts check: ok`）、`cargo test -p patchhub-cli -p patchhub-protocol -- --skip real_transport` 全绿。
