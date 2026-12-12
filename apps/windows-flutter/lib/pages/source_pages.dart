@@ -141,22 +141,16 @@ class _GlobalSourcesPageState extends State<GlobalSourcesPage> {
       if (widget.model.sourceError != null) SelectableText('来源读取或状态刷新失败：${widget.model.sourceError}'),
       if (widget.model.stateRefreshError != null) SelectableText('${widget.model.stateRefreshError}'),
       const SizedBox(height: 12),
-      Align(
-        alignment: Alignment.centerLeft,
-        child: OutlinedButton.icon(
-          onPressed: saving || widget.model.tasks.closing ? null : () => editScript(),
-          icon: const Icon(Icons.code),
-          label: const Text('导入脚本来源'),
-        ),
-      ),
-      Align(
-        alignment: Alignment.centerLeft,
-        child: TextButton.icon(
-          onPressed: widget.model.tasks.closing ? null : () => widget.model.startSource('match_games', {}),
-          icon: const Icon(Icons.manage_search),
-          label: const Text('重新匹配整个游戏库'),
-        ),
-      ),
+      leftAligned(OutlinedButton.icon(
+        onPressed: saving || widget.model.tasks.closing ? null : () => editScript(),
+        icon: const Icon(Icons.code),
+        label: const Text('导入脚本来源'),
+      )),
+      leftAligned(TextButton.icon(
+        onPressed: widget.model.tasks.closing ? null : () => widget.model.startSource('match_games', {}),
+        icon: const Icon(Icons.manage_search),
+        label: const Text('重新匹配整个游戏库'),
+      )),
       for (final task in widget.model.tasks.sources.values.where((t) => t.method != 'update_source' && t.running))
         paddedCard(padding: const EdgeInsets.all(12), child: TaskSummary(task: task)),
       for (final fallback in [false, true]) ...[
@@ -198,9 +192,7 @@ class _GlobalSourcesPageState extends State<GlobalSourcesPage> {
     final id = source['id'] as String, task = widget.model.tasks.sources['update_source:$id'], running = task?.running == true;
     String hosts(String k) => ((source[k] as List?) ?? const []).isEmpty ? '无' : (source[k] as List).join(' · ');
     return Card(
-      child: ExpansionTile(
-        shape: const Border(),
-        collapsedShape: const Border(),
+      child: borderlessExpansionTile(
         tilePadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
         key: PageStorageKey('source:$id'),
         initiallyExpanded: expanded.contains(id),
@@ -247,10 +239,7 @@ class _GlobalSourcesPageState extends State<GlobalSourcesPage> {
                 if (source['script'] is Map) ...[
                   if (source['origin'] == 'builtin') ...[
                     const Text('内置来源随版本更新，脚本只读。'),
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: TextButton(key: PageStorageKey('source:$id:view-script'), onPressed: saving ? null : () => editScript(id, true), child: const Text('查看脚本')),
-                    ),
+                    leftAligned(TextButton(key: PageStorageKey('source:$id:view-script'), onPressed: saving ? null : () => editScript(id, true), child: const Text('查看脚本'))),
                   ] else
                     Wrap(spacing: 8, children: [
                       TextButton(onPressed: saving ? null : () => editScript(id), child: const Text('编辑脚本')),
@@ -304,15 +293,12 @@ class _GlobalSourcesPageState extends State<GlobalSourcesPage> {
                   decoration: InputDecoration(labelText: '来源名称', errorText: names[id]?.trim().isEmpty == true ? '请输入来源名称' : null),
                   onChanged: (v) => setState(() => names[id] = v),
                 ),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: TextButton(
-                    onPressed: saving || (names[id] ?? '').trim().isEmpty || names[id]?.trim() == source['name']
-                        ? null
-                        : () => save(id, 'set_source_name', {'source_id': id, 'name': names[id]}),
-                    child: const Text('保存名称'),
-                  ),
-                ),
+                leftAligned(TextButton(
+                  onPressed: saving || (names[id] ?? '').trim().isEmpty || names[id]?.trim() == source['name']
+                      ? null
+                      : () => save(id, 'set_source_name', {'source_id': id, 'name': names[id]}),
+                  child: const Text('保存名称'),
+                )),
                 const SizedBox(height: 16),
                 Wrap(
                   spacing: 16, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center,
@@ -326,10 +312,9 @@ class _GlobalSourcesPageState extends State<GlobalSourcesPage> {
                   ],
                 ),
                 const SizedBox(height: 8),
-                ExpansionTile(
+                borderlessExpansionTile(
                   tilePadding: EdgeInsets.zero, childrenPadding: const EdgeInsets.only(bottom: 8),
                   expandedAlignment: Alignment.centerLeft, expandedCrossAxisAlignment: CrossAxisAlignment.start,
-                  shape: const Border(), collapsedShape: const Border(),
                   key: PageStorageKey('source:$id:details'),
                   title: const Text('调度与地址详情'),
                   children: [

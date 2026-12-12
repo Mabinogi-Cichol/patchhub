@@ -93,3 +93,35 @@ Widget refreshActionButton({
       : const Icon(Icons.refresh, size: 18),
   label: Text(label, style: textStyle),
 );
+
+Widget leftAligned(Widget child) => Align(alignment: Alignment.centerLeft, child: child);
+
+Widget borderlessExpansionTile({
+  Key? key,
+  required Widget title,
+  Widget? subtitle,
+  Widget? trailing,
+  EdgeInsetsGeometry? tilePadding,
+  EdgeInsetsGeometry? childrenPadding,
+  Alignment? expandedAlignment,
+  CrossAxisAlignment? expandedCrossAxisAlignment,
+  bool initiallyExpanded = false,
+  bool maintainState = false,
+  ValueChanged<bool>? onExpansionChanged,
+  required List<Widget> children,
+}) => ExpansionTile(
+  key: key,
+  shape: const Border(),
+  collapsedShape: const Border(),
+  tilePadding: tilePadding,
+  childrenPadding: childrenPadding,
+  expandedAlignment: expandedAlignment,
+  expandedCrossAxisAlignment: expandedCrossAxisAlignment,
+  initiallyExpanded: initiallyExpanded,
+  maintainState: maintainState,
+  onExpansionChanged: onExpansionChanged,
+  title: title,
+  subtitle: subtitle,
+  trailing: trailing,
+  children: children,
+);

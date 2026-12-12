@@ -85,10 +85,7 @@ class _RemotePageState extends State<RemotePage> {
         if (addresses?.isEmpty == true) const Text('未找到可用的局域网 IPv4 地址。'),
         if (addressError != null) SelectableText('地址读取失败：$addressError'),
         if (!server.enabled)
-          Align(
-            alignment: Alignment.centerLeft,
-            child: TextButton.icon(onPressed: server.changing ? null : loadAddresses, icon: const Icon(Icons.refresh), label: const Text('刷新地址')),
-          ),
+          leftAligned(TextButton.icon(onPressed: server.changing ? null : loadAddresses, icon: const Icon(Icons.refresh), label: const Text('刷新地址'))),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('启用 Remote'),
