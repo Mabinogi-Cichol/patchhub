@@ -30,7 +30,7 @@ void main() {
         if (m == 'project_instances') {
           return ++projects == 1
               ? oldProject.future
-              : {'settings_revision': 2, 'instances': [_game(2, marker: 'new')]};
+              : makeProjection([_game(2, marker: 'new')], revision: 2);
         }
         return makeScan();
       },
@@ -40,7 +40,7 @@ void main() {
       ..sources = [{'id': 's'}];
     final stale = model.project({'one'});
     await model.mutate('set_source_enabled', {'source_id': 's', 'enabled': false});
-    oldProject.complete({'settings_revision': 1, 'instances': [_game(1)]});
+    oldProject.complete(makeProjection([_game(1)]));
     await expectLater(stale, throwsStateError);
     expect((model.snapshot!.rows.single.discovery!['candidates'] as List).single['candidate_id'], 'new');
     model.dispose();
@@ -56,7 +56,7 @@ void main() {
           return ++sourceReads == 1 ? oldSources.future : makeSourcesResponse(revision: 2);
         }
         if (m == 'project_instances') {
-          return {'settings_revision': 2, 'instances': [_game(projectRev, marker: 'r$projectRev')]};
+          return makeProjection([_game(projectRev, marker: 'r$projectRev')], revision: 2);
         }
         return makeScan();
       },
@@ -90,7 +90,7 @@ void main() {
         if (m == 'list_sources') return makeSourcesResponse(revision: 2);
         if (m == 'project_instances') {
           if (failProject) throw StateError('proj fail');
-          return {'settings_revision': 2, 'instances': [_game(2, marker: 'ok')]};
+          return makeProjection([_game(2, marker: 'ok')], revision: 2);
         }
         if (m == 'scan') {
           return ++scans == 1 ? firstScan.future : makeScan(rows: [_game(2, marker: 'clean')], settingsRevision: 2);

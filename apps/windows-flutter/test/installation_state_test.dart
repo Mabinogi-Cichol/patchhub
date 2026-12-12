@@ -19,10 +19,7 @@ void main() {
         if (m == 'project_instances') {
           projCalls++;
           if (failProj) throw StateError('proj fail');
-          return {
-            'settings_revision': 1,
-            'instances': [makeRow(id: 'inst-1', patchInstalled: true)],
-          };
+          return makeProjection([makeRow(id: 'inst-1', patchInstalled: true)]);
         }
         return makeScan(rows: [makeRow(id: 'inst-1')]);
       },
@@ -54,9 +51,7 @@ void main() {
           scans++;
           return makeScan(rows: [makeRow(id: 'new-inst')]);
         }
-        if (m == 'project_instances') {
-          return {'settings_revision': 1, 'instances': [makeRow(id: 'new-inst', patchInstalled: true)]};
-        }
+        if (m == 'project_instances') return makeProjection([makeRow(id: 'new-inst', patchInstalled: true)]);
         if (m == 'list_sources') return makeSourcesResponse();
         return <Map<String, dynamic>>[];
       },

@@ -166,6 +166,9 @@ Map<String, dynamic> makeScan({
   'pending_match_instances': pending, 'installs': rows,
 };
 
+Map<String, dynamic> makeProjection(List<Map<String, dynamic>> rows, {int revision = 1}) =>
+    {'settings_revision': revision, 'instances': rows};
+
 Map<String, dynamic> makeTx({
   String id = 'tx-1',
   String instanceId = 'inst-1',
