@@ -6,7 +6,7 @@ SCRIPT = Path(__file__).with_name('build-sbom.py')
 
 
 class BuildSbomTests(unittest.TestCase):
-    def test_locked_dependencies_and_bundled_sf95_are_disclosed(self):
+    def test_locked_dependencies_and_bundled_worker_are_disclosed(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); scripts, lic_dir = root / 'scripts', root / 'scripts/licenses'; lic_dir.mkdir(parents=True)
             for n in ('build-sbom.py', 'project_version.py'): shutil.copyfile(SCRIPT.with_name(n), scripts / n)

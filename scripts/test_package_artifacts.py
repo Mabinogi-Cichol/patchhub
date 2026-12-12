@@ -84,16 +84,12 @@ class PackagingTests(unittest.TestCase):
             ('windows', lambda r, p: (r / '.artifacts/dependencies.cdx.json').unlink(), FileNotFoundError, 'SBOM'),
             ('decky', lambda r, p: self.write(r, '.artifacts/dependencies.cdx.json', (r / '.artifacts/dependencies.cdx.json').read_bytes().replace(b'1.2.3', b'1.2.2')), ValueError, 'Regenerate SBOM'),
         ]
+        for src, dst, _ in packager.INSTALLER_FILES:
+            cases.append(('decky', lambda r, p, path=src: self.write(r, path, b'chg'), ValueError, 'Regenerate SBOM'))
+            if dst:
+                cases.append(('decky', lambda r, p, path=dst: self.write(p, path, b'chg'), ValueError, 'Rebuild Decky plugin'))
         for plat, mutate, exc, rx in cases:
             with self.subTest(plat=plat, rx=rx), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp); plugin = self.fixture(root, windows=(plat == 'windows')); mutate(root, plugin)
                 with self.assertRaisesRegex(exc, rx): self.run_package(root, plat)
                 self.assertFalse(list((root / '.artifacts').glob('*.zip')))
-        for src, dst, _ in packager.INSTALLER_FILES:
-            with tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp); self.fixture(root); self.write(root, src, b'chg')
-                with self.assertRaisesRegex(ValueError, 'Regenerate SBOM'): self.run_package(root, 'decky')
-            if dst:
-                with tempfile.TemporaryDirectory() as tmp:
-                    root = Path(tmp); plugin = self.fixture(root); self.write(plugin, dst, b'chg')
-                    with self.assertRaisesRegex(ValueError, 'Rebuild Decky plugin'): self.run_package(root, 'decky')
