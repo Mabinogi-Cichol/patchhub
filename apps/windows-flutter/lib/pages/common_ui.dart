@@ -1,5 +1,17 @@
 import 'package:flutter/material.dart';
 
+ListView settingsList(BuildContext context, String id, String title, String description, List<Widget> children) =>
+    ListView(
+      key: PageStorageKey('settings-$id'),
+      padding: const EdgeInsets.all(28),
+      children: [
+        Text(title, style: Theme.of(context).textTheme.headlineSmall),
+        const SizedBox(height: 8),
+        Text(description),
+        ...children,
+      ],
+    );
+
 void showSnack(BuildContext context, String text) {
   if (!context.mounted) return;
   ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));

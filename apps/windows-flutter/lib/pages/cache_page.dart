@@ -36,38 +36,31 @@ class _CachePageState extends State<CachePage> {
     listenable: widget.model,
     builder: (ctx, _) {
       final m = widget.model, theme = Theme.of(ctx).textTheme;
-      return ListView(
-        key: const PageStorageKey('settings-cache'),
-        padding: const EdgeInsets.all(28),
-        children: [
-          Text('缓存管理', style: theme.headlineSmall),
-          const SizedBox(height: 8),
-          const Text('释放本机空间，保留游戏文件、已安装补丁与订阅配置。'),
-          const SizedBox(height: 32),
-          Text('下载与临时缓存', style: theme.titleMedium),
-          const SizedBox(height: 16),
-          _buildCard(
-            ctx, m.download, 'download',
-            '清理下载包、处理缓存和临时报告。再次安装时可能需要重新下载补丁。', '清理缓存', null, m.refresh,
-            () => _confirmAndRun('清理下载与临时缓存？', '将删除下载包、处理缓存和临时报告。再次安装可能需要重新下载补丁。\n\n游戏、已安装补丁、来源与订阅配置、安装恢复材料会保留。', '清理缓存', m.cleanup),
-          ),
-          const SizedBox(height: 32),
-          Text('本地游戏数据缓存', style: theme.titleMedium),
-          const SizedBox(height: 16),
-          _buildCard(
-            ctx, m.game, 'game',
-            '清理本地缓存的订阅源索引、游戏详情、匹配结果和更新状态记录。清理后需要重新刷新来源或匹配游戏。', '清理游戏缓存',
-            widget.sourceTaskRunning ? '有订阅源更新或游戏匹配任务正在进行，请任务结束后重试。' : null, m.refreshGame,
-            () => _confirmAndRun('清理本地游戏数据缓存？', '将删除本地缓存的订阅源索引、游戏详情、匹配结果和更新状态记录。清理后需要重新更新订阅源或匹配游戏。\n\n游戏文件、已安装补丁、来源启用与自动更新设置、游戏订阅关系及自定义导入脚本会保留。', '清理游戏缓存', m.cleanupGame),
-          ),
-          const SizedBox(height: 28),
-          Text('清理时会保留', style: theme.titleMedium),
-          const SizedBox(height: 12),
-          const Text('已安装的补丁与游戏文件\n全局来源与游戏订阅配置（含自定义导入脚本）\n未完成安装所需的恢复材料', style: TextStyle(height: 1.8)),
-          const SizedBox(height: 20),
-          const Text('安装任务或订阅任务正在运行时，请等待任务结束后再清理对应缓存。'),
-        ],
-      );
+      return settingsList(ctx, 'cache', '缓存管理', '释放本机空间，保留游戏文件、已安装补丁与订阅配置。', [
+        const SizedBox(height: 32),
+        Text('下载与临时缓存', style: theme.titleMedium),
+        const SizedBox(height: 16),
+        _buildCard(
+          ctx, m.download, 'download',
+          '清理下载包、处理缓存和临时报告。再次安装时可能需要重新下载补丁。', '清理缓存', null, m.refresh,
+          () => _confirmAndRun('清理下载与临时缓存？', '将删除下载包、处理缓存和临时报告。再次安装可能需要重新下载补丁。\n\n游戏、已安装补丁、来源与订阅配置、安装恢复材料会保留。', '清理缓存', m.cleanup),
+        ),
+        const SizedBox(height: 32),
+        Text('本地游戏数据缓存', style: theme.titleMedium),
+        const SizedBox(height: 16),
+        _buildCard(
+          ctx, m.game, 'game',
+          '清理本地缓存的订阅源索引、游戏详情、匹配结果和更新状态记录。清理后需要重新刷新来源或匹配游戏。', '清理游戏缓存',
+          widget.sourceTaskRunning ? '有订阅源更新或游戏匹配任务正在进行，请任务结束后重试。' : null, m.refreshGame,
+          () => _confirmAndRun('清理本地游戏数据缓存？', '将删除本地缓存的订阅源索引、游戏详情、匹配结果和更新状态记录。清理后需要重新更新订阅源或匹配游戏。\n\n游戏文件、已安装补丁、来源启用与自动更新设置、游戏订阅关系及自定义导入脚本会保留。', '清理游戏缓存', m.cleanupGame),
+        ),
+        const SizedBox(height: 28),
+        Text('清理时会保留', style: theme.titleMedium),
+        const SizedBox(height: 12),
+        const Text('已安装的补丁与游戏文件\n全局来源与游戏订阅配置（含自定义导入脚本）\n未完成安装所需的恢复材料', style: TextStyle(height: 1.8)),
+        const SizedBox(height: 20),
+        const Text('安装任务或订阅任务正在运行时，请等待任务结束后再清理对应缓存。'),
+      ]);
     },
   );
 

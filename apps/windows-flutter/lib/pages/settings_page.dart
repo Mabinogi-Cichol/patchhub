@@ -100,39 +100,32 @@ class AboutPage extends StatelessWidget {
           'failed' || 'unavailable' => '更新操作失败：${u.result['error']}',
           _ => '尚未检查更新',
         };
-        return ListView(
-          key: const PageStorageKey('settings-about'),
-          padding: const EdgeInsets.all(28),
-          children: [
-            Text('关于', style: theme.headlineSmall),
-            const SizedBox(height: 8),
-            const Text('应用信息与版本更新'),
-            const SizedBox(height: 32),
-            Text('PatchHub', style: theme.headlineMedium),
-            const SizedBox(height: 8),
-            const Text('为 Steam 游戏查找与安装补丁'),
-            const SizedBox(height: 24),
-            paddedCard(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Wrap(spacing: 24, runSpacing: 16, crossAxisAlignment: WrapCrossAlignment.center, children: [
-                    Text('当前版本 ${u.current}', style: theme.titleLarge),
-                    refreshActionButton(
-                      onPressed: u.busy || state == 'ready' ? null : () => unawaited(u.check(manual: true)),
-                      label: state == 'checking' ? '正在检查…' : '检查更新',
-                    ),
-                  ]),
-                  const Divider(height: 32),
-                  Semantics(liveRegion: true, child: SelectableText(status)),
-                  const SizedBox(height: 8),
-                  Text('上次成功检查：${sourceTime(u.data['last_success_at'])}'),
-                  if (u.hasUpdate || u.outcome != null) TextButton(onPressed: scope.showDetails, child: const Text('查看更新')),
-                ],
-              ),
+        return settingsList(ctx, 'about', '关于', '应用信息与版本更新', [
+          const SizedBox(height: 32),
+          Text('PatchHub', style: theme.headlineMedium),
+          const SizedBox(height: 8),
+          const Text('为 Steam 游戏查找与安装补丁'),
+          const SizedBox(height: 24),
+          paddedCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(spacing: 24, runSpacing: 16, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                  Text('当前版本 ${u.current}', style: theme.titleLarge),
+                  refreshActionButton(
+                    onPressed: u.busy || state == 'ready' ? null : () => unawaited(u.check(manual: true)),
+                    label: state == 'checking' ? '正在检查…' : '检查更新',
+                  ),
+                ]),
+                const Divider(height: 32),
+                Semantics(liveRegion: true, child: SelectableText(status)),
+                const SizedBox(height: 8),
+                Text('上次成功检查：${sourceTime(u.data['last_success_at'])}'),
+                if (u.hasUpdate || u.outcome != null) TextButton(onPressed: scope.showDetails, child: const Text('查看更新')),
+              ],
             ),
-          ],
-        );
+          ),
+        ]);
       },
     );
   }
