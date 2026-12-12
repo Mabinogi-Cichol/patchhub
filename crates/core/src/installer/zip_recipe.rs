@@ -458,6 +458,86 @@ pub(crate) fn no_links(path: &Path) -> bool {
     })
 }
 
+/// Extracts every planned member directly to target files and returns `(destination, sha256)` pairs.
+pub(crate) fn extract(
+    zip: &mut Archive,
+    members: &[Member],
+    targets: &[crate::install::DirectTarget],
+    cancel: &AtomicBool,
+    wrote: &mut bool,
+) -> Result<Vec<(String, String)>> {
+    use sha2::{Digest, Sha256};
+    use std::io::{BufWriter, Write};
+    let check_cancel = || -> Result<()> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(invalid("cancelled"));
+        }
+        match crate::operation::check() {
+            Ok(()) => Ok(()),
+            Err(e) if e.to_string() == "task_cancelled" => Err(invalid("cancelled")),
+            Err(e) => Err(e),
+        }
+    };
+    let mut installed = Vec::with_capacity(members.len());
+    let mut parents = std::collections::BTreeSet::new();
+    let mut buffer = vec![0u8; 256 * 1024];
+    for (at, member) in members.iter().enumerate() {
+        check_cancel()?;
+        let target = targets
+            .get(at)
+            .ok_or_else(|| invalid("zip_member_plan_changed"))?;
+        if target.path != member.destination {
+            return Err(invalid("zip_member_plan_changed"));
+        }
+        crate::operation::file(at, &member.source);
+        let mut archive = zip.entry(member.index)?;
+        let mut file = archive
+            .by_index(0)
+            .map_err(|e| invalid(format!("invalid_zip:{e}")))?;
+        let mut out = BufWriter::new(crate::install::open_direct_target(&target.file)?);
+        *wrote = true;
+        let mut hasher = Sha256::new();
+        let mut total = 0u64;
+        loop {
+            check_cancel()?;
+            let count = file.read(&mut buffer)?;
+            if count == 0 {
+                break;
+            }
+            total += count as u64;
+            if total > member.size {
+                return Err(invalid("zip_member_size_mismatch"));
+            }
+            out.write_all(&buffer[..count])?;
+            hasher.update(&buffer[..count]);
+            crate::operation::advance(count as u64);
+        }
+        if total != member.size {
+            return Err(invalid("zip_member_size_mismatch"));
+        }
+        out.into_inner()
+            .map_err(|e| std::io::Error::other(e.to_string()))?
+            .sync_all()?;
+        let sha = format!("{:x}", hasher.finalize());
+        if member
+            .expected_sha256
+            .as_deref()
+            .is_some_and(|expected| expected != sha)
+        {
+            return Err(invalid("zip_member_hash_mismatch"));
+        }
+        if let Some(parent) = target.file.parent() {
+            parents.insert(parent.to_path_buf());
+        }
+        installed.push((member.destination.clone(), sha));
+        crate::operation::finish_file(at + 1);
+    }
+    for parent in parents {
+        crate::install::sync_directory(&parent)?;
+    }
+    Ok(installed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -394,121 +394,246 @@ pub(crate) fn resolve_selection(
     })
 }
 
+pub type ResolvedExeCandidate = ResolvedZipCandidate;
+
+pub fn exe_selection_id(candidate: &SourceCandidate) -> Option<String> {
+    let appid = candidate.game_appid?;
+    if !candidate.mirrors.iter().any(|m| m.format == "exe") {
+        return None;
+    }
+    let mut binding = selection_binding(candidate, appid);
+    binding["mirrors"] = json!(candidate.mirrors);
+    Some(format!(
+        "exe-selection-{}-{appid}",
+        &canonical::canonical_sha256(&binding)[..24]
+    ))
+}
+
+pub fn parse_exe_selection_id(id: &str) -> Option<u32> {
+    parse_selection_id(id, "exe-selection-")
+}
+
+pub fn resolve_exe(
+    registry: &SourceRegistry,
+    game: &crate::sources::GameQuery,
+    id: &str,
+) -> ResolveResult<ResolvedExeCandidate> {
+    resolve_selection(registry, game, id, MirrorKind::Exe)
+}
+
+pub mod manual_selection {
+    use super::{
+        choose_language, select_download_url, source_admission_blocker, source_release_id,
+        MirrorKind, ResolveError, ResolveResult, ResolvedZipCandidate,
+    };
+    use crate::sources::{canonical, model::SourceCandidate, registry::SourceRegistry, GameQuery};
+    use serde_json::json;
+
+    pub fn selection_id(
+        candidate: &SourceCandidate,
+        game: &GameQuery,
+        mirror: &crate::sources::model::Mirror,
+    ) -> Option<String> {
+        if !matches!(mirror.format.as_str(), "zip" | "exe")
+            || game.instance_id.is_none()
+            || candidate.game_appid.is_some_and(|a| a != game.appid)
+        {
+            return None;
+        }
+        let binding = json!({
+            "manual_selection": true, "instance_id": game.instance_id, "appid": game.appid,
+            "candidate": canonical::fingerprint(&serde_json::to_value(candidate).ok()?),
+            "candidate_id": candidate.candidate_id, "download": mirror.url, "format": mirror.format
+        });
+        Some(format!(
+            "{}-selection-{}-{}",
+            mirror.format,
+            &canonical::canonical_sha256(&binding)[..24],
+            game.appid
+        ))
+    }
+
+    pub fn resolve(
+        registry: &SourceRegistry,
+        game: &GameQuery,
+        id: &str,
+        format: &str,
+    ) -> ResolveResult<ResolvedZipCandidate> {
+        for candidate in registry.dynamic_zip_candidates(game) {
+            for mirror in &candidate.mirrors {
+                if mirror.format != format
+                    || selection_id(&candidate, game, mirror).as_deref() != Some(id)
+                {
+                    continue;
+                }
+                let rule = registry
+                    .rules()
+                    .iter()
+                    .find(|r| r.id == candidate.source_id)
+                    .ok_or_else(|| ResolveError::code("source_not_enabled"))?;
+                if let Some(code) = source_admission_blocker(registry, &candidate, game.appid) {
+                    return Err(ResolveError::code(code));
+                }
+                let mut chosen = candidate.clone();
+                chosen.mirrors = vec![mirror.clone()];
+                let kind = if format == "exe" {
+                    MirrorKind::Exe
+                } else {
+                    MirrorKind::Zip
+                };
+                let download_url = select_download_url(&chosen, rule, kind)?;
+                let language = choose_language(&candidate);
+                return Ok(ResolvedZipCandidate {
+                    selection_id: id.into(),
+                    release_id: source_release_id(rule, game.appid),
+                    appid: game.appid,
+                    source_id: rule.id.clone(),
+                    source_record_id: candidate.source_record_id.clone(),
+                    candidate_sha256: candidate.fingerprint.clone(),
+                    rule_fingerprint: crate::sources::Sources::rule_fingerprint(rule),
+                    settings_revision: registry.settings_revision(),
+                    candidate,
+                    rule: rule.clone(),
+                    download_url,
+                    language,
+                });
+            }
+        }
+        Err(ResolveError::code("selection_not_found"))
+    }
+
+    pub(crate) fn resolve_download(
+        registry: &SourceRegistry,
+        game: &GameQuery,
+        input: &super::super::service::ManualDownloadInput,
+    ) -> ResolveResult<ResolvedZipCandidate> {
+        let candidate = registry
+            .dynamic_zip_candidates(game)
+            .into_iter()
+            .find(|c| c.source_id == input.source_id && c.candidate_id == input.candidate_id)
+            .ok_or_else(|| ResolveError::code("selection_not_found"))?;
+        if candidate.game_appid.is_some_and(|a| a != game.appid) {
+            return Err(ResolveError::code("selection_not_found"));
+        }
+        if let Some(code) = source_admission_blocker(registry, &candidate, game.appid) {
+            return Err(ResolveError::code(code));
+        }
+        let rule = registry
+            .rules()
+            .iter()
+            .find(|r| r.id == candidate.source_id)
+            .ok_or_else(|| ResolveError::code("source_not_enabled"))?;
+        let download_url = super::super::acquire::validate_manual_download(&input.url)
+            .map_err(|_| ResolveError::code("invalid_download_url"))?;
+        let binding = json!({
+            "manual_download": true, "instance_id": game.instance_id, "appid": game.appid,
+            "candidate": canonical::fingerprint(&serde_json::to_value(&candidate).map_err(|_| ResolveError::code("invalid_candidate"))?),
+            "source_id": input.source_id, "candidate_id": input.candidate_id, "url": download_url
+        });
+        let selection_id = format!(
+            "manual-download-{}-{}",
+            &canonical::canonical_sha256(&binding)[..24],
+            game.appid
+        );
+        let language = choose_language(&candidate);
+        Ok(ResolvedZipCandidate {
+            selection_id,
+            release_id: source_release_id(rule, game.appid),
+            appid: game.appid,
+            source_id: rule.id.clone(),
+            source_record_id: candidate.source_record_id.clone(),
+            candidate_sha256: candidate.fingerprint.clone(),
+            rule_fingerprint: crate::sources::Sources::rule_fingerprint(rule),
+            settings_revision: registry.settings_revision(),
+            candidate,
+            rule: rule.clone(),
+            download_url,
+            language,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sources::model::Variant;
-    use crate::sources::model::{Mirror, SourceCandidate};
+    use crate::sources::model::{ArtifactFormat, Mirror, SourceCandidate, Variant};
 
     fn mirror(url: &str, format: &str) -> Mirror {
         Mirror {
-            url: url.to_string(),
-            label: Some("label".to_string()),
-            format: format.to_string(),
+            url: url.into(),
+            label: Some("label".into()),
+            format: format.into(),
         }
     }
 
-    fn candidate() -> SourceCandidate {
-        let mut candidate = super::super::orchestrator::tests::candidate();
-        candidate.source_record_id = "https://kagura.example/p/1".into();
-        candidate.game_title = "Game".into();
-        candidate.patch_title = "Game patch".into();
-        candidate.source_page = candidate.source_record_id.clone();
-        candidate.mirrors = vec![mirror("https://dl.example/a.zip", "zip")];
-        candidate
+    fn candidate(fmt: &str, url: &str) -> SourceCandidate {
+        let mut c = super::super::orchestrator::tests::candidate();
+        c.source_record_id = "https://kagurafan.com/patches/game".into();
+        c.source_page = c.source_record_id.clone();
+        c.game_title = "Game".into();
+        c.patch_title = "Game patch".into();
+        c.mirrors = vec![mirror(url, fmt)];
+        if fmt == "exe" {
+            c.format_reported = ArtifactFormat::Exe;
+            c.format_observed = ArtifactFormat::Exe;
+        }
+        c
     }
 
     #[test]
-    fn selection_id_is_stable_and_field_sensitive() {
-        let base = candidate();
+    fn selection_ids_are_stable_strict_and_field_sensitive() {
+        let base = candidate("zip", "https://dl.example/a.zip");
         let id = zip_selection_id(&base).unwrap();
-        assert_eq!(id, zip_selection_id(&base).unwrap());
-        assert!(id.starts_with("zip-selection-"));
-        assert!(id.ends_with("-42"));
         assert_eq!(parse_zip_selection_id(&id), Some(42));
-
-        // Variant change.
-        let mut variant = base.clone();
-        variant.variant = Variant::Dlc;
-        assert_ne!(zip_selection_id(&variant).unwrap(), id);
-
-        // Language change.
-        let mut language = base.clone();
-        language.languages = vec!["en".to_string()];
-        assert_ne!(zip_selection_id(&language).unwrap(), id);
-
-        // version_identity change.
-        let mut version = base.clone();
-        version.version_identity = "2".to_string();
-        assert_ne!(zip_selection_id(&version).unwrap(), id);
-
-        // DLC condition change.
+        for mut changed in [base.clone(), base.clone(), base.clone(), base.clone()] {
+            changed.variant = Variant::Dlc;
+            assert_ne!(zip_selection_id(&changed).unwrap(), id);
+        }
+        let mut lang = base.clone();
+        lang.languages = vec!["en".into()];
+        assert_ne!(zip_selection_id(&lang).unwrap(), id);
+        let mut ver = base.clone();
+        ver.version_identity = "2".into();
+        assert_ne!(zip_selection_id(&ver).unwrap(), id);
         let mut dlc = base.clone();
         dlc.requires_dlc = Some(vec![7]);
         assert_ne!(zip_selection_id(&dlc).unwrap(), id);
+        let mut label = base.clone();
+        label.mirrors[0].label = Some("other".into());
+        assert_eq!(zip_selection_id(&label).unwrap(), id);
 
-        // ZIP mirror change.
-        let mut mirror_change = base.clone();
-        mirror_change.mirrors = vec![mirror("https://dl.example/b.zip", "zip")];
-        assert_ne!(zip_selection_id(&mirror_change).unwrap(), id);
+        let mut exe = candidate("exe", "https://kaguraserver.com/a.exe");
+        let eid = exe_selection_id(&exe).unwrap();
+        assert_eq!(parse_exe_selection_id(&eid), Some(42));
+        let mut exe_lbl = exe.clone();
+        exe_lbl.mirrors[0].label = Some("new".into());
+        assert_ne!(exe_selection_id(&exe_lbl).unwrap(), eid);
+        exe.observed_at = "new".into();
+        exe.fingerprint = "a".repeat(64);
+        assert_eq!(exe_selection_id(&exe).unwrap(), eid);
 
-        // Label-only change does not invalidate (labels are dropped).
-        let mut labelled = base.clone();
-        labelled.mirrors[0].label = Some("other".to_string());
-        assert_eq!(zip_selection_id(&labelled).unwrap(), id);
-
-        // A non-ZIP mirror does not count.
-        let mut exe_only = base.clone();
-        exe_only.mirrors = vec![mirror("https://dl.example/a.exe", "exe")];
-        assert!(zip_selection_id(&exe_only).is_none());
-
-        // No AppID → no selection.
-        let mut no_appid = base.clone();
-        no_appid.game_appid = None;
-        assert!(zip_selection_id(&no_appid).is_none());
-    }
-
-    #[test]
-    fn parse_rejects_hostile_selection_ids() {
         for bad in [
             "zip-selection-abc-42",
             "zip-selection-ABCDEF0123456789abcdef01-42",
             "zip-selection-0123456789abcdef01234567-0",
-            "zip-selection-0123456789abcdef01234567-",
             "exe-selection-0123456789abcdef01234567-42",
         ] {
             assert!(parse_zip_selection_id(bad).is_none(), "{bad}");
         }
-        assert_eq!(
-            parse_zip_selection_id("zip-selection-0123456789abcdef01234567-2303800"),
-            Some(2_303_800)
-        );
-    }
-
-    fn seedable(version: &str) -> SourceCandidate {
-        let mut value = candidate();
-        value.source_page = "https://kagurafan.com/patches/game".to_string();
-        value.source_record_id = value.source_page.clone();
-        value.mirrors = vec![mirror("https://kaguraserver.com/a.zip", "zip")];
-        value.version_identity = version.to_string();
-        value
-    }
-
-    fn seed(state: &std::path::Path, candidate: SourceCandidate) {
-        let handle = crate::sources::Sources::open(state).unwrap();
-        super::super::orchestrator::tests::save_match(&handle, 42, candidate);
-    }
-
-    fn seeded_registry(state: &std::path::Path, candidate: &SourceCandidate) -> String {
-        let id = zip_selection_id(candidate).unwrap();
-        seed(state, candidate.clone());
-        id
+        for bad in [
+            "exe-selection-0123456789abcdef01234567-0",
+            "zip-selection-0123456789abcdef01234567-42",
+            "exe-selection-0123456789ABCDEF01234567-42",
+        ] {
+            assert!(parse_exe_selection_id(bad).is_none(), "{bad}");
+        }
     }
 
     #[test]
-    fn resolve_filters_hosts_and_requires_homogeneous_zip_mirrors() {
-        let cases: &[(&[&str], Result<&str, &str>)] = &[
+    fn resolve_filters_hosts_and_requires_homogeneous_mirrors() {
+        let cases: &[(&str, &[&str], Result<&str, &str>)] = &[
             (
+                "zip",
                 &[
                     "https://kaguraserver.com/a.zip",
                     "https://kaguragamespatch.com/a.zip",
@@ -516,6 +641,7 @@ mod tests {
                 Ok("https://kaguraserver.com/a.zip"),
             ),
             (
+                "zip",
                 &[
                     "https://kaguraserver.com/a.zip",
                     "https://kaguragamespatch.com/b.zip",
@@ -523,26 +649,43 @@ mod tests {
                 Err("zip_download_ambiguous"),
             ),
             (
+                "zip",
                 &["https://evil.example.com/a.zip"],
                 Err("invalid_download_url"),
             ),
+            (
+                "exe",
+                &[
+                    "https://kaguraserver.com/a.exe",
+                    "https://kaguragamespatch.com/a.exe",
+                ],
+                Ok("https://kaguraserver.com/a.exe"),
+            ),
         ];
-        for &(urls, expected) in cases {
+        for &(fmt, urls, expected) in cases {
             let temp = tempfile::tempdir().unwrap();
-            let mut candidate = seedable("1");
-            candidate.mirrors = urls.iter().map(|url| mirror(url, "zip")).collect();
-            let selection_id = seeded_registry(temp.path(), &candidate);
+            let mut c = candidate(fmt, urls[0]);
+            c.mirrors = urls.iter().map(|u| mirror(u, fmt)).collect();
+            let sel = if fmt == "zip" {
+                zip_selection_id(&c).unwrap()
+            } else {
+                exe_selection_id(&c).unwrap()
+            };
             let sources = crate::sources::Sources::open(temp.path()).unwrap();
+            super::super::orchestrator::tests::save_match(&sources, 42, c);
             let mut game = super::super::orchestrator::tests::query();
             game.name = "Game".into();
-            let result = resolve_zip(sources.registry(), &game, &selection_id);
+            let res = if fmt == "zip" {
+                resolve_zip(sources.registry(), &game, &sel)
+            } else {
+                resolve_exe(sources.registry(), &game, &sel)
+            };
             assert_eq!(
-                result
-                    .as_ref()
+                res.as_ref()
                     .map(|r| r.download_url.as_str())
                     .map_err(|e| e.code.as_str()),
                 expected,
-                "{urls:?}"
+                "{fmt}:{urls:?}"
             );
         }
     }

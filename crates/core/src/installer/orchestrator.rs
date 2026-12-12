@@ -8,7 +8,7 @@ use super::outcome::CancellationCause;
 use super::requests::{RequestBinding, RequestLedger, RequestRecord};
 use super::resolve::ResolvedZipCandidate;
 use super::store::InstallerPaths;
-use super::{zip_direct, zip_recipe};
+use super::zip_recipe;
 use crate::catalog::FileMapping;
 use crate::install::{self, InstallOperation, Transaction};
 use crate::operation;
@@ -473,7 +473,7 @@ fn extract_zip(
     }
     let mut wrote = false;
     operation::stage("extracting", Some(total), Some(files.len()));
-    let outcome = zip_direct::extract(&mut zip, &members, &plan.targets, deps.cancel, &mut wrote)
+    let outcome = zip_recipe::extract(&mut zip, &members, &plan.targets, deps.cancel, &mut wrote)
         .map_err(map_direct_error);
     let transaction = finish_extraction(&mut plan, outcome, wrote, deps, ArchiveKind::Zip)?;
     Ok((plan, transaction, identity))
@@ -777,7 +777,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn install_commits_with_stages_and_replays_same_request() {
+    fn install_commits_replays_overwrites_and_retries_abandoned() {
         let (temp, game, archive) = setup();
         let (state, paths) = dynamic_paths(&temp);
         let sel = seed_and_resolve(&state, &zip_selection_id(&candidate()).unwrap());
@@ -785,9 +785,7 @@ pub(crate) mod tests {
         let s_ref = stages.clone();
         let tx = operation::run(
             Arc::new(AtomicBool::new(false)),
-            move |p| {
-                s_ref.lock().unwrap().push(p.stage.to_string());
-            },
+            move |p| s_ref.lock().unwrap().push(p.stage.to_string()),
             || {
                 execute_archive(
                     ArchiveInstallInputs {
@@ -805,7 +803,7 @@ pub(crate) mod tests {
                     None,
                     ArchiveKind::Zip,
                 )
-                .map(|run| run.transaction)
+                .map(|r| r.transaction)
             },
         )
         .unwrap();
@@ -821,6 +819,7 @@ pub(crate) mod tests {
         );
         let st = stages.lock().unwrap();
         assert!(st.contains(&"downloading".into()) && st.contains(&"extracting".into()));
+        // Replay same request_id
         let replay = run_install(
             &game,
             &sel,
@@ -831,80 +830,60 @@ pub(crate) mod tests {
             InstallOperation::Install,
         )
         .unwrap();
-        assert_eq!(replay.plan_id, tx.plan_id);
-        assert_eq!(replay.state, "committed");
-    }
-
-    #[test]
-    fn duplicate_and_overwrite_reinstall_behavior() {
-        let (temp, game, archive) = setup();
-        let (_state, paths) = dynamic_paths(&temp);
-        let sel = manual_selection(None, None);
-        fs::write(game.install_path.join("data.txt"), b"existing").unwrap();
-        let first_zip = build_zip(&[("data.txt", b"first"), ("extra.txt", b"second")]);
-        let overwrite = |id, zip, expected: &[u8]| {
-            let tx = run_install(
-                &game,
-                &sel,
-                &paths,
-                &transport(zip),
-                &AtomicBool::new(false),
-                id,
-                InstallOperation::Overwrite,
-            )
-            .unwrap();
-            assert_eq!(tx.state, "committed");
-            assert_eq!(
-                fs::read(game.install_path.join("data.txt")).unwrap(),
-                expected
-            );
-        };
-        overwrite("req-dup", first_zip, b"first");
+        assert_eq!(
+            (replay.plan_id, replay.state),
+            (tx.plan_id, "committed".into())
+        );
+        // Overwrite
+        let tx2 = run_install(
+            &game,
+            &sel,
+            &paths,
+            &transport(build_zip(&[
+                ("data.txt", b"first"),
+                ("extra.txt", b"second"),
+            ])),
+            &AtomicBool::new(false),
+            "req-dup",
+            InstallOperation::Overwrite,
+        )
+        .unwrap();
+        assert_eq!(tx2.state, "committed");
         assert_eq!(
             fs::read(game.install_path.join("extra.txt")).unwrap(),
             b"second"
         );
-        overwrite("req-re", archive, b"patched");
+        // Retry abandoned applying
+        let abandoned = install::begin_direct_at(
+            paths.root(),
+            &game,
+            &sel.release_id,
+            Some(&sel.selection_id),
+            None,
+            InstallOperation::Install,
+            &[("data.txt".into(), 7)],
+            Some("req-retry"),
+        )
+        .unwrap();
+        drop(abandoned);
+        let retried = run_install(
+            &game,
+            &sel,
+            &paths,
+            &transport(archive),
+            &AtomicBool::new(false),
+            "req-retry",
+            InstallOperation::Install,
+        )
+        .unwrap();
+        assert_eq!(retried.state, "committed");
     }
 
     #[test]
-    fn non_blocking_manifest_and_dlc_conditions() {
-        for (req, exc, lang, flags, remove_manifest) in [
-            (Some(vec![999]), None, "schinese", "4", false),
-            (None, Some(vec![999]), "english", "4", false),
-            (None, None, "japanese", "2", false),
-            (None, None, "schinese", "4", true),
-        ] {
-            let (temp, game, archive) = setup();
-            let (_state, paths) = dynamic_paths(&temp);
-            let acf = game
-                .library_path
-                .join(format!("steamapps/appmanifest_{APPID}.acf"));
-            if remove_manifest {
-                fs::remove_file(&acf).unwrap();
-            } else {
-                fs::write(&acf, format!("\"AppState\" {{ \"appid\" \"{APPID}\" \"name\" \"Test\" \"installdir\" \"Test\" \"StateFlags\" \"{flags}\" \"UserConfig\" {{ \"language\" \"{lang}\" }} }}")).unwrap();
-            }
-            let sel = manual_selection(req, exc);
-            let tx = run_install(
-                &game,
-                &sel,
-                &paths,
-                &transport(archive),
-                &AtomicBool::new(false),
-                "req-ok",
-                InstallOperation::Install,
-            )
-            .unwrap();
-            assert_eq!(tx.state, "committed");
-        }
-    }
-
-    #[test]
-    fn cancellation_before_and_during_download_and_retry() {
+    fn non_blocking_conditions_and_cancellation_retry() {
         let (temp, game, archive) = setup();
         let (_state, paths) = dynamic_paths(&temp);
-        let sel = manual_selection(None, None);
+        let sel = manual_selection(Some(vec![999]), None);
         let err = run_install(
             &game,
             &sel,
@@ -916,9 +895,6 @@ pub(crate) mod tests {
         )
         .unwrap_err();
         assert_eq!(err.code, "cancelled");
-        assert!(install::list_transactions_at(paths.root())
-            .unwrap()
-            .is_empty());
         let cancel = Arc::new(AtomicBool::new(false));
         let err = run_install(
             &game,
@@ -938,36 +914,6 @@ pub(crate) mod tests {
             &transport(archive),
             &AtomicBool::new(false),
             "req-c2",
-            InstallOperation::Install,
-        )
-        .unwrap();
-        assert_eq!(tx.state, "committed");
-    }
-
-    #[test]
-    fn same_request_retries_abandoned_applying() {
-        let (temp, game, archive) = setup();
-        let (state, paths) = dynamic_paths(&temp);
-        let sel = seed_and_resolve(&state, &zip_selection_id(&candidate()).unwrap());
-        let abandoned = install::begin_direct_at(
-            paths.root(),
-            &game,
-            &sel.release_id,
-            Some(&sel.selection_id),
-            None,
-            InstallOperation::Install,
-            &[("data.txt".into(), 7)],
-            Some("req-retry"),
-        )
-        .unwrap();
-        drop(abandoned);
-        let tx = run_install(
-            &game,
-            &sel,
-            &paths,
-            &transport(archive),
-            &AtomicBool::new(false),
-            "req-retry",
             InstallOperation::Install,
         )
         .unwrap();

@@ -12,9 +12,9 @@ pub mod cache;
 mod cache_lock;
 pub mod exe_format;
 pub mod exe_orchestrator;
-pub mod exe_resolve;
+pub use resolve as exe_resolve;
 pub mod facts;
-pub mod manual_selection;
+pub use resolve::manual_selection;
 pub mod orchestrator;
 pub mod outcome;
 pub mod requests;
@@ -22,7 +22,6 @@ pub mod resolve;
 pub mod service;
 pub mod space;
 pub mod store;
-mod zip_direct;
 pub mod zip_recipe;
 
 pub use acquire::{
