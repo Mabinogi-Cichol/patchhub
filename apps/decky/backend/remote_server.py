@@ -304,12 +304,11 @@ class RemoteServer:
             if op == "script" and method == "PUT" and set(data) == {"code"}:
                 return await self._import(data["code"], sid)
             if method == "PUT":
-                if op == "enabled" and set(data) == {"enabled"}:
-                    return await plugin.set_source_enabled(sid, data["enabled"], refresh=False)
-                if op == "name" and set(data) == {"name"}:
-                    if not isinstance(data["name"], str):
+                if op in ("enabled", "name") and set(data) == {op}:
+                    if op == "name" and not isinstance(data[op], str):
                         raise ValueError("invalid_request")
-                    return await plugin.set_source_name(sid, data["name"], refresh=False)
+                    action = plugin.set_source_enabled if op == "enabled" else plugin.set_source_name
+                    return await action(sid, data[op], refresh=False)
                 if op == "interval" and set(data) == {"interval_hours"}:
                     return await plugin.set_source_update_interval(sid, data["interval_hours"])
             if op == "updates" and method == "POST" and set(data) <= {"force"}:

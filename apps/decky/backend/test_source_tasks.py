@@ -3,7 +3,7 @@ import asyncio, json, tempfile, types, unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 from bridge import CoreError
-from protocol_test_support import load_plugin_module, response, make_plugin
+from protocol_test_support import FakeBridge, load_plugin_module, response, make_plugin
 
 
 module = load_plugin_module()
@@ -131,28 +131,23 @@ class SourceTasksRpcTests(unittest.IsolatedAsyncioTestCase):
         p.sources.start_match_games.assert_not_called()
         for removed in ("_project_row", "_refresh_rows", "scan_status", "start_game_discovery", "cancel_source_query", "discover_game"):
             self.assertFalse(hasattr(p, removed))
-        class MatchBridge:
-            def __init__(self): self.gate, self.stream_calls = asyncio.Event(), []
-            async def call_sync(self, m, params=None):
-                return response("get_capabilities")["result"] if m == "get_capabilities" else {"settings_revision": 2, "sources": [dict(PUBLISHER)]}
-            async def _call(self, m, params, on_event=None, cancel=None, controlled=None, request_id=None, browser_request=None):
-                assert callable(browser_request); self.stream_calls.append((m, params))
-                while not self.gate.is_set():
-                    if cancel and cancel.is_set(): raise CoreError("task_cancelled")
-                    await asyncio.sleep(0)
-                return {"settings_revision": 2, "source_revisions": {}, "results": []}
-        mb = MatchBridge()
+        mb = FakeBridge(); mb.gate = asyncio.Event()
+        mb.sync_results = {"get_capabilities": response("get_capabilities")["result"],
+                           "list_sources": {"settings_revision": 2, "sources": [dict(PUBLISHER)]}}
+        mb.stream_results["match_games"] = {"settings_revision": 2, "source_revisions": {}, "results": []}
         svc = await module.SourceService(mb, self.temp.name).initialize()
         p2 = module.Plugin(); p2._scan_generation = 0; p2.sources = svc; p2.bridge = types.SimpleNamespace(scan=AsyncMock(return_value=pending_report()))
         try:
             await p2.scan()
             while not mb.stream_calls: await asyncio.sleep(0)
+            self.assertTrue(callable(mb.browser_request))
             await p2.scan()
             self.assertEqual(len(mb.stream_calls), 1)
             mb.gate.set(); await svc._tasks[svc.task_status()[0]["task_id"]]["worker"]
             await p2.scan()
             while len(mb.stream_calls) < 2: await asyncio.sleep(0)
             self.assertEqual(len(mb.stream_calls), 2)
+            self.assertTrue(callable(mb.browser_request))
         finally:
             await svc.shutdown()
 

@@ -257,7 +257,7 @@ class FakeBridge:
     def __init__(self):
         self.sync_calls, self.stream_calls = [], []
         self.sync_results, self.stream_results, self.stream_events = {}, {}, {}
-        self.gate, self.revision = None, 0
+        self.gate, self.revision, self.browser_request = None, 0, None
     async def call_sync(self, method, params, timeout=None):
         self.sync_calls.append((method, params))
         res = self.sync_results.get(method)
@@ -269,6 +269,7 @@ class FakeBridge:
         return val
     async def _call(self, method, params, on_event=None, cancel=None, timeout=None, controlled=None, browser_request=None):
         from bridge import CoreError
+        self.browser_request = browser_request
         self.stream_calls.append((method, params))
         while self.gate is not None and not self.gate.is_set():
             if cancel is not None and cancel.is_set(): raise CoreError("task_cancelled")
