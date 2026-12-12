@@ -28,6 +28,18 @@ use std::sync::{
     Arc,
 };
 
+impl From<&crate::steam::GameInstall> for GameQuery {
+    fn from(game: &crate::steam::GameInstall) -> Self {
+        Self {
+            appid: game.appid,
+            name: game.name.clone(),
+            localized_name: game.localized_name.clone(),
+            related_dlc: game.related_dlc.clone(),
+            instance_id: Some(game.instance_id.clone()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MatchProgress {
     pub phase: String,
@@ -55,6 +67,15 @@ pub fn match_games(
         if source_rules_changed(rules, &overrides.added, &settings) {
             return Err(invalid("source_rule_changed"));
         }
+        let mut matcher = Matcher {
+            store,
+            rules,
+            overrides,
+            name_hints,
+            ctx,
+            cancel,
+            now,
+        };
         let games = dedupe_games(games);
         let total = games.len();
         emit(&mut on_progress, "index", 0, total, true);
@@ -86,27 +107,15 @@ pub fn match_games(
                     force_fallback: false,
                     only_source: None,
                 };
-                let record = match match_one(
-                    store,
-                    rules,
-                    overrides,
-                    game,
-                    name_hints,
-                    previous.as_ref(),
-                    opts,
-                    ctx,
-                    cancel,
-                    now,
-                    &mut on_phase,
-                ) {
-                    Ok(r) => r,
-                    Err(e) => {
-                        finish_progress(&mut on_progress, results.len(), total);
-                        return Err(e);
-                    }
-                };
-                let summary = summary_for_game(&record, game);
-                on_update(&summary);
+                let summary =
+                    match matcher.run(game, previous.as_ref(), opts, &mut on_phase, &mut on_update)
+                    {
+                        Ok(r) => r,
+                        Err(e) => {
+                            finish_progress(&mut on_progress, results.len(), total);
+                            return Err(e);
+                        }
+                    };
                 results.push(summary);
             }
             for phase in ["index", "details", "fallback"] {
@@ -131,28 +140,22 @@ pub fn rematch_game(
     mut on_update: impl FnMut(&GameMatch),
 ) -> Result<GameMatch> {
     crate::operation::with_cancel(Arc::clone(cancel), || {
+        let mut matcher = Matcher {
+            store,
+            rules,
+            overrides,
+            name_hints,
+            ctx,
+            cancel,
+            now,
+        };
         let previous = store.load_match(game.appid)?;
         let opts = MatchOptions {
             force_details: true,
             force_fallback: true,
             only_source: None,
         };
-        let record = match_one(
-            store,
-            rules,
-            overrides,
-            game,
-            name_hints,
-            previous.as_ref(),
-            opts,
-            ctx,
-            cancel,
-            now,
-            &mut |_| {},
-        )?;
-        let summary = summary_for_game(&record, game);
-        on_update(&summary);
-        Ok(summary)
+        matcher.run(game, previous.as_ref(), opts, &mut |_| {}, &mut on_update)
     })
 }
 
@@ -177,6 +180,15 @@ pub fn rematch_source(
         if rule.role == SourceRole::FallbackIndexer {
             return Err(invalid("unknown_source"));
         }
+        let mut matcher = Matcher {
+            store,
+            rules,
+            overrides,
+            name_hints,
+            ctx,
+            cancel,
+            now,
+        };
         let games = dedupe_games(games);
         let mut results = Vec::with_capacity(games.len());
         let opts = MatchOptions {
@@ -189,22 +201,13 @@ pub fn rematch_source(
                 return Err(cancelled_error());
             }
             let previous = store.load_match(game.appid)?;
-            let record = match_one(
-                store,
-                rules,
-                overrides,
+            results.push(matcher.run(
                 game,
-                name_hints,
                 previous.as_ref(),
                 opts,
-                ctx,
-                cancel,
-                now,
                 &mut |_| {},
-            )?;
-            let summary = summary_for_game(&record, game);
-            on_update(&summary);
-            results.push(summary);
+                &mut on_update,
+            )?);
         }
         Ok(results)
     })
@@ -292,227 +295,251 @@ struct MatchOptions<'a> {
     only_source: Option<&'a str>,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn match_one(
-    store: &SourceStore,
-    rules: &[SourceRule],
-    overrides: &Overrides,
-    game: &GameQuery,
-    name_hints: &[String],
-    previous: Option<&GameMatchRecord>,
-    options: MatchOptions<'_>,
-    ctx: &mut RequestContext,
-    cancel: &Arc<AtomicBool>,
+struct Matcher<'a> {
+    store: &'a SourceStore,
+    rules: &'a [SourceRule],
+    overrides: &'a Overrides,
+    name_hints: &'a [String],
+    ctx: &'a mut RequestContext,
+    cancel: &'a Arc<AtomicBool>,
     now: u64,
-    on_phase: &mut dyn FnMut(&str),
-) -> Result<GameMatchRecord> {
-    let publishers = active_rules(rules, overrides, game.appid, SourceRole::Publisher);
-    let fallback_rules = active_rules(rules, overrides, game.appid, SourceRole::FallbackIndexer);
-    let publisher_ids: Vec<String> = publishers.iter().map(|r| r.id.clone()).collect();
-    let hints = merged_hints(game, name_hints);
-    let query = query_context(game, &hints, options.force_details, publisher_ids);
-    let key = game_input_key(
-        game,
-        &hints,
-        &subscriptions_snapshot(rules, overrides, game.appid),
-    );
-    let settings = store.load_settings()?;
-    if source_rules_changed(rules, &overrides.added, &settings) {
-        return Err(invalid("source_rule_changed"));
+}
+
+impl Matcher<'_> {
+    fn run(
+        &mut self,
+        game: &GameQuery,
+        previous: Option<&GameMatchRecord>,
+        options: MatchOptions<'_>,
+        on_phase: &mut dyn FnMut(&str),
+        on_update: &mut impl FnMut(&GameMatch),
+    ) -> Result<GameMatch> {
+        let record = self.match_record(game, previous, options, on_phase)?;
+        let summary = summary_for_game(&record, game);
+        on_update(&summary);
+        Ok(summary)
     }
-    let mut indexes: BTreeMap<String, Option<SourceIndex>> = BTreeMap::new();
-    for rule in &publishers {
-        indexes.insert(
-            rule.id.clone(),
-            store
-                .load_index(&rule.id)?
-                .filter(|idx| index::compatible(idx, rule)),
+
+    fn match_record(
+        &mut self,
+        game: &GameQuery,
+        previous: Option<&GameMatchRecord>,
+        options: MatchOptions<'_>,
+        on_phase: &mut dyn FnMut(&str),
+    ) -> Result<GameMatchRecord> {
+        let Self {
+            store,
+            rules,
+            overrides,
+            name_hints,
+            cancel,
+            now,
+            ..
+        } = *self;
+        let ctx = &mut *self.ctx;
+        let publishers = active_rules(rules, overrides, game.appid, SourceRole::Publisher);
+        let fallback_rules =
+            active_rules(rules, overrides, game.appid, SourceRole::FallbackIndexer);
+        let publisher_ids: Vec<String> = publishers.iter().map(|r| r.id.clone()).collect();
+        let hints = merged_hints(game, name_hints);
+        let query = query_context(game, &hints, options.force_details, publisher_ids);
+        let key = game_input_key(
+            game,
+            &hints,
+            &subscriptions_snapshot(rules, overrides, game.appid),
         );
-    }
-
-    let previous = previous.map(|r| {
-        current_record(r.clone(), rules, overrides, |rule| {
-            indexes.get(&rule.id).and_then(Option::as_ref).cloned()
-        })
-    });
-    let previous = previous.as_ref();
-
-    let mut known: Vec<SourceCandidate> = previous
-        .map(|r| {
-            r.sources
-                .values()
-                .flat_map(|s| s.candidates.iter().cloned())
-                .collect()
-        })
-        .unwrap_or_default();
-    if !fallback_rules.is_empty() {
-        if let Some(fb) = previous
-            .and_then(|r| r.fallback.as_ref())
-            .filter(|f| f.status == FallbackMatchStatus::Matched)
-        {
-            known.extend(fb.candidates.iter().cloned());
+        let settings = store.load_settings()?;
+        if source_rules_changed(rules, &overrides.added, &settings) {
+            return Err(invalid("source_rule_changed"));
         }
-    }
+        let mut indexes: BTreeMap<String, Option<SourceIndex>> = BTreeMap::new();
+        for rule in &publishers {
+            indexes.insert(
+                rule.id.clone(),
+                store
+                    .load_index(&rule.id)?
+                    .filter(|idx| index::compatible(idx, rule)),
+            );
+        }
 
-    let target = options
-        .only_source
-        .map(|t| {
-            publishers
-                .iter()
-                .find(|r| r.id == t)
-                .copied()
-                .ok_or_else(|| invalid("unknown_source"))
-        })
-        .transpose()?;
-    let mut sources = BTreeMap::new();
-    if let (Some(target), Some(prev)) = (target, previous.filter(|r| r.input_key == key)) {
-        for rule in publishers.iter().filter(|r| r.id != target.id) {
-            if let Some(s) = prev.sources.get(&rule.id) {
-                sources.insert(rule.id.clone(), s.clone());
+        let previous = previous.map(|r| {
+            current_record(r.clone(), rules, overrides, |rule| {
+                indexes.get(&rule.id).and_then(Option::as_ref).cloned()
+            })
+        });
+        let previous = previous.as_ref();
+
+        let mut known: Vec<SourceCandidate> = previous
+            .map(|r| {
+                r.sources
+                    .values()
+                    .flat_map(|s| s.candidates.iter().cloned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !fallback_rules.is_empty() {
+            if let Some(fb) = previous
+                .and_then(|r| r.fallback.as_ref())
+                .filter(|f| f.status == FallbackMatchStatus::Matched)
+            {
+                known.extend(fb.candidates.iter().cloned());
             }
         }
-    }
 
-    let force_details =
-        |rule: &SourceRule| options.force_details && target.is_none_or(|t| t.id == rule.id);
-    on_phase("details");
-    let match_source = |rule: &SourceRule,
-                        sources: &mut BTreeMap<String, SourceMatchRecord>,
-                        known: &mut Vec<SourceCandidate>,
-                        ctx: &mut RequestContext| {
-        if cancelled(cancel) {
-            return Err(cancelled_error());
+        let target = options
+            .only_source
+            .map(|t| {
+                publishers
+                    .iter()
+                    .find(|r| r.id == t)
+                    .copied()
+                    .ok_or_else(|| invalid("unknown_source"))
+            })
+            .transpose()?;
+        let mut sources = BTreeMap::new();
+        if let (Some(target), Some(prev)) = (target, previous.filter(|r| r.input_key == key)) {
+            for rule in publishers.iter().filter(|r| r.id != target.id) {
+                if let Some(s) = prev.sources.get(&rule.id) {
+                    sources.insert(rule.id.clone(), s.clone());
+                }
+            }
         }
-        let prev_src = sources
-            .get(&rule.id)
-            .or_else(|| previous.and_then(|r| r.sources.get(&rule.id)));
-        let source = match_publisher_source(
-            store,
-            rule,
-            settings.script_sources.get(&rule.id).map(String::as_str),
-            indexes.get(&rule.id).and_then(Option::as_ref),
-            game,
+
+        let force_details =
+            |rule: &SourceRule| options.force_details && target.is_none_or(|t| t.id == rule.id);
+        on_phase("details");
+        let match_source = |rule: &SourceRule,
+                            sources: &mut BTreeMap<String, SourceMatchRecord>,
+                            known: &mut Vec<SourceCandidate>,
+                            ctx: &mut RequestContext| {
+            if cancelled(cancel) {
+                return Err(cancelled_error());
+            }
+            let prev_src = sources
+                .get(&rule.id)
+                .or_else(|| previous.and_then(|r| r.sources.get(&rule.id)));
+            let source = match_publisher_source(
+                store,
+                rule,
+                settings.script_sources.get(&rule.id).map(String::as_str),
+                indexes.get(&rule.id).and_then(Option::as_ref),
+                game,
+                &query,
+                prev_src,
+                force_details(rule),
+                ctx,
+                cancel,
+                now,
+                known,
+            )?;
+            known.extend(source.candidates.iter().cloned());
+            sources.insert(rule.id.clone(), source);
+            Ok(())
+        };
+        if let Some(target) = target {
+            match_source(target, &mut sources, &mut known, ctx)?;
+        }
+        if !has_publisher_match(&sources) {
+            for rule in &publishers {
+                if !sources.contains_key(&rule.id) {
+                    match_source(rule, &mut sources, &mut known, ctx)?;
+                }
+            }
+        }
+
+        let discarded_attempt = || -> Result<Option<GameMatchRecord>> {
+            if cancelled(cancel) {
+                return Err(cancelled_error());
+            }
+            let Some((latest_rules, latest_overrides)) =
+                changed_match_settings(store, &settings, &key, game, name_hints, rules)?
+            else {
+                return Ok(None);
+            };
+            Ok(Some(
+                previous
+                    .map(|r| {
+                        current_record(r.clone(), &latest_rules, &latest_overrides, |rule| {
+                            store.load_index(&rule.id).ok().flatten()
+                        })
+                    })
+                    .unwrap_or_else(|| pending_record(game, key.clone(), now)),
+            ))
+        };
+
+        let publisher_matched = has_publisher_match(&sources);
+        on_phase("fallback");
+        if !publisher_matched && !publishers.is_empty() && !fallback_rules.is_empty() {
+            if let Some(record) = discarded_attempt()? {
+                return Ok(record);
+            }
+        }
+        let known_before_fallback = known.len();
+        let fallback = decide_fallback(
             &query,
-            prev_src,
-            force_details(rule),
+            previous,
+            &known,
+            &fallback_rules,
+            &settings.script_sources,
+            !publishers.is_empty(),
+            publisher_matched,
+            options.force_fallback,
             ctx,
             cancel,
             now,
-            known,
         )?;
-        known.extend(source.candidates.iter().cloned());
-        sources.insert(rule.id.clone(), source);
-        Ok(())
-    };
-    if let Some(target) = target {
-        match_source(target, &mut sources, &mut known, ctx)?;
-    }
-    if !has_publisher_match(&sources) {
-        for rule in &publishers {
-            if !sources.contains_key(&rule.id) {
-                match_source(rule, &mut sources, &mut known, ctx)?;
+
+        if !publisher_matched {
+            if let Some(fb) = fallback
+                .as_ref()
+                .filter(|f| f.status == FallbackMatchStatus::Matched)
+            {
+                known.extend(fb.candidates.iter().cloned());
+                for rule in &publishers {
+                    let idx = indexes.get(&rule.id).and_then(Option::as_ref);
+                    if !idx.is_some_and(|idx| {
+                        idx.entries.iter().any(|e| {
+                            !e.is_complete()
+                                && e.step_data.is_none()
+                                && upstream_identity(&e.page, query.appid, &known).is_some()
+                                && upstream_identity(
+                                    &e.page,
+                                    query.appid,
+                                    &known[..known_before_fallback],
+                                )
+                                .is_none()
+                        })
+                    }) {
+                        continue;
+                    }
+                    if let Some(record) = discarded_attempt()? {
+                        return Ok(record);
+                    }
+                    match_source(rule, &mut sources, &mut known, ctx)?;
+                }
             }
         }
-    }
 
-    let discarded_attempt = || -> Result<Option<GameMatchRecord>> {
-        if cancelled(cancel) {
-            return Err(cancelled_error());
-        }
-        let Some((latest_rules, latest_overrides)) =
-            changed_match_settings(store, &settings, &key, game, name_hints, rules)?
-        else {
-            return Ok(None);
-        };
-        Ok(Some(
-            previous
-                .map(|r| {
-                    current_record(r.clone(), &latest_rules, &latest_overrides, |rule| {
-                        store.load_index(&rule.id).ok().flatten()
-                    })
-                })
-                .unwrap_or_else(|| pending_record(game, key.clone(), now)),
-        ))
-    };
-
-    let publisher_matched = has_publisher_match(&sources);
-    on_phase("fallback");
-    if !publisher_matched && !publishers.is_empty() && !fallback_rules.is_empty() {
         if let Some(record) = discarded_attempt()? {
             return Ok(record);
         }
-    }
-    let known_before_fallback = known.len();
-    let fallback = decide_fallback(
-        &query,
-        previous,
-        &known,
-        &fallback_rules,
-        &settings.script_sources,
-        !publishers.is_empty(),
-        publisher_matched,
-        options.force_fallback,
-        ctx,
-        cancel,
-        now,
-    )?;
-
-    if !publisher_matched {
-        if let Some(fb) = fallback
-            .as_ref()
-            .filter(|f| f.status == FallbackMatchStatus::Matched)
-        {
-            known.extend(fb.candidates.iter().cloned());
-            for rule in &publishers {
-                let idx = indexes.get(&rule.id).and_then(Option::as_ref);
-                if !idx.is_some_and(|idx| {
-                    idx.entries.iter().any(|e| {
-                        !e.is_complete()
-                            && e.step_data.is_none()
-                            && upstream_identity(&e.page, query.appid, &known).is_some()
-                            && upstream_identity(
-                                &e.page,
-                                query.appid,
-                                &known[..known_before_fallback],
-                            )
-                            .is_none()
-                    })
-                }) {
-                    continue;
-                }
-                if let Some(record) = discarded_attempt()? {
-                    return Ok(record);
-                }
-                match_source(rule, &mut sources, &mut known, ctx)?;
-            }
+        let source_count = sources.len();
+        let record = GameMatchRecord {
+            sources,
+            fallback,
+            ..pending_record(game, key, now)
+        };
+        let record = current_record(record, rules, overrides, |r| {
+            store.load_index(&r.id).ok().flatten()
+        });
+        if cancelled(cancel) {
+            return Err(cancelled_error());
         }
+        if record.sources.len() == source_count {
+            store.save_match(&record)?;
+        }
+        Ok(record)
     }
-
-    if let Some(record) = discarded_attempt()? {
-        return Ok(record);
-    }
-    let source_count = sources.len();
-    let record = GameMatchRecord {
-        schema_version: GAME_MATCH_SCHEMA_VERSION,
-        appid: game.appid,
-        name: game.name.clone(),
-        localized_name: game.localized_name.clone(),
-        input_key: key,
-        status: GameMatchStatus::Pending,
-        sources,
-        fallback,
-        updated_at: now,
-    };
-    let record = current_record(record, rules, overrides, |r| {
-        store.load_index(&r.id).ok().flatten()
-    });
-    if cancelled(cancel) {
-        return Err(cancelled_error());
-    }
-    if record.sources.len() == source_count {
-        store.save_match(&record)?;
-    }
-    Ok(record)
 }
 
 fn has_publisher_match(sources: &BTreeMap<String, SourceMatchRecord>) -> bool {

@@ -1,33 +1,32 @@
 //! Resolve a selected archive URL from the cached source candidate.
 use crate::sources::{
     canonical,
-    model::{SourceCandidate, SourceRule, Variant},
+    model::{SourceCandidate, SourceRule},
     registry::SourceRegistry,
     validate,
 };
-use serde::Serialize;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 pub use crate::projection::DomainError as ResolveError;
 pub type ResolveResult<T> = std::result::Result<T, ResolveError>;
 
-/// Ordered, explicit candidate binding hashed into the selection id
-/// (p1-zip-orchestration §1.1). `mirrors_zip` binds only ZIP mirrors; unrelated
-/// EXE mirrors or labels must not invalidate a ZIP selection.
-#[derive(Debug, Serialize)]
-struct ZipCandidateBinding<'a> {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    parser_fingerprint: Option<&'a str>,
-    source_id: &'a str,
-    source_record_id: &'a str,
-    game_appid: u32,
-    variant: Variant,
-    languages: &'a [String],
-    version_identity: &'a str,
-    source_page: &'a str,
-    requires_dlc: &'a Option<Vec<u32>>,
-    excludes_dlc: &'a Option<Vec<u32>>,
-    mirrors_zip: Vec<&'a str>,
+pub(crate) fn selection_binding(candidate: &SourceCandidate, appid: u32) -> Value {
+    let mut binding = json!({
+        "source_id": candidate.source_id,
+        "source_record_id": candidate.source_record_id,
+        "game_appid": appid,
+        "variant": candidate.variant,
+        "languages": candidate.languages,
+        "version_identity": candidate.version_identity,
+        "source_page": candidate.source_page,
+        "requires_dlc": candidate.requires_dlc,
+        "excludes_dlc": candidate.excludes_dlc
+    });
+    if let Some(parser) = &candidate.parser_fingerprint {
+        binding["parser_fingerprint"] = json!(parser);
+    }
+    binding
 }
 
 /// ZIP mirrors of a candidate in original order (labels dropped).
@@ -48,19 +47,9 @@ pub fn zip_selection_id(candidate: &SourceCandidate) -> Option<String> {
     if mirrors_zip.is_empty() {
         return None;
     }
-    let binding = ZipCandidateBinding {
-        parser_fingerprint: candidate.parser_fingerprint.as_deref(),
-        source_id: &candidate.source_id,
-        source_record_id: &candidate.source_record_id,
-        game_appid: appid,
-        variant: candidate.variant,
-        languages: &candidate.languages,
-        version_identity: &candidate.version_identity,
-        source_page: &candidate.source_page,
-        requires_dlc: &candidate.requires_dlc,
-        excludes_dlc: &candidate.excludes_dlc,
-        mirrors_zip,
-    };
+    // Only ZIP URLs participate in this selection id.
+    let mut binding = selection_binding(candidate, appid);
+    binding["mirrors_zip"] = json!(mirrors_zip);
     let bytes = canonical::canonical_bytes(&binding).ok()?;
     let digest = format!("{:x}", Sha256::digest(bytes));
     Some(format!("zip-selection-{}-{appid}", &digest[..24]))
@@ -234,10 +223,7 @@ impl MirrorKind {
     /// in whether a fragment is rejected (see `acquire.rs` `ArchiveKind::url`).
     /// Returns `None` when illegal.
     fn validate(self, url: &str, hosts: &[String]) -> Option<String> {
-        match self {
-            Self::Zip => validate::allowed_url(url, hosts, true).ok(),
-            Self::Exe => validate::allowed_url(url, hosts, false).ok(),
-        }
+        validate::allowed_url(url, hosts, matches!(self, Self::Zip)).ok()
     }
 }
 
@@ -267,49 +253,32 @@ pub(crate) fn select_download_url(
     rule: &SourceRule,
     kind: MirrorKind,
 ) -> ResolveResult<String> {
-    let total = candidate
+    let mut mirrors = candidate
         .mirrors
         .iter()
         .filter(|mirror| mirror.format == kind.format())
-        .count();
-    if total == 0 {
+        .peekable();
+    if mirrors.peek().is_none() {
         if let Some(code) = kind.unavailable_code() {
             return Err(ResolveError::code(code));
         }
     }
-    let mut legal: Vec<String> = Vec::new();
-    let mut keys: Vec<String> = Vec::new();
-    for mirror in candidate
-        .mirrors
-        .iter()
-        .filter(|mirror| mirror.format == kind.format())
-    {
-        let Some(valid) = kind.validate(&mirror.url, &rule.download_hosts) else {
-            continue;
-        };
-        let key = normalized_url(&valid).unwrap_or_else(|| valid.clone());
-        if !keys.contains(&key) {
-            keys.push(key);
-            legal.push(valid);
-        }
-    }
-    if legal.is_empty() {
-        return Err(ResolveError::code("invalid_download_url"));
-    }
-    let mut basenames: Vec<String> = Vec::new();
-    for url in &legal {
-        let basename = url_basename(url);
-        if !basenames.contains(&basename) {
-            basenames.push(basename);
-        }
-    }
-    if basenames.len() >= 2 {
-        return Err(ResolveError::code(kind.ambiguous_code()));
-    }
-    legal
-        .into_iter()
+    let mut legal = mirrors.filter_map(|mirror| kind.validate(&mirror.url, &rule.download_hosts));
+    let first = legal
         .next()
-        .ok_or_else(|| ResolveError::code("invalid_download_url"))
+        .ok_or_else(|| ResolveError::code("invalid_download_url"))?;
+    let basename = url_basename(&first);
+    let mut keys = vec![normalized_url(&first).unwrap_or_else(|| first.clone())];
+    for url in legal {
+        let key = normalized_url(&url).unwrap_or_else(|| url.clone());
+        if !keys.contains(&key) {
+            if url_basename(&url) != basename {
+                return Err(ResolveError::code(kind.ambiguous_code()));
+            }
+            keys.push(key);
+        }
+    }
+    Ok(first)
 }
 
 /// Whether a source-cache date evidence means "already released"
@@ -428,6 +397,7 @@ pub(crate) fn resolve_selection(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sources::model::Variant;
     use crate::sources::model::{Mirror, SourceCandidate};
 
     fn mirror(url: &str, format: &str) -> Mirror {

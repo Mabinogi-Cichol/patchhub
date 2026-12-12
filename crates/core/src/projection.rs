@@ -164,7 +164,11 @@ impl ProjectionState {
         };
         let transactions =
             TransactionSnapshot::load_ro(state_dir, steam).map_err(DomainError::from_operation)?;
-        let queries: Vec<_> = steam.installs.iter().map(query).collect();
+        let queries: Vec<_> = steam
+            .installs
+            .iter()
+            .map(sources::GameQuery::from)
+            .collect();
         let sources =
             SourceSnapshot::load(state_dir, &queries, now).map_err(DomainError::from_operation)?;
         Ok(Self {
@@ -243,15 +247,6 @@ pub struct PreviewReport {
     pub blockers: Vec<String>,
     pub changes: Vec<ProposedChange>,
     pub diagnostics: Vec<ProjectionDiagnostic>,
-}
-pub(crate) fn query(game: &steam::GameInstall) -> sources::GameQuery {
-    sources::GameQuery {
-        appid: game.appid,
-        name: game.name.clone(),
-        localized_name: game.localized_name.clone(),
-        related_dlc: game.related_dlc.clone(),
-        instance_id: Some(game.instance_id.clone()),
-    }
 }
 fn check_cancel(inputs: &ProjectionInputs<'_>) -> Result<(), DomainError> {
     if inputs.cancel.load(Ordering::Relaxed) {
@@ -380,7 +375,7 @@ fn project_instance_impl(
     let instance_blockers = instance_action_blockers(game, inputs.cancel);
     let (source_summaries, matches, discovery) = if let Some(snapshot) = inputs.sources {
         let registry = snapshot.registry();
-        let query = query(game);
+        let query = sources::GameQuery::from(game);
         let candidates = registry.dynamic_zip_candidates(&query);
         let mut choices = Vec::new();
         for candidate in &candidates {
@@ -665,7 +660,8 @@ pub fn preview(
                 report.blockers.push("selection_not_found".into());
                 return Ok(report);
             };
-            match installer::resolve_zip(snapshot.registry(), &query(game), &id) {
+            match installer::resolve_zip(snapshot.registry(), &sources::GameQuery::from(game), &id)
+            {
                 Ok(selection) => {
                     report.release_id = Some(selection.release_id.clone());
                     if let Some(plan) = latest_plan(inputs, game, &selection.release_id, Some(&id))
@@ -714,7 +710,11 @@ pub fn preview(
             let snapshot = inputs
                 .sources
                 .ok_or_else(|| DomainError::code("selection_not_found"))?;
-            installer::exe_resolve::resolve_exe(snapshot.registry(), &query(game), &id)?;
+            installer::exe_resolve::resolve_exe(
+                snapshot.registry(),
+                &sources::GameQuery::from(game),
+                &id,
+            )?;
             report.selection_id = Some(id);
         }
     }

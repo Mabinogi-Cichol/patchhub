@@ -11,14 +11,12 @@ use serde::{de::DeserializeOwned, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const SHORT_LOCK_TIMEOUT: Duration = Duration::from_secs(2);
 const WRITE_RETRY_DELAY: Duration = Duration::from_millis(20);
-const WRITE_RETRIES: u32 = 5;
 
 #[derive(Debug, Clone)]
 pub struct StorePaths {
@@ -442,42 +440,11 @@ fn default_settings() -> SettingsFile {
 }
 
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| invalid("linked_source_state"))?;
-    ensure_directory(parent)?;
-    if let Ok(meta) = fs::symlink_metadata(path) {
-        if linked(&meta) || !meta.is_file() {
-            return Err(invalid("linked_source_state"));
-        }
-    }
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "state".into());
-    let tmp = parent.join(format!(".{name}.{}.tmp", uuid::Uuid::new_v4().simple()));
-    {
-        let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
-        }
-        file.write_all(bytes)?;
-        file.sync_all()?;
-    }
-    for attempt in 0..=WRITE_RETRIES {
-        if attempt > 0 {
-            std::thread::sleep(WRITE_RETRY_DELAY);
-        }
-        if fs::rename(&tmp, path).is_ok() {
-            #[cfg(unix)]
-            sync_dir(parent);
-            return Ok(());
-        }
-    }
-    let _ = fs::remove_file(&tmp);
-    Err(invalid("source_state_busy"))
+    let _parent =
+        crate::atomic_file::replace(path, bytes, "linked_source_state", "source_state_busy")?;
+    #[cfg(unix)]
+    crate::atomic_file::sync_dir(_parent);
+    Ok(())
 }
 
 pub fn read_bounded(path: &Path) -> Result<Option<Vec<u8>>> {
@@ -531,26 +498,8 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     )
 }
 
-fn ensure_directory(dir: &Path) -> std::io::Result<()> {
-    fs::create_dir_all(dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
-    }
-    for ancestor in dir.ancestors().filter(|a| !a.as_os_str().is_empty()) {
-        if linked(&fs::symlink_metadata(ancestor)?) {
-            return Err(invalid("linked_source_state"));
-        }
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn sync_dir(dir: &Path) {
-    if let Ok(handle) = File::open(dir) {
-        let _ = handle.sync_all();
-    }
+fn ensure_directory(dir: &Path) -> Result<()> {
+    crate::atomic_file::ensure_directory(dir, "linked_source_state")
 }
 
 pub(crate) fn decode_settings(bytes: &[u8]) -> Result<SettingsFile> {

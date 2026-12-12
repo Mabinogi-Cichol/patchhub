@@ -10,7 +10,7 @@ use crate::{
     catalog::Platform,
     install::{self, InstallOperation},
     operation,
-    projection::{query, DomainError},
+    projection::DomainError,
     sources, steam,
 };
 use std::{
@@ -341,7 +341,7 @@ pub fn install(
                 let source = sources::Sources::open(deps.host.state_dir())?;
                 let selection = super::manual_selection::resolve_download(
                     source.registry(),
-                    &query(game),
+                    &sources::GameQuery::from(game),
                     input,
                 )
                 .map_err(|e| DomainError::code(e.code))?;
@@ -379,25 +379,28 @@ pub fn install(
                 let exe = acquired.format == "exe";
                 execute(Some(&selection), Some(acquired), exe)
             }
-            InstallTarget::PublisherZipSelection { selection_id } => {
+            InstallTarget::PublisherZipSelection { .. }
+            | InstallTarget::PublisherExeSelection { .. } => {
+                let (selection_id, kind, exe) = match &request.target {
+                    InstallTarget::PublisherExeSelection { selection_id } => {
+                        (selection_id.as_str(), super::resolve::MirrorKind::Exe, true)
+                    }
+                    InstallTarget::PublisherZipSelection { selection_id } => (
+                        selection_id.as_str(),
+                        super::resolve::MirrorKind::Zip,
+                        false,
+                    ),
+                    _ => unreachable!(),
+                };
                 let source = sources::Sources::open(deps.host.state_dir())?;
-                let selection = super::resolve::resolve_zip(
+                let selection = super::resolve::resolve_selection(
                     source.registry(),
-                    &query(game),
-                    selection_id.as_str(),
+                    &sources::GameQuery::from(game),
+                    selection_id,
+                    kind,
                 )
                 .map_err(|e| DomainError::code(e.code))?;
-                execute(Some(&selection), None, false)
-            }
-            InstallTarget::PublisherExeSelection { selection_id } => {
-                let source = sources::Sources::open(deps.host.state_dir())?;
-                let selection = super::exe_resolve::resolve_exe(
-                    source.registry(),
-                    &query(game),
-                    selection_id.as_str(),
-                )
-                .map_err(|e| DomainError::code(e.code))?;
-                execute(Some(&selection), None, true)
+                execute(Some(&selection), None, exe)
             }
         })
     })
@@ -412,11 +415,7 @@ pub fn install(
         }
     })?;
     if let Some(warning) = initialization_warning {
-        let error = &mut execution.transaction.error;
-        *error = Some(match error.take() {
-            Some(previous) => format!("{previous}; {warning}"),
-            None => warning,
-        });
+        super::orchestrator::append_warning(&mut execution.transaction, warning);
     }
     let mut outcome = InstallerOutcome::from_transaction(&execution.transaction, None, None);
     // Never upgrade a shared lock. The route's task/request owners are gone here.

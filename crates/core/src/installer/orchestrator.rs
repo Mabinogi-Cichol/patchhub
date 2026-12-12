@@ -5,6 +5,7 @@
 use super::acquire::{self, DownloadRequest, Transport};
 use super::exe_orchestrator;
 use super::outcome::CancellationCause;
+use super::requests::{RequestBinding, RequestLedger, RequestRecord};
 use super::resolve::ResolvedZipCandidate;
 use super::store::InstallerPaths;
 use super::{zip_direct, zip_recipe};
@@ -68,13 +69,29 @@ pub fn request_binding(
     release_id: Option<&str>,
     operation: InstallOperation,
     content_id: Option<&str>,
-) -> super::requests::RequestBinding {
-    super::requests::RequestBinding {
+) -> RequestBinding {
+    RequestBinding {
         instance_id: instance_id.to_string(),
         selection_id: selection_id.map(str::to_string),
         release_id: release_id.map(str::to_string),
         operation: operation_name(operation).to_string(),
         content_id: content_id.map(str::to_string),
+    }
+}
+
+impl RequestRecord {
+    fn pending(request_id: &str, binding: &RequestBinding) -> Self {
+        let now = now_unix();
+        Self {
+            request_id: request_id.to_string(),
+            binding: binding.clone(),
+            transaction_id: None,
+            plan_id: None,
+            state: None,
+            error: None,
+            created_at: now,
+            updated_at: now,
+        }
     }
 }
 
@@ -85,22 +102,13 @@ pub fn request_binding(
 pub fn begin_request(
     paths: &InstallerPaths,
     request_id: &str,
-    binding: &super::requests::RequestBinding,
+    binding: &RequestBinding,
 ) -> ZipTaskResult<Option<Transaction>> {
-    let ledger = super::requests::RequestLedger::open(paths).map_err(installer_error)?;
+    let ledger = RequestLedger::open(paths).map_err(installer_error)?;
     let Some(record) = ledger.get(request_id).map_err(installer_error)? else {
-        let now = now_unix();
-        let record = super::requests::RequestRecord {
-            request_id: request_id.to_string(),
-            binding: binding.clone(),
-            transaction_id: None,
-            plan_id: None,
-            state: None,
-            error: None,
-            created_at: now,
-            updated_at: now,
-        };
-        ledger.record(&record).map_err(installer_error)?;
+        ledger
+            .record(&RequestRecord::pending(request_id, binding))
+            .map_err(installer_error)?;
         return Ok(None);
     };
     // Compare (instance_id, operation, selection identity) first (N6 step 1).
@@ -131,24 +139,15 @@ pub fn begin_request(
 pub fn record_plan(
     paths: &InstallerPaths,
     request_id: &str,
-    binding: &super::requests::RequestBinding,
+    binding: &RequestBinding,
     plan_id: &str,
     content_id: &str,
 ) -> ZipTaskResult<()> {
-    let ledger = super::requests::RequestLedger::open(paths).map_err(installer_error)?;
-    let now = now_unix();
-    let mut binding = binding.clone();
-    binding.content_id = Some(content_id.to_string());
-    let record = super::requests::RequestRecord {
-        request_id: request_id.to_string(),
-        binding,
-        transaction_id: None,
-        plan_id: Some(plan_id.to_string()),
-        state: Some("planned".to_string()),
-        error: None,
-        created_at: now,
-        updated_at: now,
-    };
+    let ledger = RequestLedger::open(paths).map_err(installer_error)?;
+    let mut record = RequestRecord::pending(request_id, binding);
+    record.binding.content_id = Some(content_id.to_string());
+    record.plan_id = Some(plan_id.to_string());
+    record.state = Some("planned".to_string());
     ledger.record(&record).map_err(installer_error)
 }
 
@@ -156,24 +155,17 @@ pub fn record_plan(
 pub fn record_terminal(
     paths: &InstallerPaths,
     request_id: &str,
-    binding: &super::requests::RequestBinding,
+    binding: &RequestBinding,
     content_id: &str,
     transaction: &Transaction,
 ) -> ZipTaskResult<()> {
-    let ledger = super::requests::RequestLedger::open(paths).map_err(installer_error)?;
-    let now = now_unix();
-    let mut binding = binding.clone();
-    binding.content_id = Some(content_id.to_string());
-    let record = super::requests::RequestRecord {
-        request_id: request_id.to_string(),
-        binding,
-        transaction_id: Some(transaction.transaction_id.clone()),
-        plan_id: Some(transaction.plan_id.clone()),
-        state: Some(transaction.state.clone()),
-        error: transaction.error.clone(),
-        created_at: now,
-        updated_at: now,
-    };
+    let ledger = RequestLedger::open(paths).map_err(installer_error)?;
+    let mut record = RequestRecord::pending(request_id, binding);
+    record.binding.content_id = Some(content_id.to_string());
+    record.transaction_id = Some(transaction.transaction_id.clone());
+    record.plan_id = Some(transaction.plan_id.clone());
+    record.state = Some(transaction.state.clone());
+    record.error = transaction.error.clone();
     ledger.record(&record).map_err(installer_error)
 }
 
@@ -296,7 +288,7 @@ pub(crate) fn claim_request(
 pub(crate) fn begin_extraction_request(
     paths: &InstallerPaths,
     request: &str,
-    binding: &super::requests::RequestBinding,
+    binding: &RequestBinding,
     warnings: &mut Vec<String>,
 ) -> ZipTaskResult<Option<Transaction>> {
     match begin_request(paths, request, binding) {
@@ -318,7 +310,7 @@ pub(crate) fn begin_extraction_request(
 pub(crate) fn record_extraction_terminal(
     paths: &InstallerPaths,
     request: &str,
-    binding: &super::requests::RequestBinding,
+    binding: &RequestBinding,
     content: &str,
     transaction: &mut Transaction,
 ) {
@@ -431,7 +423,7 @@ pub(crate) fn execute_archive(
 fn extract_zip(
     inputs: &ArchiveInstallInputs<'_>,
     deps: &ZipInstallDeps<'_>,
-    binding: &super::requests::RequestBinding,
+    binding: &RequestBinding,
     acquired: acquire::AcquiredArchive,
     warnings: Vec<String>,
 ) -> ZipTaskResult<(install::DirectPlan, Transaction, String)> {
