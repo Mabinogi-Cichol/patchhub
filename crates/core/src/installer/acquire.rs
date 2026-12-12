@@ -918,16 +918,11 @@ mod tests {
         let (_temp, paths) = setup();
         let hosts = hosts();
         let bytes = data(b"payload");
+        let request = request("https://download.example.com/a.zip", &hosts);
         let mut redirect = response(302, Vec::new(), None);
         redirect.location = Some("https://evil.example.com/b.zip".to_string());
         let transport = FakeTransport::new(vec![redirect]);
-        let error = download(
-            &transport,
-            &request("https://download.example.com/a.zip", &hosts),
-            &paths,
-            false,
-        )
-        .unwrap_err();
+        let error = download(&transport, &request, &paths, false).unwrap_err();
         assert_eq!(error.to_string(), "invalid_download_url");
 
         // An approved hop is followed and content identity is established.
@@ -936,13 +931,7 @@ mod tests {
         let mut final_response = response(200, bytes.clone(), Some(bytes.len() as u64));
         final_response.final_url = "https://download.example.com/mirror/b.zip".into();
         let transport = FakeTransport::new(vec![redirect, final_response]);
-        let acquired = download(
-            &transport,
-            &request("https://download.example.com/a.zip", &hosts),
-            &paths,
-            false,
-        )
-        .unwrap();
+        let acquired = download(&transport, &request, &paths, false).unwrap();
         assert_eq!(acquired.source, Acquisition::Downloaded);
         assert_eq!(transport.calls().len(), 2);
     }

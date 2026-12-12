@@ -33,24 +33,21 @@ fn fixed_cross_language_corpus() {
             c["name"]
         );
     }
-    for c in cases["responses"].as_array().unwrap() {
-        let method = serde_json::from_value(c["method"].clone()).unwrap();
-        let result = validate_response(&c["response"], "fixture", Some(method));
-        assert_eq!(
-            result.err().map(|e| e.code),
-            c["error"].as_str().map(str::to_owned),
-            "response {}",
-            c["name"]
-        );
-    }
-    for c in cases["events"].as_array().unwrap() {
-        let result = validate_event(&c["event"], "fixture");
-        assert_eq!(
-            result.err().map(|e| e.code),
-            c["error"].as_str().map(str::to_owned),
-            "event {}",
-            c["name"]
-        );
+    for (kind, entries) in [("response", "responses"), ("event", "events")] {
+        for c in cases[entries].as_array().unwrap() {
+            let result = if kind == "response" {
+                let method = serde_json::from_value(c["method"].clone()).unwrap();
+                validate_response(&c["response"], "fixture", Some(method)).err()
+            } else {
+                validate_event(&c["event"], "fixture").err()
+            };
+            assert_eq!(
+                result.map(|e| e.code),
+                c["error"].as_str().map(str::to_owned),
+                "{kind} {}",
+                c["name"]
+            );
+        }
     }
     for c in cases["sequences"].as_array().unwrap() {
         let mut cursor = EventSequence::new("fixture".into());
