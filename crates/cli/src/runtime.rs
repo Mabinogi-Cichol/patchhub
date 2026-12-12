@@ -268,8 +268,10 @@ pub fn execute_controlled(
     request_id: &str,
     cancel: &Arc<AtomicBool>,
 ) -> Result<Value, DomainError> {
+    use installer::{backup::BackupService, cache::CacheService, service::ValidatedHostContext};
     use RequestParams::*;
     let host = params.host();
+    let validated_host = || ValidatedHostContext::new(&state(host)?, &host.roots, host.platform);
     if matches!(
         params,
         InstallPatch(_) | Recover(_) | DiscardPlan(_) | CleanupCache(_) | CleanupBackups(_)
@@ -288,12 +290,13 @@ pub fn execute_controlled(
         GetScriptSourcePrompt(_) => {
             return Ok(json!({"prompt": sources::script::AI_SOURCE_PROMPT}))
         }
-        BackupStatus(_) | CleanupBackups(_) => {
-            return backups(host, matches!(params, CleanupBackups(_)))
-        }
-        CacheStatus(_) | CleanupCache(_) => return cache(host, matches!(params, CleanupCache(_))),
-        GameCacheStatus(_) | CleanupGameCache(_) => {
-            return game_cache(host, matches!(params, CleanupGameCache(_)))
+        BackupStatus(_) => return value(BackupService::new(&validated_host()?).inspect()?),
+        CleanupBackups(_) => return value(BackupService::new(&validated_host()?).cleanup()?),
+        CacheStatus(_) => return value(CacheService::new(&validated_host()?).inspect()?),
+        CleanupCache(_) => return value(CacheService::new(&validated_host()?).cleanup()?),
+        GameCacheStatus(_) => return value(sources::store::inspect_game_cache(&state(host)?)),
+        CleanupGameCache(_) => {
+            return value(sources::store::cleanup_game_cache(&state(host)?).map_err(err)?)
         }
         UpdateSource(_) | MatchGames(_) | RematchGame(_) => {
             return execute_streaming_with_browser(params, cancel, None, &mut |_| {})
@@ -390,47 +393,6 @@ pub fn execute_controlled(
     }
 }
 
-fn match_status(status: &sources::GameMatchStatus) -> String {
-    serde_json::to_value(status)
-        .ok()
-        .and_then(|value| value.as_str().map(str::to_owned))
-        .unwrap_or_else(|| "pending".to_string())
-}
-
-fn backups(params: &HostInputs, delete: bool) -> Result<Value, DomainError> {
-    let state = state(params)?;
-    let host =
-        installer::service::ValidatedHostContext::new(&state, &params.roots, params.platform)?;
-    let service = installer::backup::BackupService::new(&host);
-    if delete {
-        value(service.cleanup()?)
-    } else {
-        value(service.inspect()?)
-    }
-}
-
-/// Thin adapter to the validated core cache service.
-fn cache(params: &HostInputs, delete: bool) -> Result<Value, DomainError> {
-    let state = state(params)?;
-    let host =
-        installer::service::ValidatedHostContext::new(&state, &params.roots, params.platform)?;
-    let service = installer::cache::CacheService::new(&host);
-    if delete {
-        value(service.cleanup()?)
-    } else {
-        value(service.inspect()?)
-    }
-}
-
-fn game_cache(params: &HostInputs, delete: bool) -> Result<Value, DomainError> {
-    let state = state(params)?;
-    if delete {
-        value(sources::store::cleanup_game_cache(&state).map_err(err)?)
-    } else {
-        value(sources::store::inspect_game_cache(&state))
-    }
-}
-
 fn game_query(install: &steam::GameInstall) -> sources::GameQuery {
     sources::GameQuery {
         appid: install.appid,
@@ -516,7 +478,7 @@ fn match_update_value(result: &sources::GameMatch, revision: u64) -> Value {
         "event": "match_update",
         "instance_id": result.instance_id,
         "appid": result.appid,
-        "status": match_status(&result.status),
+        "status": result.status,
         "candidates": result.candidates,
         "diagnostics": result.diagnostics,
         "source_revisions": result.source_revisions,
