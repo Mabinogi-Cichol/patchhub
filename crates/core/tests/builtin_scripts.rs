@@ -46,20 +46,47 @@ fn bundled_readonly_and_empty_registry_recovery() {
     );
     assert_eq!(fs::read(&settings).unwrap(), before);
 
+    let bundled: Vec<_> = sources
+        .registry()
+        .rules()
+        .iter()
+        .map(|r| sources.get_script_source(&r.id).unwrap())
+        .collect();
+    assert_eq!(bundled.len(), 5);
     drop(sources);
-    let mut empty =
-        Sources::open_with_rules(dir.path(), r#"{"schema_version":2,"sources":[]}"#).unwrap();
-    let imported = empty
-        .import_script_source(
-            None,
-            1,
-            include_str!("../resources/source-scripts/patchmoe.lua"),
-        )
-        .unwrap();
+    let open =
+        || Sources::open_with_rules(dir.path(), r#"{"schema_version":2,"sources":[]}"#).unwrap();
+    let mut empty = open();
+    assert!(empty.registry().rules().is_empty());
+    let mut restored = Vec::new();
+    for doc in bundled {
+        let imported = empty
+            .import_script_source(None, doc.api_version, &doc.code)
+            .unwrap();
+        restored.push((doc, imported.rule.id));
+    }
     drop(empty);
-    let empty =
-        Sources::open_with_rules(dir.path(), r#"{"schema_version":2,"sources":[]}"#).unwrap();
-    assert_eq!(empty.registry().rules().len(), 1);
+    let empty = open();
+    assert_eq!(empty.registry().rules().len(), 5);
+    for (doc, id) in &restored {
+        let actual = empty.get_script_source(id).unwrap();
+        assert_eq!(actual.code, doc.code);
+        let mut expected = doc.rule.clone();
+        expected.id = id.clone();
+        assert_eq!(actual.sha256, doc.sha256);
+        expected.enabled = true;
+        assert_eq!(actual.rule, expected);
+    }
+    let (_, id) = restored
+        .iter()
+        .find(|(doc, _)| doc.source_id == builtin.source_id)
+        .unwrap();
+    let rule = empty
+        .registry()
+        .rules()
+        .iter()
+        .find(|r| r.id == *id)
+        .unwrap();
     let fake = Arc::new(FakeFetcher::new());
     fake.push(response(
         "https://www.patch.moe/?flag=1",
@@ -73,7 +100,7 @@ fn bundled_readonly_and_empty_registry_recovery() {
     let mut ctx = RequestContext::with_settings(Box::new(fake), Duration::ZERO);
     let result = update_source(
         empty.store(),
-        &imported.rule,
+        rule,
         true,
         &mut ctx,
         &Arc::new(AtomicBool::new(false)),

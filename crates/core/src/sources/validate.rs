@@ -1,26 +1,17 @@
-//! Pure (no IO) validation and URL / host / name primitives.
-//!
-//! Faithful ports of `sources.py::_validate_rule`, `_validate_entries`,
-//! `_validate_candidates`, `_validate_overrides`, `_host`, `_allowed_url`,
-//! `_normal` and `_split_names` (design §2.6, §8). Every failure uses the
-//! frozen `invalid_*` / `*_source*` error codes.
-
 use super::invalid;
 use super::model::*;
 use std::collections::HashSet;
 use std::io;
-
-// ---- URL / host ----------------------------------------------------------
 
 /// Port of `sources.py::_host`.
 pub fn host(value: &str) -> io::Result<String> {
     let valid_chars = value
         .bytes()
         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-');
-    if value.is_empty() || !valid_chars {
-        return Err(invalid("invalid_source_host"));
-    }
-    if !value.contains('.')
+    if value.is_empty()
+        || !valid_chars
+        || is_ip_address(value)
+        || !value.contains('.')
         || value.starts_with('.')
         || value.ends_with('.')
         || value.contains("..")
@@ -30,28 +21,11 @@ pub fn host(value: &str) -> io::Result<String> {
     {
         return Err(invalid("invalid_source_host"));
     }
-    if is_ip_address(value) {
-        return Err(invalid("invalid_source_host"));
-    }
     Ok(value.to_string())
 }
 
-/// Mirrors `ipaddress.ip_address` for the strings `_host` can reach: the caller's
-/// regex already rejects `:`, so only dotted-quad IPv4 matters. A leading-zero
-/// dotted quad is not a valid IPv4 address in the stdlib, so it is treated as a
-/// hostname (and accepted by [`host`]).
 pub(super) fn is_ip_address(value: &str) -> bool {
-    let parts: Vec<&str> = value.split('.').collect();
-    if parts.len() != 4 {
-        return false;
-    }
-    parts.iter().all(|part| {
-        !part.is_empty()
-            && part.len() <= 3
-            && part.bytes().all(|b| b.is_ascii_digit())
-            && (part.len() == 1 || !part.starts_with('0'))
-            && part.parse::<u16>().is_ok_and(|octet| octet <= 255)
-    })
+    value.parse::<std::net::Ipv4Addr>().is_ok()
 }
 
 /// Port of `sources.py::_allowed_url`.
@@ -72,10 +46,10 @@ pub fn allowed_url(url: &str, hosts: &[String], download: bool) -> io::Result<St
     let raw_host = raw_authority
         .rsplit('@')
         .next()
-        .unwrap_or_default()
+        .unwrap()
         .split(':')
         .next()
-        .unwrap_or_default();
+        .unwrap();
     let hostname_allowed = parsed.host_str().is_some_and(|name| {
         raw_host.eq_ignore_ascii_case(name) && hosts.iter().any(|host| host == name)
     });
@@ -105,17 +79,10 @@ pub fn navigation_url(url: &str) -> io::Result<String> {
     allowed_url(url, &[host], false)
 }
 
-// ---- names ---------------------------------------------------------------
-
 use unicode_general_category::{get_general_category, GeneralCategory};
 use unicode_normalization::UnicodeNormalization;
 
 /// `unicodedata.normalize("NFKC", text).casefold()`.
-fn normal_form(text: &str) -> String {
-    let nfkc: String = text.nfkc().collect();
-    caseless::default_case_fold_str(&nfkc)
-}
-
 fn is_letter_or_number(c: char) -> bool {
     matches!(
         get_general_category(c),
@@ -130,19 +97,19 @@ fn is_letter_or_number(c: char) -> bool {
     )
 }
 
-/// Port of `sources.py::_normal`: NFKC, casefold, `+` -> `"plus"`, keep only
-/// Unicode Letter/Number categories.
 pub fn normal(text: &str) -> String {
-    normal_form(text)
-        .replace('+', "plus")
-        .chars()
-        .filter(|c| is_letter_or_number(*c))
-        .collect()
+    discovery_normal(text).replace('+', "plus")
 }
 
-/// Port of `discovery.py::_normal`: NFKC, casefold, keep `+` and Letter/Number.
 pub fn discovery_normal(text: &str) -> String {
-    normal_form(text)
+    if text.is_ascii() {
+        return text
+            .bytes()
+            .filter(|b| b.is_ascii_alphanumeric() || *b == b'+')
+            .map(|b| b.to_ascii_lowercase() as char)
+            .collect();
+    }
+    caseless::default_case_fold_str(&text.nfkc().collect::<String>())
         .chars()
         .filter(|c| *c == '+' || is_letter_or_number(*c))
         .collect()
@@ -158,22 +125,17 @@ pub fn split_names(title: &str) -> Vec<String> {
     values
 }
 
-// ---- rules ---------------------------------------------------------------
-
-pub(crate) fn valid_source_id(value: &str) -> bool {
+fn valid_id(value: &str, separator: u8) -> bool {
     let mut bytes = value.bytes();
-    if !matches!(bytes.next(), Some(first) if first.is_ascii_lowercase()) {
-        return false;
-    }
-    value.len() <= 48 && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    value.len() <= 48
+        && bytes.next().is_some_and(|b| b.is_ascii_lowercase())
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == separator)
 }
-
+pub(crate) fn valid_source_id(value: &str) -> bool {
+    valid_id(value, b'-')
+}
 pub(crate) fn valid_adapter_id(value: &str) -> bool {
-    let mut bytes = value.bytes();
-    if !matches!(bytes.next(), Some(first) if first.is_ascii_lowercase()) {
-        return false;
-    }
-    value.len() <= 48 && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    valid_id(value, b'_')
 }
 
 pub fn generate_source_id(primary_host: &str, existing_ids: &HashSet<String>) -> String {
@@ -182,33 +144,19 @@ pub fn generate_source_id(primary_host: &str, existing_ids: &HashSet<String>) ->
         .strip_prefix("www.")
         .filter(|rest| !rest.is_empty())
         .unwrap_or(&lower);
-    let mut slug = String::new();
-    let mut last_dash = true;
-    for byte in stripped.bytes() {
-        if byte.is_ascii_lowercase() || byte.is_ascii_digit() {
-            slug.push(byte as char);
-            last_dash = false;
-        } else if !last_dash {
-            slug.push('-');
-            last_dash = true;
-        }
-    }
-    while slug.ends_with('-') {
-        slug.pop();
-    }
+    let mut slug = stripped
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
     if slug.is_empty() {
-        slug = "custom".to_string();
-    } else if !slug.as_bytes()[0].is_ascii_lowercase() {
+        slug = "custom".into();
+    } else if slug.as_bytes()[0].is_ascii_digit() {
         slug.insert_str(0, "s-");
     }
-    if slug.len() > 48 {
-        slug.truncate(48);
-        while slug.ends_with('-') {
-            slug.pop();
-        }
-        if slug.is_empty() {
-            slug = "custom".to_string();
-        }
+    slug.truncate(48);
+    if slug.ends_with('-') {
+        slug.pop();
     }
     if !existing_ids.contains(&slug) {
         return slug;
@@ -249,34 +197,27 @@ pub fn build_rule_from_meta(
     if meta.pages.is_empty() {
         return Err(invalid("invalid_source_pages"));
     }
-    let page_hosts = match &meta.page_hosts {
-        Some(hosts) if !hosts.is_empty() => {
-            let mut deduped = Vec::new();
-            for value in hosts {
-                let valid = host(value)?;
-                if !deduped.contains(&valid) {
-                    deduped.push(valid);
-                }
+    fn hosts(values: &[String], from_urls: bool) -> io::Result<Vec<String>> {
+        let mut out = Vec::new();
+        for v in values {
+            let name = if from_urls {
+                let url = url::Url::parse(v).map_err(|_| invalid("invalid_source_url"))?;
+                host(
+                    url.host_str()
+                        .ok_or_else(|| invalid("invalid_source_url"))?,
+                )?
+            } else {
+                host(v)?
+            };
+            if !out.contains(&name) {
+                out.push(name);
             }
-            deduped
         }
-        _ => {
-            let mut derived = Vec::new();
-            for page in &meta.pages {
-                let parsed = url::Url::parse(page).map_err(|_| invalid("invalid_source_url"))?;
-                let hostname = parsed
-                    .host_str()
-                    .ok_or_else(|| invalid("invalid_source_url"))?;
-                let valid = host(hostname)?;
-                if !derived.contains(&valid) {
-                    derived.push(valid);
-                }
-            }
-            if derived.is_empty() {
-                return Err(invalid("invalid_source_hosts"));
-            }
-            derived
-        }
+        Ok(out)
+    }
+    let page_hosts = match meta.page_hosts.as_deref() {
+        Some(list) if !list.is_empty() => hosts(list, false)?,
+        _ => hosts(&meta.pages, true)?,
     };
     for page in &meta.pages {
         allowed_url(page, &page_hosts, false)?;
@@ -286,13 +227,7 @@ pub fn build_rule_from_meta(
     {
         return Err(invalid("invalid_source_rule"));
     }
-    let mut download_hosts = Vec::new();
-    for value in &meta.download_hosts {
-        let valid = host(value)?;
-        if !download_hosts.contains(&valid) {
-            download_hosts.push(valid);
-        }
-    }
+    let download_hosts = hosts(&meta.download_hosts, false)?;
     let default_name = match &meta.name {
         Some(name) => {
             let trimmed = name.trim();
@@ -352,40 +287,22 @@ pub fn validate_entries(
 }
 
 pub(crate) fn normalize_date(raw: &str) -> io::Result<String> {
-    let stripped = raw.trim();
-    let value = if stripped.to_uppercase() == "COMING SOON" {
-        String::from("COMING SOON")
-    } else {
-        stripped.to_string()
+    let value = raw.trim();
+    if value.to_uppercase() == "COMING SOON" {
+        return Ok("COMING SOON".into());
+    }
+    let mut parts = value.split('/');
+    let mut part = |len: std::ops::RangeInclusive<usize>| {
+        parts
+            .next()
+            .filter(|v| len.contains(&v.len()) && v.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|v| v.parse::<u32>().ok())
+            .ok_or_else(|| invalid("invalid_source_date"))
     };
-    if value == "COMING SOON" {
-        return Ok(value);
-    }
-    let parts: Vec<&str> = value.split('/').collect();
-    if parts.len() != 3
-        || !is_digits(parts[0], 4, 4)
-        || !is_digits(parts[1], 1, 2)
-        || !is_digits(parts[2], 1, 2)
-    {
+    if !valid_ymd(part(4..=4)?, part(1..=2)?, part(1..=2)?) || parts.next().is_some() {
         return Err(invalid("invalid_source_date"));
     }
-    let year: u32 = parts[0]
-        .parse()
-        .map_err(|_| invalid("invalid_source_date"))?;
-    let month: u32 = parts[1]
-        .parse()
-        .map_err(|_| invalid("invalid_source_date"))?;
-    let day: u32 = parts[2]
-        .parse()
-        .map_err(|_| invalid("invalid_source_date"))?;
-    if !valid_ymd(year, month, day) {
-        return Err(invalid("invalid_source_date"));
-    }
-    Ok(value)
-}
-
-fn is_digits(value: &str, minimum: usize, maximum: usize) -> bool {
-    (minimum..=maximum).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit())
+    Ok(value.into())
 }
 
 pub(super) fn valid_ymd(year: u32, month: u32, day: u32) -> bool {
@@ -403,9 +320,7 @@ pub(super) fn valid_ymd(year: u32, month: u32, day: u32) -> bool {
     day <= days_in_month
 }
 
-// ---- candidates ----------------------------------------------------------
-
-fn valid_candidate_id(value: &str) -> bool {
+pub(super) fn valid_candidate_id(value: &str) -> bool {
     let Some(rest) = value.strip_prefix("candidate-") else {
         return false;
     };
@@ -431,11 +346,7 @@ pub fn validate_candidates(
         if candidate.game_appid.is_some_and(|value| value != appid) {
             return Err(invalid("invalid_discovery_identity"));
         }
-        if matches!(
-            candidate.match_basis,
-            MatchBasis::Appid | MatchBasis::VerifiedAlias | MatchBasis::OfficialTitle
-        ) && candidate.game_appid != Some(appid)
-        {
+        if super::r#match::candidate_is_credible(candidate) && candidate.game_appid != Some(appid) {
             return Err(invalid("invalid_discovery_identity"));
         }
         for title in [&candidate.game_title, &candidate.patch_title] {
@@ -467,28 +378,19 @@ pub fn validate_candidates(
         for mirror in &candidate.mirrors {
             navigation_url(&mirror.url)?;
         }
-        for evidence in &candidate.identity_evidence {
-            if let Some(page) = &evidence.page {
-                if !page.is_empty() {
-                    navigation_url(page)?;
-                }
-            }
-        }
-        for evidence in &candidate.provenance {
-            if !evidence.page.is_empty() {
-                navigation_url(&evidence.page)?;
-            }
-        }
-        for evidence in &candidate.related_index_pages {
-            if !evidence.page.is_empty() {
-                navigation_url(&evidence.page)?;
-            }
+        for page in candidate
+            .identity_evidence
+            .iter()
+            .filter_map(|e| e.page.as_ref())
+            .chain(candidate.provenance.iter().map(|e| &e.page))
+            .chain(candidate.related_index_pages.iter().map(|e| &e.page))
+            .filter(|p| !p.is_empty())
+        {
+            navigation_url(page)?;
         }
     }
     Ok(candidates.to_vec())
 }
-
-// ---- overrides -----------------------------------------------------------
 
 fn valid_game_appid(value: &str) -> bool {
     !value.is_empty()
@@ -577,91 +479,48 @@ mod tests {
         ];
         let (r, def_name) =
             build_rule("sub-example-com", "lua", &m, SourceRole::Publisher).unwrap();
-        assert_eq!(
-            (
-                r.role,
-                r.official_title_match,
-                r.priority,
-                r.page_hosts.as_slice(),
-                def_name.as_str()
-            ),
-            (
-                SourceRole::Publisher,
-                false,
-                100,
-                &[
-                    "sub.example.com".to_string(),
-                    "other.example.com".to_string()
-                ][..],
-                "sub.example.com"
-            )
-        );
-
+        use SourceRole::{FallbackIndexer, Publisher};
+        assert_eq!(r.role, Publisher);
+        assert!(!r.official_title_match);
+        assert_eq!(r.priority, 100);
+        assert_eq!(r.page_hosts, ["sub.example.com", "other.example.com"]);
+        assert_eq!(def_name, "sub.example.com");
         let mut d = meta();
         d.download_hosts.clear();
-        let (r, _) = build_rule("hgamer", "hgamer_html", &d, SourceRole::FallbackIndexer).unwrap();
-        assert!(r.role == SourceRole::FallbackIndexer && !r.official_title_match);
+        let (r, _) = build_rule("hgamer", "hgamer_html", &d, FallbackIndexer).unwrap();
+        assert!(r.role == FallbackIndexer && !r.official_title_match);
 
-        for (id, adp, role, mutator, err) in [
-            (
-                "Bad",
-                "lua",
-                SourceRole::Publisher,
-                None::<fn(&mut ScriptMeta)>,
-                "invalid_source_id",
-            ),
-            (
-                "good",
-                "bad!",
-                SourceRole::Publisher,
-                None,
-                "unsupported_source_adapter",
-            ),
-            (
-                "fb",
-                "lua",
-                SourceRole::FallbackIndexer,
-                Some(
-                    (|m: &mut ScriptMeta| m.download_hosts = vec!["dl.example.com".into()])
-                        as fn(&mut ScriptMeta),
-                ),
-                "invalid_source_rule",
-            ),
-            (
-                "fb",
-                "lua",
-                SourceRole::FallbackIndexer,
-                Some(|m: &mut ScriptMeta| {
-                    m.official_title_match = true;
-                    m.download_hosts.clear();
-                }),
-                "invalid_source_rule",
-            ),
-            (
-                "example",
-                "lua",
-                SourceRole::Publisher,
-                Some(|m: &mut ScriptMeta| m.pages.clear()),
-                "invalid_source_pages",
-            ),
-            (
-                "example",
-                "lua",
-                SourceRole::Publisher,
-                Some(|m: &mut ScriptMeta| m.name = Some("   ".into())),
-                "invalid_source_name",
-            ),
-        ] {
-            let mut m = meta();
-            if let Some(f) = mutator {
-                f(&mut m);
-            }
-            assert_eq!(
-                build_rule(id, adp, &m, role).unwrap_err().to_string(),
-                err,
-                "{id} ({adp}, {role:?}, {m:?})"
-            );
-        }
+        let error = |id, adapter, m: &ScriptMeta, role| {
+            build_rule(id, adapter, m, role).unwrap_err().to_string()
+        };
+        assert_eq!(error("Bad", "lua", &meta(), Publisher), "invalid_source_id");
+        assert_eq!(
+            error("good", "bad!", &meta(), Publisher),
+            "unsupported_source_adapter"
+        );
+        let mut fb = meta();
+        fb.download_hosts = vec!["dl.example.com".into()];
+        assert_eq!(
+            error("fb", "lua", &fb, FallbackIndexer),
+            "invalid_source_rule"
+        );
+        d.official_title_match = true;
+        assert_eq!(
+            error("fb", "lua", &d, FallbackIndexer),
+            "invalid_source_rule"
+        );
+        let mut invalid = meta();
+        invalid.pages.clear();
+        assert_eq!(
+            error("example", "lua", &invalid, Publisher),
+            "invalid_source_pages"
+        );
+        let mut invalid = meta();
+        invalid.name = Some("   ".into());
+        assert_eq!(
+            error("example", "lua", &invalid, Publisher),
+            "invalid_source_name"
+        );
 
         let mut used = HashSet::new();
         for (h, exp) in [
@@ -756,32 +615,21 @@ mod tests {
             validate_entries(&rule, &[]).unwrap_err().to_string(),
             "empty_or_oversized_source"
         );
-        for (f, err) in [
-            (
-                (|e: &mut SourceEntry| e.date = Some("2024/13/01".into())) as fn(&mut SourceEntry),
-                "invalid_source_date",
-            ),
-            (
-                |e: &mut SourceEntry| e.date = Some("2023/2/29".into()),
-                "invalid_source_date",
-            ),
-            (
-                |e: &mut SourceEntry| e.appid = Some(0),
-                "invalid_source_appid",
-            ),
-            (
-                |e: &mut SourceEntry| e.language = "  ".into(),
-                "invalid_source_language",
-            ),
-            (
-                |e: &mut SourceEntry| e.url = "http://download.example.com/patch.rar".into(),
-                "invalid_source_url",
-            ),
-        ] {
-            let mut b = entry();
-            f(&mut b);
-            assert_eq!(validate_entries(&rule, &[b]).unwrap_err().to_string(), err);
+        let error = |entry| validate_entries(&rule, &[entry]).unwrap_err().to_string();
+        for date in ["2024/13/01", "2023/2/29"] {
+            let mut e = entry();
+            e.date = Some(date.into());
+            assert_eq!(error(e), "invalid_source_date");
         }
+        let mut e = entry();
+        e.appid = Some(0);
+        assert_eq!(error(e), "invalid_source_appid");
+        let mut e = entry();
+        e.language = "  ".into();
+        assert_eq!(error(e), "invalid_source_language");
+        let mut e = entry();
+        e.url = "http://download.example.com/patch.rar".into();
+        assert_eq!(error(e), "invalid_source_url");
         let mut cs = entry();
         cs.date = Some("coming soon".into());
         assert_eq!(

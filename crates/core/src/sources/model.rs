@@ -23,21 +23,14 @@ pub enum SourceRole {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct ScriptMeta {
-    #[serde(default)]
     pub name: Option<String>,
-    #[serde(default)]
     pub role: Option<String>,
-    #[serde(default)]
     pub pages: Vec<String>,
-    #[serde(default)]
     pub page_hosts: Option<Vec<String>>,
-    #[serde(default)]
     pub download_hosts: Vec<String>,
-    #[serde(default)]
     pub priority: Option<i64>,
-    #[serde(default)]
     pub official_title_match: bool,
 }
 
@@ -343,7 +336,9 @@ pub struct Mirror {
     pub format: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema, ts_rs::TS)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema, ts_rs::TS,
+)]
 #[serde(deny_unknown_fields)]
 pub struct IdentityEvidence {
     pub kind: String,
@@ -353,7 +348,9 @@ pub struct IdentityEvidence {
     pub page: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema, ts_rs::TS)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema, ts_rs::TS,
+)]
 #[serde(deny_unknown_fields)]
 pub struct Provenance {
     pub source_id: String,

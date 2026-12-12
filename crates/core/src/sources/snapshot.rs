@@ -41,16 +41,12 @@ impl SourceSnapshot {
         }
         let store = SourceStore::open_readonly(state_dir)?;
         let builtins = builtin::load_rules(DEFAULT_RULES_JSON)?;
-        let mut registry =
-            SourceRegistry::load_with_clock(store, builtins, Box::new(SnapshotClock(now_unix)))?;
-        for rule in registry.rules() {
-            if let Some(status) = registry.store().load_status(&rule.id)? {
-                if status.code.is_empty() {
-                    return Err(invalid("invalid_source_status"));
-                }
-            }
-        }
-        registry.preload_snapshot_games(games)?;
+        let registry = SourceRegistry::load_registry(
+            store,
+            builtins,
+            Box::new(SnapshotClock(now_unix)),
+            Some(games),
+        )?;
         Ok(Some(Self {
             state_root: state_dir.to_path_buf(),
             now_unix,

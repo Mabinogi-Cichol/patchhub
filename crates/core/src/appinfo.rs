@@ -57,48 +57,35 @@ fn read_u32(reader: &mut impl Read) -> Result<u32, String> {
     Ok(u32::from_le_bytes(bytes))
 }
 
-fn read_key_table<R: Read>(
+fn read_key_table<'a, R: Read>(
+    bytes: &'a mut Vec<u8>,
     reader: &mut R,
     count: usize,
     table_bytes: u64,
     limits: Limits,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<&'a str>, String> {
     if count > limits.keys || table_bytes > limits.key_bytes as u64 {
         return Err("appinfo key table exceeds limits".into());
     }
-    if count == 0 {
-        return if table_bytes == 0 {
-            Ok(Vec::new())
-        } else {
-            Err("trailing appinfo key table bytes".into())
-        };
-    }
-    if (count as u64) > table_bytes {
+    if count as u64 > table_bytes {
         return Err("appinfo key count out of bounds".into());
     }
-    let mut buffered = BufReader::new(reader.by_ref().take(table_bytes));
+    bytes.resize(table_bytes as usize, 0);
+    reader.read_exact(bytes).map_err(io_error)?;
+    let mut rest = bytes.as_slice();
     let mut keys = Vec::with_capacity(count);
-    let mut total = 0usize;
     for _ in 0..count {
-        let mut value = Vec::new();
-        loop {
-            let mut byte = [0];
-            buffered.read_exact(&mut byte).map_err(io_error)?;
-            total = total.checked_add(1).ok_or("appinfo key byte overflow")?;
-            if total > limits.key_bytes {
-                return Err("appinfo key table exceeds byte limit".into());
-            }
-            if byte[0] == 0 {
-                break;
-            }
-            if value.len() >= limits.string {
-                return Err("appinfo key exceeds string limit".into());
-            }
-            value.push(byte[0]);
+        let end = rest
+            .iter()
+            .position(|&b| b == 0)
+            .ok_or("unterminated appinfo key")?;
+        if end > limits.string {
+            return Err("appinfo key exceeds string limit".into());
         }
-        keys.push(String::from_utf8(value).map_err(|_| "invalid UTF-8 key")?);
+        keys.push(std::str::from_utf8(&rest[..end]).map_err(|_| "invalid UTF-8 key")?);
+        rest = &rest[end + 1..];
     }
-    if total as u64 != table_bytes {
+    if !rest.is_empty() {
         return Err("trailing appinfo key table bytes".into());
     }
     Ok(keys)
@@ -107,7 +94,7 @@ fn read_key_table<R: Read>(
 fn read_name(
     reader: &mut impl Read,
     length: u64,
-    keys: Option<&[String]>,
+    keys: Option<&[&str]>,
     language: Option<&str>,
     limits: Limits,
 ) -> Result<Option<ResolvedName>, String> {
@@ -149,25 +136,16 @@ fn parse_v2a<R: Read + Seek>(
     if bucket_count == 0 || bucket_index >= bucket_count {
         return Err("invalid appinfo bucket header".into());
     }
-    let expected_dir = u64::from(app_count)
-        .checked_mul(V2A_ENTRY_BYTES)
-        .ok_or("appinfo directory size overflow")?;
-    if dir_bytes != expected_dir {
+    // All directory fields are u32 on disk; their sums and products fit u64.
+    if dir_bytes != u64::from(app_count) * V2A_ENTRY_BYTES {
         return Err("appinfo directory size mismatch".into());
     }
     if key_count > limits.keys || key_bytes > limits.key_bytes as u64 {
         return Err("appinfo key table exceeds limits".into());
     }
-    let keys_start = V2A_HEADER_BYTES
-        .checked_add(dir_bytes)
-        .ok_or("appinfo offset overflow")?;
-    let data_start = keys_start
-        .checked_add(key_bytes)
-        .ok_or("appinfo offset overflow")?;
-    let total_end = data_start
-        .checked_add(data_bytes)
-        .ok_or("appinfo offset overflow")?;
-    if total_end != length {
+    let keys_start = V2A_HEADER_BYTES + dir_bytes;
+    let data_start = keys_start + key_bytes;
+    if data_start + data_bytes != length {
         return Err("appinfo file size mismatch".into());
     }
 
@@ -180,10 +158,8 @@ fn parse_v2a<R: Read + Seek>(
             let appid = u32::from_le_bytes(entry[0..4].try_into().unwrap());
             let payload_offset = u64::from(u32::from_le_bytes(entry[4..8].try_into().unwrap()));
             let payload_size = u64::from(u32::from_le_bytes(entry[8..12].try_into().unwrap()));
-            let payload_end = payload_offset
-                .checked_add(payload_size)
-                .ok_or("appinfo entry offset overflow")?;
-            if payload_size < V2A_PAYLOAD_PREFIX_BYTES || payload_end > data_bytes {
+            if payload_size < V2A_PAYLOAD_PREFIX_BYTES || payload_offset + payload_size > data_bytes
+            {
                 return Err("appinfo entry payload out of bounds".into());
             }
             if targets.contains(&appid) {
@@ -198,17 +174,15 @@ fn parse_v2a<R: Read + Seek>(
     }
 
     reader.seek(SeekFrom::Start(keys_start)).map_err(io_error)?;
-    let keys = read_key_table(reader, key_count, key_bytes, limits)?;
+    let mut bytes = Vec::new();
+    let keys = read_key_table(&mut bytes, reader, key_count, key_bytes, limits)?;
     let mut names = HashMap::new();
     for (appid, payload_offset, payload_size) in matched {
         // Duplicate entries must not retain an earlier partial/stale result.
         names.remove(&appid);
         let vdf_len = payload_size - V2A_PAYLOAD_PREFIX_BYTES;
         if vdf_len <= limits.payload {
-            let vdf_offset = data_start
-                .checked_add(payload_offset)
-                .and_then(|pos| pos.checked_add(V2A_PAYLOAD_PREFIX_BYTES))
-                .ok_or("appinfo payload offset overflow")?;
+            let vdf_offset = data_start + payload_offset + V2A_PAYLOAD_PREFIX_BYTES;
             reader.seek(SeekFrom::Start(vdf_offset)).map_err(io_error)?;
             if let Some(name) = read_name(reader, vdf_len, Some(&keys), language, limits)? {
                 names.insert(appid, name);
@@ -235,6 +209,7 @@ fn parse_with_limits<R: Read + Seek>(
     if version == V2A {
         return parse_v2a(reader, length, targets, language, limits);
     }
+    let mut table = Vec::new();
     let (start, entries_end, keys) = match version {
         V28 => (8, length - 4, None),
         V29 => {
@@ -255,20 +230,23 @@ fn parse_with_limits<R: Read + Seek>(
             let count = read_u32(reader)?;
             let count =
                 usize::try_from(count).map_err(|_| "appinfo key count out of bounds".to_owned())?;
-            let keys = read_key_table(reader, count, table_bytes - 4, limits)?;
+            let keys = read_key_table(&mut table, reader, count, table_bytes - 4, limits)?;
             (16, offset - 4, Some(keys))
         }
         _ => return Err("unsupported appinfo version".into()),
     };
 
     let mut names = HashMap::new();
+    reader.seek(SeekFrom::Start(start)).map_err(io_error)?;
+    // V28 may skip large unrequested payloads without reading ahead.
+    let mut stream =
+        BufReader::with_capacity(if version == V28 { 0 } else { 64 * 1024 }, &mut *reader);
     let mut offset = start;
     loop {
         if offset > entries_end {
             return Err("missing appinfo terminator".into());
         }
-        reader.seek(SeekFrom::Start(offset)).map_err(io_error)?;
-        let appid = read_u32(reader)?;
+        let appid = read_u32(&mut stream)?;
         if appid == 0 {
             if offset != entries_end {
                 return Err("early appinfo terminator".into());
@@ -278,12 +256,9 @@ fn parse_with_limits<R: Read + Seek>(
         if entries_end - offset < 68 {
             return Err("truncated appinfo entry header".into());
         }
-        let size = u64::from(read_u32(reader)?);
+        let size = u64::from(read_u32(&mut stream)?);
         let payload_length = size.checked_sub(60).ok_or("invalid appinfo entry size")?;
-        let next = offset
-            .checked_add(8)
-            .and_then(|offset| offset.checked_add(size))
-            .ok_or("appinfo entry offset overflow")?;
+        let next = offset + 8 + size;
         if next > entries_end {
             return Err("appinfo entry crosses terminator".into());
         }
@@ -291,18 +266,21 @@ fn parse_with_limits<R: Read + Seek>(
             // Duplicate entries must not retain an earlier partial/stale result.
             names.remove(&appid);
             if payload_length <= limits.payload {
-                reader
-                    .seek(SeekFrom::Start(
-                        offset.checked_add(68).ok_or("offset overflow")?,
-                    ))
-                    .map_err(io_error)?;
-                if let Some(name) =
-                    read_name(reader, payload_length, keys.as_deref(), language, limits)?
-                {
+                stream.seek_relative(60).map_err(io_error)?;
+                if let Some(name) = read_name(
+                    &mut stream,
+                    payload_length,
+                    keys.as_deref(),
+                    language,
+                    limits,
+                )? {
                     names.insert(appid, name);
                 }
+                offset = next;
+                continue;
             }
         }
+        stream.seek_relative(size as i64).map_err(io_error)?;
         offset = next;
     }
     // Detect in-place truncation/growth while using the same handle.
@@ -340,7 +318,7 @@ impl<'a> Value<'a> {
 
 struct Decoder<'a> {
     source: &'a [u8],
-    keys: Option<&'a [String]>,
+    keys: Option<&'a [&'a str]>,
     pos: usize,
     nodes: usize,
     limits: Limits,
@@ -374,7 +352,7 @@ impl<'a> Decoder<'a> {
             let index = i32::from_le_bytes(self.take(4)?.try_into().unwrap());
             let index = usize::try_from(index).map_err(|_| "negative VDF key index")?;
             keys.get(index)
-                .map(String::as_str)
+                .copied()
                 .ok_or_else(|| "VDF key index out of bounds".into())
         } else {
             self.cstring()
@@ -419,7 +397,7 @@ impl<'a> Decoder<'a> {
 
 fn decode_name(
     source: &[u8],
-    keys: Option<&[String]>,
+    keys: Option<&[&str]>,
     language: Option<&str>,
     limits: Limits,
 ) -> Result<Option<ResolvedName>, String> {

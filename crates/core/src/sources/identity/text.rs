@@ -2,11 +2,11 @@ use crate::sources::{
     model::{QueryContext, Variant},
     validate,
 };
-use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
+use std::{borrow::Cow, collections::HashSet};
 
-static ST_CHARACTERS: OnceLock<HashMap<char, char>> = OnceLock::new();
-static TS_CHARACTERS: OnceLock<HashMap<char, char>> = OnceLock::new();
+static ST_CHARACTERS: OnceLock<Box<[(char, char)]>> = OnceLock::new();
+static TS_CHARACTERS: OnceLock<Box<[(char, char)]>> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dictionary {
@@ -14,7 +14,10 @@ pub enum Dictionary {
     Ts,
 }
 
-pub fn convert(text: &str, dictionary: Dictionary) -> String {
+pub fn convert(text: &str, dictionary: Dictionary) -> Cow<'_, str> {
+    if text.is_ascii() {
+        return Cow::Borrowed(text);
+    }
     let table = match dictionary {
         Dictionary::St => ST_CHARACTERS.get_or_init(|| {
             parse_table(include_str!("../../../resources/opencc/STCharacters.txt"))
@@ -23,135 +26,99 @@ pub fn convert(text: &str, dictionary: Dictionary) -> String {
             parse_table(include_str!("../../../resources/opencc/TSCharacters.txt"))
         }),
     };
-    text.chars().map(|c| *table.get(&c).unwrap_or(&c)).collect()
+    Cow::Owned(
+        text.chars()
+            .map(|c| {
+                table
+                    .binary_search_by_key(&c, |p| p.0)
+                    .map_or(c, |i| table[i].1)
+            })
+            .collect(),
+    )
 }
 
-fn parse_table(content: &str) -> HashMap<char, char> {
-    let mut table = HashMap::new();
-    for line in content
-        .split('\n')
-        .map(|l| l.strip_suffix('\r').unwrap_or(l))
-    {
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let Some((key, targets)) = line.split_once('\t') else {
-            continue;
-        };
-        let mut kc = key.chars();
-        let (Some(k), None) = (kc.next(), kc.next()) else {
-            continue;
-        };
-        if let Some(target) = targets
-            .split_whitespace()
-            .next()
-            .and_then(|t| t.chars().next())
-        {
-            table.insert(k, target);
-        }
-    }
-    table
+fn parse_table(content: &str) -> Box<[(char, char)]> {
+    let mut table: Vec<_> = content
+        .lines()
+        .rev()
+        .filter_map(|line| {
+            let (key, targets) = line.split_once('\t')?;
+            let mut chars = key.chars();
+            let c = chars.next()?;
+            if c == '#' || chars.next().is_some() {
+                return None;
+            }
+            Some((c, targets.split_whitespace().next()?.chars().next()?))
+        })
+        .collect();
+    table.sort_by_key(|p| p.0);
+    table.dedup_by_key(|p| p.0);
+    table.into_boxed_slice()
 }
 
 pub fn query_terms(name: &str, aliases: &[String]) -> Vec<String> {
-    let names: Vec<String> = std::iter::once(name)
+    let mut names = std::iter::once(name)
         .chain(aliases.iter().map(String::as_str))
         .map(str::trim)
         .filter(|n| !n.is_empty())
-        .map(|n| n.chars().take(256).collect())
-        .collect();
-    let mut terms = Vec::new();
-    let Some(first) = names.first().cloned() else {
-        return terms;
+        .map(|n| n.chars().take(256).collect::<String>());
+    let Some(first) = names.next() else {
+        return Vec::new();
     };
-    add_term(&mut terms, first.clone());
-    if let Some(latin) = names[1..]
-        .iter()
-        .find(|n| n.bytes().any(|b| b.is_ascii_alphabetic()))
-    {
-        add_term(&mut terms, latin.clone());
-    }
-    add_term(&mut terms, convert(&first, Dictionary::St));
-    add_term(&mut terms, convert(&first, Dictionary::Ts));
-    for n in &names[1..] {
-        add_term(&mut terms, n.clone());
-    }
-    terms
-}
-
-fn add_term(terms: &mut Vec<String>, candidate: String) {
-    if candidate.is_empty() || terms.len() >= 3 {
-        return;
-    }
-    let key = validate::discovery_normal(&candidate);
-    if !terms.iter().any(|t| validate::discovery_normal(t) == key) {
-        terms.push(candidate);
-    }
+    let latin = names
+        .clone()
+        .find(|n| n.bytes().any(|b| b.is_ascii_alphabetic()));
+    let variants = [Dictionary::St, Dictionary::Ts]
+        .into_iter()
+        .filter_map(|d| match convert(&first, d) {
+            Cow::Borrowed(_) => None,
+            Cow::Owned(s) => Some(s),
+        });
+    let mut seen = HashSet::new();
+    std::iter::once(first.clone())
+        .chain(latin)
+        .chain(variants)
+        .chain(names)
+        .filter(|s| seen.insert(validate::discovery_normal(s)))
+        .take(3)
+        .collect()
 }
 
 pub fn game_title(title: &str) -> String {
-    let chars: Vec<char> = title.chars().collect();
-    for start in 0..=chars.len() {
-        let head = skip_ws(&chars, start);
-        if chars
-            .get(head)
-            .is_some_and(|c| matches!(*c, '-' | '–' | '—' | '：' | ':'))
-        {
-            if let Some(end) = match_title_suffix(&chars, skip_ws(&chars, head + 1)) {
-                if skip_ws(&chars, end) == chars.len() {
-                    return chars[..start].iter().collect::<String>().trim().to_string();
-                }
-            }
-        }
-        if let Some(end) = match_title_suffix(&chars, head) {
-            if skip_ws(&chars, end) == chars.len() {
-                return chars[..start].iter().collect::<String>().trim().to_string();
-            }
-        }
-    }
-    title.trim().to_string()
-}
-
-fn match_title_suffix(chars: &[char], i: usize) -> Option<usize> {
-    if seq_equals(chars, i, "官方工口")
-        && matches!(chars.get(i + 4), Some('补' | '補'))
-        && chars.get(i + 5) == Some(&'丁')
+    let trimmed = title.trim();
+    let suffix = if let Some(rest) = trimmed
+        .strip_suffix("丁")
+        .and_then(|s| s.strip_suffix(['补', '補']))
     {
-        return Some(i + 6);
-    }
-    if seq_equals(chars, i, "中文") {
-        if let Some(end) = match_wuma_suffix(chars, i + 2) {
-            return Some(end);
-        }
-    }
-    if let Some(end) = match_wuma_suffix(chars, i) {
-        return Some(end);
-    }
-    if matches!(chars.get(i), Some('补' | '補')) && chars.get(i + 1) == Some(&'丁') {
-        return Some(i + 2);
-    }
-    if seq_equals_ci(chars, i, "patch") && (i == 0 || !is_word_char(chars[i - 1])) {
-        return Some(i + 5);
-    }
-    None
-}
-
-fn match_wuma_suffix(chars: &[char], i: usize) -> Option<usize> {
-    if matches!(chars.get(i), Some('无' | '無'))
-        && matches!(chars.get(i + 1), Some('码' | '碼'))
-        && matches!(chars.get(i + 2), Some('补' | '補'))
-        && chars.get(i + 3) == Some(&'丁')
+        rest.strip_suffix("官方工口")
+            .or_else(|| strip_wuma(rest))
+            .unwrap_or(rest)
+    } else if let Some(rest) = trimmed
+        .strip_suffix("丁包")
+        .and_then(|s| s.strip_suffix(['补', '補']))
+        .and_then(strip_wuma)
     {
-        Some(
-            i + if chars.get(i + 4) == Some(&'包') {
-                5
-            } else {
-                4
-            },
-        )
+        rest
+    } else if let Some(rest) = trimmed
+        .get(..trimmed.len().saturating_sub(5))
+        .filter(|s| trimmed[s.len()..].eq_ignore_ascii_case("patch") && !s.ends_with(is_word_char))
+    {
+        rest
     } else {
-        None
-    }
+        return trimmed.into();
+    };
+    let head = suffix.trim_end();
+    head.strip_suffix(['-', '–', '—', '：', ':'])
+        .unwrap_or(head)
+        .trim_end()
+        .into()
+}
+
+fn strip_wuma(head: &str) -> Option<&str> {
+    let rest = head
+        .strip_suffix(['码', '碼'])?
+        .strip_suffix(['无', '無'])?;
+    Some(rest.strip_suffix("中文").unwrap_or(rest))
 }
 
 pub fn variant(title: &str) -> Variant {
@@ -170,7 +137,10 @@ pub fn variant(title: &str) -> Variant {
 }
 
 pub fn base_title(title: &str) -> String {
-    let chars: Vec<char> = game_title(title).chars().collect();
+    base_from_clean(&game_title(title))
+}
+pub(super) fn base_from_clean(title: &str) -> String {
+    let chars: Vec<char> = title.chars().collect();
     let (mut out, mut i) = (String::new(), 0);
     while i < chars.len() {
         if matches!(chars[i], '+' | '-' | '–' | '—') {
@@ -303,28 +273,23 @@ fn match_version(chars: &[char], i: usize) -> Option<(String, usize)> {
     } else {
         return None;
     };
-    let (mut idx, mut tok, mut groups) = (start, String::new(), 0);
-    loop {
-        let ds = idx;
-        while idx < chars.len() && chars[idx].is_ascii_digit() {
-            tok.push(chars[idx]);
-            idx += 1;
-        }
-        if idx == ds {
+    let mut end = start;
+    for group in 1..=5 {
+        if !chars.get(end).is_some_and(char::is_ascii_digit) {
             return None;
         }
-        groups += 1;
-        if groups < 5
-            && chars.get(idx) == Some(&'.')
-            && chars.get(idx + 1).is_some_and(char::is_ascii_digit)
+        while chars.get(end).is_some_and(char::is_ascii_digit) {
+            end += 1;
+        }
+        if group == 5
+            || chars.get(end) != Some(&'.')
+            || !chars.get(end + 1).is_some_and(char::is_ascii_digit)
         {
-            tok.push('.');
-            idx += 1;
-        } else {
             break;
         }
+        end += 1;
     }
-    Some((tok, idx))
+    Some((chars[start..end].iter().collect(), end))
 }
 
 fn strip_passwords(text: &str) -> String {
@@ -428,15 +393,8 @@ pub fn language(text: &str) -> Vec<String> {
 }
 
 fn chinese_without_traditional(text: &str) -> bool {
-    let mut search = 0;
-    while let Some(pos) = text[search..].find("中文") {
-        let abs = search + pos;
-        if !(text[..abs].ends_with("繁體") || text[..abs].ends_with("繁体")) {
-            return true;
-        }
-        search = abs + "中文".len();
-    }
-    false
+    text.match_indices("中文")
+        .any(|(i, _)| !text[..i].ends_with("繁體") && !text[..i].ends_with("繁体"))
 }
 
 fn is_word_char(c: char) -> bool {
@@ -460,53 +418,31 @@ fn seq_equals_ci(chars: &[char], i: usize, pat: &str) -> bool {
 }
 
 pub(super) fn find_ci(haystack: &str, needle: &str) -> Option<usize> {
-    if needle.is_ascii() {
-        haystack
-            .to_ascii_lowercase()
-            .find(&needle.to_ascii_lowercase())
-    } else {
-        haystack.find(needle)
-    }
+    haystack
+        .as_bytes()
+        .windows(needle.len())
+        .position(|w| w.eq_ignore_ascii_case(needle.as_bytes()))
 }
 
 pub(super) fn word_bounded_ci(text: &str, keyword: &str) -> bool {
-    let mut search = 0;
-    while let Some(pos) = find_ci(&text[search..], keyword) {
-        let abs = search + pos;
-        if text[..abs]
-            .chars()
-            .next_back()
-            .is_none_or(|c| !is_word_char(c))
-            && text[abs + keyword.len()..]
-                .chars()
-                .next()
-                .is_none_or(|c| !is_word_char(c))
-        {
-            return true;
-        }
-        search = abs + keyword.len();
-    }
-    false
+    text.to_ascii_lowercase()
+        .match_indices(keyword)
+        .any(|(i, _)| {
+            !text[..i].ends_with(is_word_char)
+                && !text[i + keyword.len()..].starts_with(is_word_char)
+        })
 }
 
 fn cn_patch(text: &str, letters: &str) -> bool {
-    let mut search = 0;
-    while let Some(pos) = find_ci(&text[search..], letters) {
-        let abs = search + pos;
-        if !text[..abs].chars().next_back().is_some_and(is_word_char) {
-            let after = &text[abs + letters.len()..];
-            let after = after.strip_prefix([' ', '-']).unwrap_or(after);
-            if after
-                .get(..5)
-                .is_some_and(|p| p.eq_ignore_ascii_case("patch"))
-                && !after[5..].chars().next().is_some_and(is_word_char)
-            {
-                return true;
-            }
-        }
-        search = abs + letters.len();
-    }
-    false
+    let lower = text.to_ascii_lowercase();
+    lower.match_indices(letters).any(|(i, _)| {
+        let after = &lower[i + letters.len()..];
+        let after = after.strip_prefix([' ', '-']).unwrap_or(after);
+        !lower[..i].ends_with(is_word_char)
+            && after
+                .strip_prefix("patch")
+                .is_some_and(|s| !s.starts_with(is_word_char))
+    })
 }
 
 pub(super) fn percent_decode(input: &str) -> String {

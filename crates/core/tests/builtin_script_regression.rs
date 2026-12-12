@@ -1,32 +1,12 @@
+#[path = "../src/sources/integration_fixtures.rs"]
+mod fixtures;
+use fixtures::{ctx, response, rule};
 use patchhub_core::sources::{
-    self,
     adapters::{source_adapter, DiscoverPrevious},
-    http::{FakeFetcher, FetchResponse, RequestContext},
+    http::FakeFetcher,
     model::*,
 };
-use std::{
-    sync::{atomic::AtomicBool, Arc},
-    time::Duration,
-};
-
-fn response(body: &str, url: &str) -> FetchResponse {
-    FetchResponse {
-        status: 200,
-        body: body.as_bytes().to_vec(),
-        final_url: url.into(),
-        ..Default::default()
-    }
-}
-fn context(fake: &Arc<FakeFetcher>) -> RequestContext {
-    RequestContext::with_settings(Box::new(fake.clone()), Duration::ZERO)
-}
-fn rule(id: &str) -> SourceRule {
-    sources::builtin::default_builtins()
-        .into_iter()
-        .find(|entry| entry.rule.id == id)
-        .unwrap()
-        .rule
-}
+use std::sync::Arc;
 
 #[test]
 fn patchmoe_language_pair_and_error_code() {
@@ -39,27 +19,17 @@ fn patchmoe_language_pair_and_error_code() {
     ] {
         fake.push(response(&format!(r#"<table><tr><td class="title">{title}</td><td class="release">2025/1/21</td><td class="patch"><a href="https://download.patch.moe/game.zip">Patch</a></td></tr></table>"#), url));
     }
-    let out = source_adapter(&r, None)
-        .unwrap()
-        .collect_index(
-            &r,
-            None,
-            &mut context(&fake),
-            &Arc::new(AtomicBool::new(false)),
-        )
-        .unwrap();
+    let collect = |f| {
+        source_adapter(&r, None)
+            .unwrap()
+            .collect_index(&r, None, &mut ctx(f), &Default::default())
+    };
+    let out = collect(&fake).unwrap();
     assert_eq!(out.entries.len(), 1);
     assert_eq!(out.entries[0].aliases, ["Game English"]);
     let bad = Arc::new(FakeFetcher::new());
     bad.push(response("<body>no forms</body>", "https://www.patch.moe/"));
-    assert!(source_adapter(&r, None)
-        .unwrap()
-        .collect_index(
-            &r,
-            None,
-            &mut context(&bad),
-            &Arc::new(AtomicBool::new(false))
-        )
+    assert!(collect(&bad)
         .unwrap_err()
         .to_string()
         .contains("patchmoe_language_forms_missing"));
@@ -89,16 +59,16 @@ fn hgamer_search_to_patch_and_structure_error() {
         "https://hgamer.tw/zh-CN/games/1",
     ));
     fake.push(response(r#"<div data-patch-body><h1>Patch</h1><a href="https://store.steampowered.com/app/42/Game/">Steam</a><p>ZIP</p><a href="https://mirror.example/patch.zip">下载 Mirror 1</a></div>"#, "https://hgamer.tw/zh-CN/patches/p1"));
-    let out = source_adapter(&r, None)
-        .unwrap()
-        .discover(
+    let discover = |f| {
+        source_adapter(&r, None).unwrap().discover(
             &r,
             &q,
-            &mut context(&fake),
+            &mut ctx(f),
             &DiscoverPrevious::default(),
-            &Arc::new(AtomicBool::new(false)),
+            &Default::default(),
         )
-        .unwrap();
+    };
+    let out = discover(&fake).unwrap();
     assert_eq!(
         (
             out.candidates.len(),
@@ -112,15 +82,7 @@ fn hgamer_search_to_patch_and_structure_error() {
         "<h1>Search</h1><p>no count</p>",
         "https://hgamer.tw/zh-CN/search?q=Game",
     ));
-    assert!(source_adapter(&r, None)
-        .unwrap()
-        .discover(
-            &r,
-            &q,
-            &mut context(&bad),
-            &DiscoverPrevious::default(),
-            &Arc::new(AtomicBool::new(false))
-        )
+    assert!(discover(&bad)
         .unwrap_err()
         .to_string()
         .contains("discovery_search_structure_changed"));

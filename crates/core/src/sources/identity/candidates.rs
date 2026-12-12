@@ -1,12 +1,12 @@
 use super::text::{
-    date, find_ci, game_title, language, percent_decode, title_relevant, variant, versions,
+    base_from_clean, date, find_ci, game_title, language, percent_decode, variant, versions,
     word_bounded_ci,
 };
 use crate::sources::{canonical, invalid, model::*, validate, Result};
 use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Default, PartialEq, Eq)]
 struct GroupKey {
     languages: Vec<String>,
     version: Option<String>,
@@ -25,23 +25,16 @@ pub fn build_candidates(
     mirrors: &[Mirror],
     query: &QueryContext,
 ) -> Vec<SourceCandidate> {
-    build_candidates_inner(
-        rule,
-        title,
-        page,
-        text,
-        ids,
-        aliases,
-        reported,
-        mirrors,
-        query,
-        false,
-        &[],
-        None,
-        None,
-        None,
-        CacheStatus::Fresh,
-    )
+    let detail = SourceDetail {
+        title: title.into(),
+        page: page.into(),
+        text: text.into(),
+        aliases: aliases.to_vec(),
+        reported_format: Some(reported.into()),
+        mirrors: mirrors.to_vec(),
+        ..Default::default()
+    };
+    build_candidates_from_detail(rule, &detail, ids, query)
 }
 
 pub(crate) fn build_candidates_from_detail(
@@ -50,166 +43,128 @@ pub(crate) fn build_candidates_from_detail(
     ids: &[u32],
     query: &QueryContext,
 ) -> Vec<SourceCandidate> {
-    build_candidates_from_detail_with_options(rule, detail, ids, query, None, CacheStatus::Fresh)
+    detail_candidates(rule, detail, ids, query, None, CacheStatus::Fresh, None)
 }
 
-pub(crate) fn build_candidates_from_detail_with_options(
+pub(crate) struct CandidateNames {
+    pub trusted: HashSet<String>,
+    pub relevant: HashSet<String>,
+    clean: String,
+}
+
+impl CandidateNames {
+    pub fn new(title: &str, aliases: &[String], split: bool) -> Self {
+        let clean = game_title(title);
+        let mut trusted = HashSet::new();
+        let mut relevant = HashSet::new();
+        let mut add = |value: &str| {
+            let parts = value
+                .split(" / ")
+                .filter(|_| split && value.contains(" / "))
+                .map(str::trim);
+            for part in std::iter::once(value).chain(parts) {
+                let key = validate::discovery_normal(part);
+                if split && key.contains('+') {
+                    trusted.insert(key.replace('+', "plus"));
+                }
+                trusted.insert(key);
+            }
+        };
+        add(title);
+        if clean != title {
+            add(&clean);
+        }
+        let fallback = std::slice::from_ref(&clean);
+        let aliases = if aliases.is_empty() {
+            fallback
+        } else {
+            aliases
+        };
+        for a in aliases.iter().filter(|a| !a.is_empty()) {
+            let stripped = if a == title {
+                clean.clone()
+            } else {
+                game_title(a)
+            };
+            if a != title && a != &clean {
+                add(a);
+            }
+            if stripped != *a && stripped != clean {
+                add(&stripped);
+            }
+            relevant.insert(validate::discovery_normal(&stripped));
+            relevant.insert(validate::discovery_normal(&base_from_clean(&stripped)));
+        }
+        trusted.remove("");
+        Self {
+            trusted,
+            relevant,
+            clean,
+        }
+    }
+}
+
+pub(crate) fn detail_candidates(
     rule: &SourceRule,
     detail: &SourceDetail,
     ids: &[u32],
     query: &QueryContext,
-    observed_at: Option<String>,
+    observed_at: Option<&str>,
     cache_status: CacheStatus,
+    names: Option<&CandidateNames>,
 ) -> Vec<SourceCandidate> {
     if detail.published_at.as_deref() == Some("COMING SOON") {
         return Vec::new();
     }
-    build_candidates_inner(
-        rule,
-        &detail.title,
-        &detail.page,
-        &detail.text,
-        ids,
-        &detail.aliases,
-        detail.reported_format.as_deref().unwrap_or("unknown"),
-        &detail.mirrors,
-        query,
-        detail.single_download_group,
-        &detail.languages,
-        detail.published_at.as_deref(),
-        detail.upstream_page.as_deref(),
-        observed_at.as_deref(),
-        cache_status,
-    )
-}
-
-fn collect_match_targets<'a>(
-    names: impl Iterator<Item = &'a str>,
-    split_mode: bool,
-) -> HashSet<String> {
-    let mut targets = HashSet::new();
-    for name in names {
-        let disc = validate::discovery_normal(name);
-        if !disc.is_empty() {
-            targets.insert(disc);
-        }
-        if split_mode {
-            let norm = validate::normal(name);
-            if !norm.is_empty() {
-                targets.insert(norm);
-            }
-        }
-    }
-    targets
-}
-
-fn candidate_matches_targets(
-    title: &str,
-    alias_list: &[String],
-    targets: &HashSet<String>,
-    split_mode: bool,
-) -> bool {
-    if targets.is_empty() {
-        return false;
-    }
-    std::iter::once(title)
-        .chain(alias_list.iter().map(String::as_str))
-        .any(|value| {
-            let stripped = game_title(value);
-            let matched = [value, stripped.as_str()].into_iter().any(|v| {
-                targets.contains(&validate::discovery_normal(v))
-                    || (split_mode
-                        && validate::split_names(v).into_iter().any(|p| {
-                            targets.contains(&validate::normal(&p))
-                                || targets.contains(&validate::discovery_normal(&p))
-                        }))
-            });
-            matched
-        })
-}
-
-fn matches_trusted_title(
-    rule: &SourceRule,
-    title: &str,
-    alias_list: &[String],
-    query: &QueryContext,
-) -> bool {
-    if !rule.official_title_match && query.related_dlc.is_empty() {
-        return false;
-    }
-    let targets = collect_match_targets(
-        std::iter::once(query.name.as_str())
-            .chain(query.localized_name.as_deref())
-            .chain(query.related_dlc.iter().filter_map(|d| d.name.as_deref())),
-        rule.official_title_match,
-    );
-    candidate_matches_targets(title, alias_list, &targets, rule.official_title_match)
-}
-
-fn matched_dlc_for_candidate(
-    rule: &SourceRule,
-    ids: &[u32],
-    title: &str,
-    alias_list: &[String],
-    query: &QueryContext,
-) -> Option<u32> {
-    if let Some(dlc) = query.related_dlc.iter().find(|d| ids.contains(&d.appid)) {
-        return Some(dlc.appid);
-    }
-    let split = rule.official_title_match;
-    let base = collect_match_targets(
-        std::iter::once(query.name.as_str()).chain(query.localized_name.as_deref()),
-        split,
-    );
-    if candidate_matches_targets(title, alias_list, &base, split) {
-        return None;
-    }
-    for dlc in &query.related_dlc {
-        if let Some(name) = dlc.name.as_deref() {
-            let targets = collect_match_targets(std::iter::once(name), split);
-            if candidate_matches_targets(title, alias_list, &targets, split) {
-                return Some(dlc.appid);
-            }
-        }
-    }
-    None
-}
-
-#[allow(clippy::too_many_arguments)]
-fn build_candidates_inner(
-    rule: &SourceRule,
-    title: &str,
-    page: &str,
-    text: &str,
-    ids: &[u32],
-    aliases: &[String],
-    reported: &str,
-    mirrors: &[Mirror],
-    query: &QueryContext,
-    single_download_group: bool,
-    explicit_languages: &[String],
-    published_at: Option<&str>,
-    explicit_upstream_page: Option<&str>,
-    observed_at: Option<&str>,
-    cache_status: CacheStatus,
-) -> Vec<SourceCandidate> {
+    let title = detail.title.as_str();
+    let page = detail.page.as_str();
+    let text = detail.text.as_str();
+    let aliases = &detail.aliases;
+    let reported = detail.reported_format.as_deref().unwrap_or("unknown");
+    let single_download_group = detail.single_download_group;
+    let explicit_languages = &detail.languages;
+    let explicit_upstream_page = detail.upstream_page.as_deref();
     let appid = query.appid;
-    let mut alias_list: Vec<String> = if aliases.is_empty() {
-        vec![game_title(title)]
+    let owned;
+    let names = if let Some(names) = names {
+        names
+    } else {
+        owned = CandidateNames::new(title, aliases, rule.official_title_match);
+        &owned
+    };
+    let matches = |name: &str| {
+        names.trusted.contains(&validate::discovery_normal(name))
+            || (rule.official_title_match && names.trusted.contains(&validate::normal(name)))
+    };
+    let base = matches(&query.name) || query.localized_name.as_deref().is_some_and(matches);
+    let dlc = query
+        .related_dlc
+        .iter()
+        .find(|d| d.name.as_deref().is_some_and(matches));
+    let matched_dlc = query
+        .related_dlc
+        .iter()
+        .find(|d| ids.contains(&d.appid))
+        .or(if base { None } else { dlc })
+        .map(|d| d.appid);
+    let has_ids = ids.contains(&appid) || matched_dlc.is_some_and(|dlc| ids.contains(&dlc));
+    let trusted_title =
+        (rule.official_title_match || !query.related_dlc.is_empty()) && (base || dlc.is_some());
+    if !has_ids
+        && matched_dlc.is_none()
+        && !trusted_title
+        && !std::iter::once(&query.name)
+            .chain(&query.name_hints)
+            .any(|n| !n.is_empty() && names.relevant.contains(&validate::discovery_normal(n)))
+    {
+        return Vec::new();
+    }
+    let mut alias_list = if aliases.is_empty() {
+        vec![names.clean.clone()]
     } else {
         aliases.to_vec()
     };
     alias_list.retain(|a| !a.is_empty());
-    let matched_dlc = matched_dlc_for_candidate(rule, ids, title, &alias_list, query);
-    let has_ids = ids.contains(&appid) || matched_dlc.is_some_and(|dlc| ids.contains(&dlc));
-    let trusted_title = matches_trusted_title(rule, title, &alias_list, query);
-    if !has_ids
-        && matched_dlc.is_none()
-        && !trusted_title
-        && !alias_list.iter().any(|a| title_relevant(a, query))
-    {
-        return Vec::new();
-    }
     let variant = if matched_dlc.is_some() {
         Variant::Dlc
     } else {
@@ -230,13 +185,9 @@ fn build_candidates_inner(
     let all_versions = versions(text);
 
     let mut groups: Vec<(GroupKey, Vec<Mirror>)> = Vec::new();
-    for mirror in mirrors {
+    for mirror in &detail.mirrors {
         let key = if single_download_group {
-            GroupKey {
-                languages: Vec::new(),
-                version: None,
-                filename: None,
-            }
+            GroupKey::default()
         } else {
             mirror_key(mirror)
         };
@@ -261,43 +212,24 @@ fn build_candidates_inner(
         groups.push(versioned);
     }
     if groups.is_empty() {
-        groups.push((
-            GroupKey {
-                languages: Vec::new(),
-                version: (all_versions.len() == 1).then(|| all_versions[0].clone()),
-                filename: None,
-            },
-            Vec::new(),
-        ));
+        groups.push((GroupKey::default(), Vec::new()));
     }
 
-    let mut result = Vec::new();
+    let mut result = Vec::with_capacity(groups.len());
     let canon_page = canonical::canonical_page_url(page);
-    let game_title_value = {
-        let v = game_title(title);
-        if !v.is_empty() {
-            v
-        } else {
-            alias_list
-                .first()
-                .cloned()
-                .unwrap_or_else(|| title.to_string())
-        }
-    };
-    let (game_appid, parent_appid, match_basis) = if has_ids {
-        (
-            Some(appid),
-            (variant == Variant::Dlc).then_some(appid),
-            MatchBasis::Appid,
-        )
-    } else if trusted_title {
-        (
-            Some(appid),
-            (variant == Variant::Dlc).then_some(appid),
-            MatchBasis::OfficialTitle,
-        )
+    let game_title_value = if names.clean.is_empty() {
+        alias_list.first().map_or(title, String::as_str)
     } else {
-        (None, None, MatchBasis::Title)
+        &names.clean
+    };
+    let game_appid = (has_ids || trusted_title).then_some(appid);
+    let parent_appid = game_appid.filter(|_| variant == Variant::Dlc);
+    let match_basis = if has_ids {
+        MatchBasis::Appid
+    } else if trusted_title {
+        MatchBasis::OfficialTitle
+    } else {
+        MatchBasis::Title
     };
     let patch_updated_at = (find_ci(text, "updated").is_some() || text.contains("更新"))
         .then(|| date(text))
@@ -323,7 +255,7 @@ fn build_candidates_inner(
         let observed = observed_format(&entries);
         let mut warnings = Vec::new();
         if !matches!(reported, "unknown" | "web")
-            && !matches!(observed.as_str(), "unknown" | "web")
+            && !matches!(observed, "unknown" | "web")
             && observed != reported
         {
             warnings.push("artifact_format_conflict".to_string());
@@ -347,7 +279,7 @@ fn build_candidates_inner(
         let identity = serde_json::json!([
             rule.id,
             canon_page,
-            variant_str(variant),
+            variant,
             group_languages,
             version_identity
         ]);
@@ -359,7 +291,7 @@ fn build_candidates_inner(
             game_appid,
             parent_appid,
             aliases: alias_list.clone(),
-            game_title: game_title_value.clone(),
+            game_title: game_title_value.to_owned(),
             patch_title: title.to_string(),
             variant,
             requires_dlc: requires_dlc.clone(),
@@ -370,13 +302,13 @@ fn build_candidates_inner(
             version_raw: version,
             version_evidence: all_versions.clone(),
             version_identity,
-            published_at: published_at.map(str::to_string),
+            published_at: detail.published_at.clone(),
             patch_updated_at: patch_updated_at.clone(),
             source_page: page.to_string(),
             upstream_page: upstream_page.clone(),
-            mirrors: entries,
             format_reported: parse_format(reported),
-            format_observed: parse_format(&observed),
+            format_observed: parse_format(observed),
+            mirrors: entries,
             capability: Capability::DiscoverOnly,
             identity_evidence: if has_ids {
                 vec![IdentityEvidence {
@@ -429,18 +361,16 @@ fn mirror_key(mirror: &Mirror) -> GroupKey {
     }
 }
 
-fn observed_format(entries: &[Mirror]) -> String {
-    let mut formats = Vec::new();
-    for e in entries {
-        if e.format != "web" && !formats.contains(&e.format) {
-            formats.push(e.format.clone());
-        }
-    }
-    match formats.len() {
-        1 => formats[0].clone(),
-        n if n > 1 => "mixed".into(),
-        _ if entries.is_empty() => "unknown".into(),
-        _ => "web".into(),
+fn observed_format(entries: &[Mirror]) -> &str {
+    let mut formats = entries
+        .iter()
+        .map(|m| m.format.as_str())
+        .filter(|f| *f != "web");
+    match formats.next() {
+        Some(first) if formats.any(|f| f != first) => "mixed",
+        Some(first) => first,
+        None if entries.is_empty() => "unknown",
+        None => "web",
     }
 }
 
@@ -451,15 +381,6 @@ fn parse_format(v: &str) -> ArtifactFormat {
         "web" => ArtifactFormat::Web,
         "mixed" => ArtifactFormat::Mixed,
         _ => ArtifactFormat::Unknown,
-    }
-}
-
-fn variant_str(v: Variant) -> &'static str {
-    match v {
-        Variant::Base => "base",
-        Variant::Dlc => "dlc",
-        Variant::Demo => "demo",
-        Variant::Unknown => "unknown",
     }
 }
 
@@ -485,28 +406,17 @@ fn dlc_conditions_unknown(text: &str) -> bool {
 }
 
 fn gog_only(text: &str) -> bool {
-    for marker in ["GOG", "Android", "DLsite"] {
-        let mut search = 0;
-        while let Some(pos) = find_ci(&text[search..], marker) {
-            let abs = search + pos;
-            let rest = &text[abs + marker.len()..];
-            let line = &rest[..rest.find('\n').unwrap_or(rest.len())];
-            if find_ci(line, "only").is_some() || line.contains("专用") || line.contains("專用")
-            {
-                return true;
-            }
-            search = abs + marker.len();
-        }
-    }
-    false
+    text.to_ascii_lowercase().split('\n').any(|line| {
+        ["gog", "android", "dlsite"].iter().any(|marker| {
+            line.split_once(marker).is_some_and(|(_, rest)| {
+                rest.contains("only") || rest.contains("专用") || rest.contains("專用")
+            })
+        })
+    })
 }
 
 pub fn validate_candidate(c: &SourceCandidate, rule: &SourceRule) -> Result<()> {
-    if !c.candidate_id.strip_prefix("candidate-").is_some_and(|r| {
-        r.len() == 24
-            && r.bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    }) {
+    if !validate::valid_candidate_id(&c.candidate_id) {
         return Err(invalid("invalid_discovery_candidate"));
     }
     if [
@@ -557,11 +467,7 @@ pub fn validate_candidate(c: &SourceCandidate, rule: &SourceRule) -> Result<()> 
     if c.game_appid == Some(0) || c.parent_appid == Some(0) {
         return Err(invalid("invalid_discovery_appid"));
     }
-    if matches!(
-        c.match_basis,
-        MatchBasis::Appid | MatchBasis::VerifiedAlias | MatchBasis::OfficialTitle
-    ) && c.game_appid.is_none()
-    {
+    if crate::sources::r#match::candidate_is_credible(c) && c.game_appid.is_none() {
         return Err(invalid("invalid_discovery_identity"));
     }
     Ok(())
@@ -578,57 +484,58 @@ pub fn enrich_candidates(
     candidates: &[SourceCandidate],
     identities: &[Identity],
 ) -> Vec<SourceCandidate> {
-    candidates
-        .iter()
-        .map(|orig| {
-            let mut c = orig.clone();
-            if c.game_appid.is_none() {
-                let norm = validate::discovery_normal(&c.game_title);
-                if let Some(id) = identities.iter().find(|i| {
-                    i.aliases
-                        .iter()
-                        .any(|a| validate::discovery_normal(a) == norm)
-                }) {
-                    c.game_appid = Some(id.appid);
-                    c.match_basis = MatchBasis::VerifiedAlias;
-                    c.identity_evidence.push(IdentityEvidence {
-                        kind: "verified_alias".into(),
-                        appid: Some(id.appid),
-                        page: Some(id.page.clone()),
-                    });
-                }
-            }
-            c
-        })
-        .collect()
+    let mut aliases = HashMap::new();
+    for id in identities {
+        for a in &id.aliases {
+            aliases.entry(validate::discovery_normal(a)).or_insert(id);
+        }
+    }
+    let mut result = candidates.to_vec();
+    for c in result.iter_mut().filter(|c| c.game_appid.is_none()) {
+        if let Some(id) = aliases.get(&validate::discovery_normal(&c.game_title)) {
+            c.game_appid = Some(id.appid);
+            c.match_basis = MatchBasis::VerifiedAlias;
+            c.identity_evidence.push(IdentityEvidence {
+                kind: "verified_alias".into(),
+                appid: Some(id.appid),
+                page: Some(id.page.clone()),
+            });
+        }
+    }
+    result
 }
 
 pub fn merge_candidates(candidates: &[SourceCandidate]) -> Vec<SourceCandidate> {
+    merge_owned(candidates.iter().cloned())
+}
+
+pub(crate) fn merge_owned(
+    candidates: impl IntoIterator<Item = SourceCandidate>,
+) -> Vec<SourceCandidate> {
     let mut order: Vec<SourceCandidate> = Vec::new();
     let mut index: HashMap<String, usize> = HashMap::new();
     for c in candidates {
         if let Some(&pos) = index.get(&c.candidate_id) {
             let ex = &mut order[pos];
-            extend_dedupe_json(&mut ex.provenance, &c.provenance);
-            extend_dedupe_json(&mut ex.identity_evidence, &c.identity_evidence);
-            extend_dedupe_json(&mut ex.warnings, &c.warnings);
+            extend_unique(&mut ex.provenance, &c.provenance);
+            extend_unique(&mut ex.identity_evidence, &c.identity_evidence);
+            extend_unique(&mut ex.warnings, &c.warnings);
         } else {
             index.insert(c.candidate_id.clone(), order.len());
-            order.push(c.clone());
+            order.push(c);
         }
     }
     order
 }
 
-fn extend_dedupe_json<T: serde::Serialize + Clone>(target: &mut Vec<T>, extra: &[T]) {
+fn extend_unique<T: std::hash::Hash + Eq + Clone>(target: &mut Vec<T>, extra: &[T]) {
     let mut seen = HashSet::new();
-    let mut out = Vec::with_capacity(target.len() + extra.len());
-    for item in target.drain(..).chain(extra.iter().cloned()) {
-        if seen.insert(canonical::canonical_string(&item).unwrap_or_default()) {
-            out.push(item);
-        }
-    }
-    *target = out;
+    *target = target
+        .iter()
+        .chain(extra)
+        .filter(|item| seen.insert(*item))
+        .cloned()
+        .collect();
 }
 
 fn now_iso8601() -> String {

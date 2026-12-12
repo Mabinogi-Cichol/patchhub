@@ -13,35 +13,48 @@ fn language(root: &Path, value: &str) {
     fs::write(root.join("config/config.vdf"), format!(r#""InstallConfigStore" {{ "Software" {{ "Valve" {{ "Steam" {{ "Language" "{value}" }} }} }} }}"#)).unwrap();
 }
 
-fn vdf_str(buf: &mut Vec<u8>, k: &str, v: &str) {
-    buf.push(1);
-    buf.extend(k.as_bytes());
-    buf.push(0);
-    buf.extend(v.as_bytes());
-    buf.push(0);
-}
-fn vdf_obj(buf: &mut Vec<u8>, k: &str) {
-    buf.push(0);
-    buf.extend(k.as_bytes());
-    buf.push(0);
-}
+const KEYS: [&str; 7] = [
+    "appinfo",
+    "common",
+    "name",
+    "name_localized",
+    "schinese",
+    "extended",
+    "listofdlc",
+];
 
-fn appinfo_entry(appid: u32, default: &str, localized: &str, dlc: Option<u32>) -> Vec<u8> {
+fn payload(indexed: bool, default: &str, localized: &str, dlc: Option<u32>) -> Vec<u8> {
     let mut p = Vec::new();
-    vdf_obj(&mut p, "appinfo");
-    vdf_obj(&mut p, "common");
-    vdf_str(&mut p, "name", default);
-    vdf_obj(&mut p, "name_localized");
-    vdf_str(&mut p, "schinese", localized);
-    p.extend([8, 8]);
+    let field = |p: &mut Vec<u8>, tag, id: usize| {
+        p.push(tag);
+        if indexed {
+            p.extend((id as i32).to_le_bytes());
+        } else {
+            p.extend(KEYS[id].bytes());
+            p.push(0);
+        }
+    };
+    field(&mut p, 0, 0);
+    field(&mut p, 0, 1);
+    field(&mut p, 1, 2);
+    p.extend(default.bytes());
+    p.push(0);
+    field(&mut p, 0, 3);
+    field(&mut p, 1, 4);
+    p.extend(localized.bytes());
+    p.extend([0, 8, 8]);
     if let Some(d) = dlc {
-        vdf_obj(&mut p, "extended");
-        p.push(2);
-        p.extend(b"listofdlc\0");
+        field(&mut p, 0, 5);
+        field(&mut p, 2, 6);
         p.extend(d.to_le_bytes());
         p.push(8);
     }
     p.extend([8, 8]);
+    p
+}
+
+fn appinfo_entry(appid: u32, default: &str, localized: &str, dlc: Option<u32>) -> Vec<u8> {
+    let p = payload(false, default, localized, dlc);
     let mut h = vec![0; 68];
     h[..4].copy_from_slice(&appid.to_le_bytes());
     h[4..8].copy_from_slice(&(p.len() as u32 + 60).to_le_bytes());
@@ -60,45 +73,10 @@ fn write_appinfo(root: &Path, entries: impl IntoIterator<Item = Vec<u8>>) {
 }
 
 fn v2a_shard(bucket: u32, entries: Vec<(u32, &str, &str, Option<u32>)>) -> Vec<u8> {
-    let keys = [
-        "appinfo",
-        "common",
-        "name",
-        "name_localized",
-        "schinese",
-        "extended",
-        "listofdlc",
-    ];
-    let mut kt = Vec::new();
-    for k in keys {
-        kt.extend(k.as_bytes());
-        kt.push(0);
-    }
+    let kt = format!("{}\0", KEYS.join("\0"));
     let (mut dir, mut data) = (Vec::new(), Vec::new());
     for (id, def, zh, dlc) in entries {
-        let mut vdf = vec![0];
-        vdf.extend(0i32.to_le_bytes());
-        vdf.push(0);
-        vdf.extend(1i32.to_le_bytes());
-        vdf.push(1);
-        vdf.extend(2i32.to_le_bytes());
-        vdf.extend(def.as_bytes());
-        vdf.push(0);
-        vdf.push(0);
-        vdf.extend(3i32.to_le_bytes());
-        vdf.push(1);
-        vdf.extend(4i32.to_le_bytes());
-        vdf.extend(zh.as_bytes());
-        vdf.extend([0, 8, 8]);
-        if let Some(d) = dlc {
-            vdf.push(0);
-            vdf.extend(5i32.to_le_bytes());
-            vdf.push(2);
-            vdf.extend(6i32.to_le_bytes());
-            vdf.extend(d.to_le_bytes());
-            vdf.push(8);
-        }
-        vdf.extend([8, 8]);
+        let vdf = payload(true, def, zh, dlc);
         let mut rec = vec![0u8; 80];
         rec[0..4].copy_from_slice(&id.to_le_bytes());
         rec[4..8].copy_from_slice(&(data.len() as u32).to_le_bytes());
@@ -115,7 +93,7 @@ fn v2a_shard(bucket: u32, entries: Vec<(u32, &str, &str, Option<u32>)>) -> Vec<u
         256,
         (dir.len() / 80) as u32,
         dir.len() as u32,
-        keys.len() as u32,
+        KEYS.len() as u32,
         kt.len() as u32,
         data.len() as u32,
         0,
@@ -124,7 +102,7 @@ fn v2a_shard(bucket: u32, entries: Vec<(u32, &str, &str, Option<u32>)>) -> Vec<u
         out.extend(v.to_le_bytes());
     }
     out.extend(dir);
-    out.extend(kt);
+    out.extend(kt.bytes());
     out.extend(data);
     out
 }

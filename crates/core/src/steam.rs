@@ -200,6 +200,9 @@ pub fn scan(roots: &[PathBuf]) -> ScanReport {
             }
         }
     }
+    report
+        .diagnostics
+        .sort_by(|a, b| (&a.path, &a.code, &a.message).cmp(&(&b.path, &b.code, &b.message)));
     report.installs.sort_by(|a, b| {
         a.appid
             .cmp(&b.appid)
@@ -244,6 +247,7 @@ fn scan_library(library: &Path, report: &mut ScanReport) {
             return;
         }
     };
+    let mut files = Vec::new();
     for entry in entries {
         let entry = match entry {
             Ok(entry) => entry,
@@ -265,14 +269,41 @@ fn scan_library(library: &Path, report: &mut ScanReport) {
         let Ok(filename_appid) = appid_text.parse::<u32>() else {
             continue;
         };
-        match parse_manifest(&file, library, filename_appid) {
-            Ok(install) => report.installs.push(install),
-            Err(err) => report.diagnostic("manifest_invalid", &file, err),
-        }
+        files.push((file, filename_appid));
     }
+    files.sort_unstable();
+    let width = std::thread::available_parallelism().map_or(1, usize::from);
+    let common = std::sync::OnceLock::new();
+    let common = &common;
+    std::thread::scope(|scope| {
+        let jobs: Vec<_> = files
+            .chunks(files.len().div_ceil(width).max(1))
+            .map(|chunk| {
+                scope.spawn(move || {
+                    chunk
+                        .iter()
+                        .map(|(file, id)| (file, parse_manifest(file, library, *id, common)))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        for job in jobs {
+            for (file, result) in job.join().unwrap() {
+                match result {
+                    Ok(install) => report.installs.push(install),
+                    Err(err) => report.diagnostic("manifest_invalid", file, err),
+                }
+            }
+        }
+    });
 }
 
-fn parse_manifest(file: &Path, library: &Path, filename_appid: u32) -> Result<GameInstall, String> {
+fn parse_manifest(
+    file: &Path,
+    library: &Path,
+    filename_appid: u32,
+    common: &std::sync::OnceLock<Result<PathBuf, String>>,
+) -> Result<GameInstall, String> {
     let document = read_keyvalues(file)?;
     let state = field(&document, "AppState")
         .and_then(Value::object)
@@ -289,11 +320,16 @@ fn parse_manifest(file: &Path, library: &Path, filename_appid: u32) -> Result<Ga
         return Err("unsafe installdir".into());
     }
     let install_path = library.join("steamapps/common").join(installdir);
-    if install_path.is_dir() {
-        let common =
-            fs::canonicalize(library.join("steamapps/common")).map_err(|err| err.to_string())?;
+    let installed = install_path.is_dir();
+    if installed {
+        let common = common
+            .get_or_init(|| {
+                fs::canonicalize(library.join("steamapps/common")).map_err(|err| err.to_string())
+            })
+            .as_ref()
+            .map_err(Clone::clone)?;
         let resolved = fs::canonicalize(&install_path).map_err(|err| err.to_string())?;
-        if !common.starts_with(library) || !resolved.starts_with(&common) {
+        if !common.starts_with(library) || !resolved.starts_with(common) {
             return Err("installdir resolves outside library".into());
         }
     }
@@ -307,7 +343,7 @@ fn parse_manifest(file: &Path, library: &Path, filename_appid: u32) -> Result<Ga
         || stateflags.is_some_and(|flags| flags != 4)
     {
         "downloading"
-    } else if !install_path.is_dir() {
+    } else if !installed {
         "missing"
     } else if stateflags.is_some() {
         "installed"
@@ -377,14 +413,13 @@ fn valid_install_dir(name: &str) -> bool {
 }
 
 fn read_keyvalues(path: &Path) -> Result<BTreeMap<String, Value>, String> {
-    let size = fs::metadata(path).map_err(|err| err.to_string())?.len();
+    let file = fs::File::open(path).map_err(|err| err.to_string())?;
+    let size = file.metadata().map_err(|err| err.to_string())?.len();
     if size > MAX_FILE_BYTES {
         return Err("Steam metadata exceeds 4 MiB".into());
     }
-    let mut bytes = Vec::new();
-    fs::File::open(path)
-        .map_err(|err| err.to_string())?
-        .take(MAX_FILE_BYTES + 1)
+    let mut bytes = Vec::with_capacity(size as usize + 1);
+    file.take(MAX_FILE_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|err| err.to_string())?;
     keyvalues::parse(&bytes).map_err(|err| err.to_string())

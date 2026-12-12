@@ -30,8 +30,8 @@ pub(super) fn decide_fallback(
     cancel: &Arc<AtomicBool>,
     now: u64,
 ) -> Result<Option<FallbackMatchRecord>> {
-    let key = fallback_query_key(query, fallback_rules);
     let sources_fingerprint = fallback_set_fingerprint(fallback_rules);
+    let key = query_key(query, &sources_fingerprint);
     let record = |status, candidates, diagnostics| {
         Some(FallbackMatchRecord {
             sources_fingerprint: Some(sources_fingerprint.clone()),
@@ -45,47 +45,31 @@ pub(super) fn decide_fallback(
     let existing = previous
         .and_then(|r| r.fallback.as_ref())
         .filter(|e| e.query_key == key);
-    if publisher_matched {
-        if let Some(e) = existing.filter(|e| {
-            matches!(
-                e.status,
-                FallbackMatchStatus::Matched
-                    | FallbackMatchStatus::NoMatch
-                    | FallbackMatchStatus::Disabled
-                    | FallbackMatchStatus::NotNeeded
-            )
-        }) {
+    use FallbackMatchStatus::*;
+    if let Some(e) = existing {
+        let reuse = if publisher_matched {
+            matches!(e.status, Matched | NoMatch | Disabled | NotNeeded)
+        } else {
+            has_publisher_sources
+                && !fallback_rules.is_empty()
+                && !force
+                && matches!(e.status, Matched | NoMatch)
+        };
+        if reuse {
             return Ok(Some(e.clone()));
         }
-        return Ok(record(
-            FallbackMatchStatus::NotNeeded,
-            Vec::new(),
-            Vec::new(),
-        ));
     }
-    if !has_publisher_sources {
-        return Ok(record(
-            FallbackMatchStatus::NotQueried,
-            Vec::new(),
-            Vec::new(),
-        ));
-    }
-    if fallback_rules.is_empty() {
-        return Ok(record(
-            FallbackMatchStatus::Disabled,
-            Vec::new(),
-            Vec::new(),
-        ));
-    }
-    if !force {
-        if let Some(e) = existing.filter(|e| {
-            matches!(
-                e.status,
-                FallbackMatchStatus::Matched | FallbackMatchStatus::NoMatch
-            )
-        }) {
-            return Ok(Some(e.clone()));
-        }
+    let skip = if publisher_matched {
+        Some(NotNeeded)
+    } else if !has_publisher_sources {
+        Some(NotQueried)
+    } else if fallback_rules.is_empty() {
+        Some(Disabled)
+    } else {
+        None
+    };
+    if let Some(status) = skip {
+        return Ok(record(status, Vec::new(), Vec::new()));
     }
     let (mut candidates, mut diagnostics, mut complete, mut successful) =
         (Vec::new(), Vec::new(), true, 0);
@@ -128,7 +112,7 @@ pub(super) fn decide_fallback(
             }
         }
     }
-    let candidates = identity::merge_candidates(&candidates);
+    let candidates = identity::merge_owned(candidates);
     let status = if candidates.iter().any(candidate_is_credible) {
         FallbackMatchStatus::Matched
     } else if complete && candidates.is_empty() {
@@ -170,8 +154,11 @@ pub fn fallback_sources_fingerprint(
 }
 
 pub(super) fn fallback_query_key(query: &QueryContext, rules: &[&SourceRule]) -> String {
+    query_key(query, &fallback_set_fingerprint(rules))
+}
+fn query_key(query: &QueryContext, fingerprint: &str) -> String {
     canonical::canonical_sha256(&serde_json::json!({
         "appid": query.appid, "name": query.name,
-        "name_hints": query.name_hints, "sources_fingerprint": fallback_set_fingerprint(rules)
+        "name_hints": query.name_hints, "sources_fingerprint": fingerprint
     }))
 }

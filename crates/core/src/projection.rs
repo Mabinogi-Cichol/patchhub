@@ -11,7 +11,7 @@ use crate::{
 };
 use serde::Serialize;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fmt,
     path::PathBuf,
     sync::atomic::{AtomicBool, Ordering},
@@ -267,7 +267,15 @@ fn validate(inputs: &ProjectionInputs<'_>) -> Result<(), DomainError> {
         if snapshot.now_unix() != inputs.now {
             return Err(DomainError::code("invalid_snapshot_time"));
         }
-        install::validate_projection_state(snapshot.state_root(), &inputs.steam.installs)?;
+        if inputs.transactions.state_root() != Some(snapshot.state_root()) {
+            install::validate_projection_state(snapshot.state_root(), &inputs.steam.installs)?;
+        }
+    }
+    Ok(())
+}
+fn check_instance_id(id: &str) -> Result<(), DomainError> {
+    if id.is_empty() || id.chars().any(char::is_control) {
+        return Err(DomainError::code("invalid_instance_id"));
     }
     Ok(())
 }
@@ -275,9 +283,7 @@ fn game<'a>(
     inputs: &'a ProjectionInputs<'_>,
     id: &str,
 ) -> Result<&'a steam::GameInstall, DomainError> {
-    if id.is_empty() || id.chars().any(char::is_control) {
-        return Err(DomainError::code("invalid_instance_id"));
-    }
+    check_instance_id(id)?;
     inputs
         .steam
         .installs
@@ -351,11 +357,24 @@ fn project_batch_impl(
     inputs: &ProjectionInputs<'_>,
     instances: &[String],
 ) -> Result<Vec<InstanceProjection>, DomainError> {
+    let by_id: HashMap<_, _> = inputs
+        .steam
+        .installs
+        .iter()
+        .rev()
+        .map(|g| (g.instance_id.as_str(), g))
+        .collect();
     let mut seen = HashSet::new();
     instances
         .iter()
-        .filter(|&instance| seen.insert(instance))
-        .map(|instance| project_instance_impl(inputs, instance))
+        .filter(|id| seen.insert(id.as_str()))
+        .map(|id| {
+            check_instance_id(id)?;
+            let game = by_id
+                .get(id.as_str())
+                .ok_or_else(|| DomainError::code("instance_not_found"))?;
+            project_instance_impl(inputs, game)
+        })
         .collect()
 }
 pub fn project_instance(
@@ -363,13 +382,12 @@ pub fn project_instance(
     instance_id: &str,
 ) -> Result<InstanceProjection, DomainError> {
     validate(inputs)?;
-    project_instance_impl(inputs, instance_id)
+    project_instance_impl(inputs, game(inputs, instance_id)?)
 }
 fn project_instance_impl(
     inputs: &ProjectionInputs<'_>,
-    instance_id: &str,
+    game: &steam::GameInstall,
 ) -> Result<InstanceProjection, DomainError> {
-    let game = game(inputs, instance_id)?;
     let mut patches = Vec::<PatchMatch>::new();
     let mut diagnostics = vec![];
     let instance_blockers = instance_action_blockers(game, inputs.cancel);

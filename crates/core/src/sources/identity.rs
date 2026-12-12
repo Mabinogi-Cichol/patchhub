@@ -7,7 +7,7 @@ pub use candidates::{
     build_candidates, enrich_candidates, merge_candidates, validate_candidate, Identity,
 };
 pub(crate) use candidates::{
-    build_candidates_from_detail, build_candidates_from_detail_with_options, iso8601_utc,
+    build_candidates_from_detail, detail_candidates, iso8601_utc, merge_owned, CandidateNames,
 };
 pub use text::{
     aliases, base_title, convert, date, format, game_title, language, query_terms, steam_ids,
@@ -57,49 +57,31 @@ mod tests {
         }
     }
     fn sample(id: char, appid: Option<u32>) -> SourceCandidate {
-        SourceCandidate {
-            parser_fingerprint: None,
-            candidate_id: format!("candidate-{}", id.to_string().repeat(24)),
-            source_id: "kagura-cn".into(),
-            source_record_id: "https://kagurafan.com/game/".into(),
-            game_appid: appid,
-            parent_appid: None,
-            aliases: vec![],
-            game_title: "Game".into(),
-            patch_title: "Game".into(),
-            variant: Variant::Base,
-            requires_dlc: None,
-            excludes_dlc: None,
-            platforms: vec!["steam".into()],
-            patch_kind: "adult_content".into(),
-            languages: vec!["en".into()],
-            version_raw: Some("1".into()),
-            version_evidence: vec!["1".into()],
-            version_identity: "1".into(),
-            published_at: None,
-            patch_updated_at: None,
-            source_page: "https://kagurafan.com/game/".into(),
-            upstream_page: None,
-            mirrors: vec![],
-            format_reported: ArtifactFormat::Unknown,
-            format_observed: ArtifactFormat::Unknown,
-            capability: Capability::DiscoverOnly,
-            identity_evidence: vec![],
-            provenance: vec![Provenance {
-                source_id: "kagura-cn".into(),
-                page: "https://kagurafan.com/game/".into(),
-            }],
-            match_basis: appid.map_or(MatchBasis::Title, |_| MatchBasis::Appid),
-            observed_at: "2026-01-01T00:00:00+00:00".into(),
-            cache_status: CacheStatus::Fresh,
-            warnings: vec![],
-            fingerprint: "fp".into(),
-            related_index_pages: vec![],
-        }
+        let q = query(appid.unwrap_or(42), "Game");
+        let mut c = build_candidates(
+            &rule(),
+            "Game",
+            "https://kagurafan.com/game/",
+            "steam v1 English",
+            appid.as_slice(),
+            &[],
+            "unknown",
+            &[],
+            &q,
+        )
+        .pop()
+        .unwrap();
+        c.candidate_id = format!("candidate-{}", id.to_string().repeat(24));
+        c.identity_evidence.clear();
+        c
     }
 
     #[test]
     fn text_parsing_conversions_and_primitives() {
+        assert!(matches!(
+            convert("ASCII", Dictionary::Ts),
+            std::borrow::Cow::Borrowed(_)
+        ));
         for (s, d, e) in [
             ("游戏", Dictionary::St, "遊戲"),
             ("遊戲", Dictionary::Ts, "游戏"),
@@ -233,24 +215,12 @@ mod tests {
         );
         assert_eq!(b.len(), 1);
         let c = &b[0];
-        assert_eq!(
-            (
-                c.variant,
-                c.game_appid,
-                c.match_basis,
-                c.version_raw.as_deref(),
-                c.version_identity.as_str(),
-                c.capability
-            ),
-            (
-                Variant::Base,
-                Some(1227890),
-                MatchBasis::Appid,
-                Some("1.2.3"),
-                "1.2.3:game_v1.2.3.zip",
-                Capability::DiscoverOnly
-            )
-        );
+        assert_eq!(c.variant, Variant::Base);
+        assert_eq!(c.game_appid, Some(1227890));
+        assert_eq!(c.match_basis, MatchBasis::Appid);
+        assert_eq!(c.version_raw.as_deref(), Some("1.2.3"));
+        assert_eq!(c.version_identity, "1.2.3:game_v1.2.3.zip");
+        assert_eq!(c.capability, Capability::DiscoverOnly);
         assert_eq!(
             c.fingerprint,
             canonical::fingerprint(&serde_json::to_value(c).unwrap())
@@ -316,30 +286,22 @@ mod tests {
             (Variant::Dlc, &None)
         );
 
-        assert!(!build_candidates(
-            &r,
-            "Game",
-            page,
-            "steam",
-            &[42],
-            &["Game".into()],
-            "unknown",
-            &[],
-            &query(999, "Game")
-        )
-        .is_empty());
-        assert!(build_candidates(
-            &r,
-            "Game Demo",
-            page,
-            "",
-            &[999],
-            &["Game".into()],
-            "unknown",
-            &[],
-            &query(999, "Game")
-        )
-        .is_empty());
+        let q = query(999, "Game");
+        for (title, text, id, empty) in [("Game", "steam", 42, false), ("Game Demo", "", 999, true)]
+        {
+            let result = build_candidates(
+                &r,
+                title,
+                page,
+                text,
+                &[id],
+                &["Game".into()],
+                "unknown",
+                &[],
+                &q,
+            );
+            assert_eq!(result.is_empty(), empty);
+        }
     }
 
     #[test]
@@ -355,24 +317,13 @@ mod tests {
                 aliases: vec!["Game".into(), "妃神会秘史".into()],
             }],
         );
-        assert_eq!(
-            (
-                enr.len(),
-                enr[0].candidate_id.as_str(),
-                enr[0].game_appid,
-                enr[0].match_basis,
-                enr[0].identity_evidence[0].kind.as_str(),
-                enr[0].identity_evidence[0].appid
-            ),
-            (
-                1,
-                orig_id.as_str(),
-                Some(2303800),
-                MatchBasis::VerifiedAlias,
-                "verified_alias",
-                Some(2303800)
-            )
-        );
+        assert_eq!(enr.len(), 1);
+        let c = &enr[0];
+        assert_eq!(c.candidate_id, orig_id);
+        assert_eq!(c.game_appid, Some(2303800));
+        assert_eq!(c.match_basis, MatchBasis::VerifiedAlias);
+        assert_eq!(c.identity_evidence[0].kind, "verified_alias");
+        assert_eq!(c.identity_evidence[0].appid, c.game_appid);
 
         let mut first = sample('b', Some(42));
         first.warnings.push("one".into());

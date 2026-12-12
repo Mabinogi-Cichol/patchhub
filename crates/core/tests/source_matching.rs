@@ -1,23 +1,16 @@
+#[path = "../src/sources/integration_fixtures.rs"]
+mod fixtures;
+use fixtures::{ctx, response, rule};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
-use patchhub_core::sources::builtin::default_builtins;
-use patchhub_core::sources::http::{FakeFetcher, FetchResponse, RequestContext};
+use patchhub_core::sources::http::FakeFetcher;
 use patchhub_core::sources::index::parser_fingerprint;
 use patchhub_core::sources::matching::{match_games, rematch_game};
 use patchhub_core::sources::model::*;
 use patchhub_core::sources::store::SourceStore;
 use patchhub_core::sources::SOURCE_INDEX_SCHEMA_VERSION;
 use patchhub_core::steam::SteamDlc;
-
-fn builtin_rule(id: &str) -> SourceRule {
-    default_builtins()
-        .into_iter()
-        .find(|source| source.rule.id == id)
-        .unwrap()
-        .rule
-}
 
 fn entry(title: &str, page: &str) -> SourceIndexEntry {
     SourceIndexEntry {
@@ -76,19 +69,6 @@ fn game(appid: u32, name: &str) -> GameQuery {
     }
 }
 
-fn ctx(fake: &Arc<FakeFetcher>) -> RequestContext {
-    RequestContext::with_settings(Box::new(Arc::clone(fake)), Duration::ZERO)
-}
-
-fn response(html: &str, url: &str) -> FetchResponse {
-    FetchResponse {
-        status: 200,
-        body: html.as_bytes().to_vec(),
-        final_url: url.into(),
-        ..FetchResponse::default()
-    }
-}
-
 fn run(
     store: &SourceStore,
     rules: &[SourceRule],
@@ -117,7 +97,7 @@ fn run(
 fn matching_deduplicates_instances_reuses_cache_and_preserves_candidates_on_failure() {
     let tmp = tempfile::tempdir().unwrap();
     let store = SourceStore::open(tmp.path()).unwrap();
-    let rules = [builtin_rule("kagura-cn")];
+    let rules = [rule("kagura-cn")];
     let page = "https://kagurafan.com/game/";
     save_index(
         &store,
@@ -172,10 +152,69 @@ fn matching_deduplicates_instances_reuses_cache_and_preserves_candidates_on_fail
 }
 
 #[test]
+fn compiled_hits_keep_source_order_and_dlc_identity() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = SourceStore::open(tmp.path()).unwrap();
+    let publisher = rule("patchmoe");
+    let entries = [("First", Some(12)), ("Second", None), ("Third", None)]
+        .into_iter()
+        .map(|(name, id)| {
+            let page = format!("https://www.patch.moe/{name}");
+            SourceIndexEntry {
+                appid: id,
+                total_steps: 1,
+                aliases: vec!["Alt / Game+ patch".into()],
+                details: vec![SourceDetail {
+                    title: name.into(),
+                    page: page.clone(),
+                    steam_ids: if name == "Third" { vec![98] } else { vec![] },
+                    ..Default::default()
+                }],
+                ..entry(name, &page)
+            }
+        })
+        .collect();
+    save_index(&store, &publisher, entries);
+    let mut dlc = game(9, "Base");
+    dlc.related_dlc.push(SteamDlc {
+        appid: 98,
+        name: None,
+    });
+    let games = [
+        dlc,
+        game(12, "Unrelated"),
+        game(34, "Game plus"),
+        game(34, "Other"),
+    ];
+    let fake = Arc::new(FakeFetcher::new());
+    let found = run(
+        &store,
+        &[publisher],
+        &Overrides::default(),
+        &games,
+        &fake,
+        200,
+    );
+    assert_eq!(
+        found.iter().map(|r| r.appid).collect::<Vec<_>>(),
+        [9, 12, 34]
+    );
+    assert_eq!(found[0].candidates[0].requires_dlc, Some(vec![98]));
+    assert_eq!(found[1].candidates[0].match_basis, MatchBasis::Appid);
+    let titles: Vec<_> = found[2]
+        .candidates
+        .iter()
+        .map(|c| c.patch_title.as_str())
+        .collect();
+    assert_eq!(titles, ["First", "Second", "Third"]);
+    assert_eq!(fake.call_count(), 0);
+}
+
+#[test]
 fn cancellation_keeps_only_finished_matches() {
     let tmp = tempfile::tempdir().unwrap();
     let store = SourceStore::open(tmp.path()).unwrap();
-    let rules = [builtin_rule("kagura-cn")];
+    let rules = [rule("kagura-cn")];
     let page = "https://kagurafan.com/a/";
     save_index(
         &store,
@@ -211,7 +250,7 @@ fn cancellation_keeps_only_finished_matches() {
 fn exact_localized_titles_bind_base_and_dlc() {
     let tmp = tempfile::tempdir().unwrap();
     let store = SourceStore::open(tmp.path()).unwrap();
-    let kr = builtin_rule("kagura-cn");
+    let kr = rule("kagura-cn");
     let (bt, dt, bp, dp) = (
         "夏日狂想曲：乡间的难忘回忆",
         "夏日狂想曲+",
@@ -264,7 +303,7 @@ fn fallback_upstream_only_fetches_published_publisher_pages() {
     let detail = r#"<article><h1 class="entry-title">Venus Blood Frontier</h1>
         <div class="entry-content">中文无码补丁包v5
         <a href="https://kaguraserver.com/venusblood-frontier-cn-v5.exe">神乐下载</a></div></article>"#;
-    let rules = [builtin_rule("kagura-cn"), builtin_rule("hgamer")];
+    let rules = [rule("kagura-cn"), rule("hgamer")];
     for (upstream, status, requests) in [
         (page, GameMatchStatus::PublisherMatch, 3),
         (

@@ -1,13 +1,14 @@
 //! Source index publication, interrupted refresh, and detail URL validation.
 
+#[path = "../src/sources/integration_fixtures.rs"]
+mod fixtures;
+use fixtures::{ctx, response, rule};
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
 use patchhub_core::sources::adapters::script::{DetailStepOutcome, DetailStepState};
 use patchhub_core::sources::adapters::source_adapter;
-use patchhub_core::sources::builtin::default_builtins;
 use patchhub_core::sources::http::{FakeFetcher, FetchResponse, RequestContext};
 use patchhub_core::sources::model::{GameQuery, SourceRule};
 use patchhub_core::sources::store::SourceStore;
@@ -20,19 +21,6 @@ use serde_json::Value;
 const PATCHMOE_FORMS: &str = r#"<html><body><form name="form_zh_cn" method="post" action="/zh"><input type="hidden" name="lang" value="zh-CN"></form><form name="form_en" method="post" action="/en"><input type="hidden" name="lang" value="en"></form></body></html>"#;
 const PATCHMOE_INDEX: &str = include_str!("fixtures/sources/patchmoe-index.html");
 const ENTRY_SCRIPT: &str = include_str!("fixtures/script-sources/list-entries.lua");
-
-fn ctx(fake: &Arc<FakeFetcher>) -> RequestContext {
-    RequestContext::with_settings(Box::new(Arc::clone(fake)), Duration::ZERO)
-}
-
-fn response(html: &str, url: &str) -> FetchResponse {
-    FetchResponse {
-        status: 200,
-        body: html.as_bytes().to_vec(),
-        final_url: url.into(),
-        ..FetchResponse::default()
-    }
-}
 
 fn resolve_detail(
     rule: &SourceRule,
@@ -51,14 +39,6 @@ fn resolve_detail(
         details: vec![],
     };
     source_adapter(rule, None)?.resolve_detail(rule, &state, c, &Arc::new(AtomicBool::new(false)))
-}
-
-fn rule(id: &str) -> SourceRule {
-    default_builtins()
-        .into_iter()
-        .find(|source| source.rule.id == id)
-        .unwrap()
-        .rule
 }
 
 fn run_update(

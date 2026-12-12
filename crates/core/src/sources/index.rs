@@ -1,11 +1,4 @@
-//! Per-source index snapshots (p1-contract §5): revision semantics, entry
-//! normalization and the schema-1 → schema-2 migration converters.
-//!
-//! The index only holds fields the list page gives directly; detail scraping is
-//! deliberately out of scope here. [`from_cache`]/[`from_discovery_index`] are
-//! migration-only: nothing reads the legacy `cache/`/`discovery-index/` trees
-//! after the one-time v1 → v2 upgrade.
-
+//! Source index normalization, revisions and legacy snapshot conversion.
 use super::canonical;
 use super::model::{
     DiscoveryIndexRecord, Mirror, SourceCache, SourceDetail, SourceIndex, SourceIndexEntry,
@@ -38,13 +31,7 @@ pub(crate) fn bind_candidate(rule: &SourceRule, candidate: &mut super::model::So
     );
 }
 
-/// Content revision for a published index: bump only when the normalized
-/// entries, `complete` or `pending` set actually changed. `checked_at` /
-/// `updated_at` changes alone never bump the revision, so a re-check with the
-/// same content does not force a rematch.
-///
-/// `previous` is the currently published index (if any); `next_entries` are
-/// normalized before comparison so adapter ordering cannot bump the revision.
+/// Ignore timestamps and adapter ordering for content revisions.
 pub fn content_revision(
     previous_revision: u64,
     previous: Option<&SourceIndex>,
@@ -217,53 +204,26 @@ mod tests {
 
     #[test]
     fn revision_cache_and_discovery_index_mapping() {
-        let prev = SourceIndex {
-            parser_fingerprint: None,
-            schema_version: SOURCE_INDEX_SCHEMA_VERSION,
-            source_id: "patchmoe".into(),
-            revision: 1,
-            complete: true,
-            checked_at: 100,
-            updated_at: 100,
-            etag: None,
-            modified: None,
-            entries: vec![entry("A", "https://example.com/a")],
-            pending: vec![],
+        let prev = crate::sources::test_fixtures::complete_index(
+            "patchmoe",
+            None,
+            1,
+            100,
+            vec![entry("A", "https://example.com/a")],
+        );
+        let mut checked = prev.clone();
+        checked.checked_at = 200;
+        checked.updated_at = 200;
+        let revision = |entries: &[SourceIndexEntry], complete, pending: &[String]| {
+            content_revision(7, Some(&checked), entries, complete, pending)
         };
-        let mut reordered = prev.clone();
-        reordered.checked_at = 200;
-        reordered.updated_at = 200;
-        assert_eq!(
-            content_revision(7, Some(&reordered), &prev.entries, true, &[]),
-            7
-        );
-        assert_eq!(
-            content_revision(
-                7,
-                Some(&prev),
-                &[
-                    entry("A", "https://example.com/a"),
-                    entry("B", "https://example.com/b")
-                ],
-                true,
-                &[]
-            ),
-            8
-        );
-        assert_eq!(
-            content_revision(7, Some(&prev), &prev.entries, false, &[]),
-            8
-        );
-        assert_eq!(
-            content_revision(
-                7,
-                Some(&prev),
-                &prev.entries,
-                true,
-                &["https://example.com/page/2/".into()]
-            ),
-            8
-        );
+        let mut added = prev.entries.clone();
+        added.push(entry("B", "https://example.com/b"));
+        assert_eq!(revision(&prev.entries, true, &[]), 7);
+        assert_eq!(revision(&added, true, &[]), 8);
+        assert_eq!(revision(&prev.entries, false, &[]), 8);
+        let pending = ["https://example.com/page/2/".into()];
+        assert_eq!(revision(&prev.entries, true, &pending), 8);
         assert_eq!(content_revision(0, None, &prev.entries, true, &[]), 1);
 
         let cache = SourceCache {
@@ -283,31 +243,17 @@ mod tests {
         };
         let idx = from_cache("patchmoe", &cache);
         assert_eq!(
-            (
-                idx.revision,
-                idx.complete,
-                idx.checked_at,
-                idx.updated_at,
-                idx.etag.as_deref(),
-                idx.modified.as_deref()
-            ),
-            (1, true, 310, 300, Some("etag"), Some("modified"))
+            (idx.revision, idx.complete, idx.checked_at, idx.updated_at),
+            (1, true, 310, 300)
         );
+        assert_eq!(idx.etag, cache.etag);
+        assert_eq!(idx.modified, cache.modified);
         assert_eq!(idx.entries.len(), 1);
-        assert_eq!(
-            (
-                idx.entries[0].page.as_str(),
-                idx.entries[0].appid,
-                idx.entries[0].details[0].steam_ids.as_slice(),
-                idx.entries[0].details[0].mirrors[0].url.as_str()
-            ),
-            (
-                "https://www.patch.moe/",
-                Some(42),
-                &[42][..],
-                "https://download.patch.moe/g.zip"
-            )
-        );
+        let e = &idx.entries[0];
+        assert_eq!(e.page, "https://www.patch.moe/");
+        assert_eq!(e.appid, Some(42));
+        assert_eq!(e.details[0].steam_ids, [42]);
+        assert_eq!(e.details[0].mirrors[0].url, cache.entries[0].url);
         let partial = from_cache(
             "patchmoe",
             &SourceCache {
@@ -334,7 +280,7 @@ mod tests {
         };
         assert_eq!(from_cache("patchmoe", &multi).entries.len(), 2);
 
-        let rec = DiscoveryIndexRecord {
+        let mut rec = DiscoveryIndexRecord {
             schema_version: 1,
             checked_at: 500,
             index: DiscoveryIndex {
@@ -358,30 +304,15 @@ mod tests {
         };
         let didx = from_discovery_index("kagura-cn", &rec);
         assert_eq!(
-            (
-                didx.revision,
-                didx.complete,
-                didx.checked_at,
-                didx.entries.len(),
-                didx.entries[0].title.as_str(),
-                didx.entries[0].current_step,
-                didx.entries[0].total_steps
-            ),
-            (1, false, 500, 1, "Patch A", 1, 2)
+            (didx.revision, didx.complete, didx.checked_at),
+            (1, false, 500)
         );
-        assert_eq!(didx.pending, ["https://kagurafan.com/page/3/"]);
-        assert!(
-            from_discovery_index(
-                "kagura-cn",
-                &DiscoveryIndexRecord {
-                    index: DiscoveryIndex {
-                        pending: vec![],
-                        ..rec.index
-                    },
-                    ..rec
-                }
-            )
-            .complete
-        );
+        assert_eq!(didx.entries.len(), 1);
+        let e = &didx.entries[0];
+        assert_eq!(e.title, "Patch A");
+        assert_eq!((e.current_step, e.total_steps), (1, 2));
+        assert_eq!(didx.pending, rec.index.pending);
+        rec.index.pending.clear();
+        assert!(from_discovery_index("kagura-cn", &rec).complete);
     }
 }

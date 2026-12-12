@@ -267,15 +267,15 @@ fn walk(
     held: &mut Vec<HeldPath>,
 ) -> io::Result<Option<usize>> {
     absolute(path)?;
-    let components: Vec<_> = path.components().collect();
+    let mut components = path.components().peekable();
     let mut current = PathBuf::new();
     let mut parent = None;
-    for (index, component) in components.iter().enumerate() {
+    while let Some(component) = components.next() {
         current.push(component.as_os_str());
         if matches!(component, Component::Prefix(_)) {
             continue;
         }
-        let directory = index + 1 != components.len() || final_directory;
+        let directory = components.peek().is_some() || final_directory;
         // Library, game and target walks share ancestors inside one read. Reuse
         // only these held handles; every path is still revalidated after reading.
         // No evidence or handle survives this inspection or a file change.
@@ -332,6 +332,20 @@ fn verify_paths(held: &[HeldPath]) -> io::Result<()> {
     }
     Ok(())
 }
+/// Check the shared directory once before a cold batch of optional reads.
+pub(crate) fn directory_empty(path: &Path) -> io::Result<bool> {
+    let path = std::path::absolute(path)?;
+    let mut held = Vec::new();
+    let exists = walk(&path, true, true, &mut held)?.is_some();
+    verify_paths(&held)?;
+    if !exists {
+        return Ok(true);
+    }
+    let empty = fs::read_dir(&path)?.next().transpose()?.is_none();
+    verify_paths(&held)?;
+    Ok(empty)
+}
+
 /// Immutable source JSON read using the same nofollow/identity guard as game
 /// evidence. The file is read to its pre-read size plus one sentinel byte, so a
 /// file that grows during the read is rejected as `evidence_changed`; captured
@@ -377,7 +391,7 @@ fn unchanged(before: &Snapshot, after: &Snapshot) -> bool {
 }
 // The same no-follow walks and handle identity checks serve file evidence and
 // snapshot action facts; action projection never hashes a synthetic file.
-fn hold_game_boundary(game: &GameInstall, held: &mut Vec<HeldPath>) -> io::Result<()> {
+fn hold_game_boundary(game: &GameInstall, held: &mut Vec<HeldPath>) -> io::Result<PathBuf> {
     walk(&game.library_path, true, false, held)?;
     walk(&game.install_path, true, false, held)?;
     let library = fs::canonicalize(&game.library_path)?;
@@ -385,16 +399,15 @@ fn hold_game_boundary(game: &GameInstall, held: &mut Vec<HeldPath>) -> io::Resul
     if !install.starts_with(&library) {
         return Err(fail("evidence_boundary_violation"));
     }
-    Ok(())
+    Ok(install)
 }
 pub(crate) fn validate_game_boundary(game: &GameInstall, cancel: &AtomicBool) -> io::Result<()> {
     cancelled(cancel)?;
     let mut held = Vec::new();
-    hold_game_boundary(game, &mut held)?;
+    let install = hold_game_boundary(game, &mut held)?;
     let common = game.library_path.join("steamapps/common");
     walk(&common, true, false, &mut held)?;
     let common = fs::canonicalize(common)?;
-    let install = fs::canonicalize(&game.install_path)?;
     if install == common || !install.starts_with(&common) {
         return Err(fail("evidence_boundary_violation"));
     }
@@ -430,14 +443,8 @@ fn read_digest_with(
     let mut buffer = [0_u8; 65536];
     loop {
         cancelled(request.cancel)?;
-        // Read at most one sentinel byte beyond the pre-read size (or the
-        // caller budget when smaller), so growing files cannot make this
-        // readonly operation unbounded. Without a budget the pre-read size is
-        // the bound.
-        let ceiling = request
-            .max_bytes
-            .map_or(before.size, |max| before.size.min(max));
-        let remaining = ceiling.saturating_sub(total);
+        // The pre-read size already fits the budget. Probe one extra byte for growth.
+        let remaining = before.size - total;
         let capacity = remaining.saturating_add(1).min(buffer.len() as u64) as usize;
         let count = (&held[index].file).read(&mut buffer[..capacity])?;
         if count == 0 {

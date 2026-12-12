@@ -118,12 +118,12 @@ impl SourceStore {
             lock: Mutex::new(()),
         };
         let _file = store.acquire_file_lock()?;
-        let settings_present = store.paths.settings().exists();
-        if settings_present {
-            *store.settings_guard()? = store.load_settings()?;
+        let settings = read_bounded(&store.paths.settings())?;
+        if let Some(bytes) = &settings {
+            *store.settings_guard()? = decode_settings(bytes)?;
         }
         let schema_current = store.schema_is_current()?;
-        if !settings_present {
+        if settings.is_none() {
             store.save_settings()?;
         }
         if !schema_current {
@@ -310,6 +310,11 @@ impl SourceStore {
         write_json(&self.paths.detail(&record.source_id, &key), record)
     }
 
+    pub(super) fn matches_empty(&self) -> Result<bool> {
+        crate::detection::directory_empty(&self.paths.root.join("matches"))
+            .map_err(source_read_error)
+    }
+
     pub fn load_match(&self, appid: u32) -> Result<Option<GameMatchRecord>> {
         read_json(&self.paths.matches(appid))
     }
@@ -448,20 +453,20 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 pub fn read_bounded(path: &Path) -> Result<Option<Vec<u8>>> {
-    crate::detection::read_bounded(path).map_err(|e| match e.to_string().as_str() {
+    crate::detection::read_bounded(path).map_err(source_read_error)
+}
+fn source_read_error(e: std::io::Error) -> std::io::Error {
+    match e.to_string().as_str() {
         "evidence_linked_path" | "evidence_not_regular_file" => invalid("linked_source_state"),
         "evidence_changed" => invalid("source_state_changed"),
         _ => e,
-    })
+    }
 }
 
 fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
-    match read_bounded(path)? {
-        Some(bytes) => serde_json::from_slice(&bytes)
-            .map(Some)
-            .map_err(|e| invalid(e.to_string())),
-        None => Ok(None),
-    }
+    read_bounded(path)?
+        .map(|bytes| serde_json::from_slice(&bytes).map_err(|e| invalid(e.to_string())))
+        .transpose()
 }
 
 fn read_versioned_json<T: DeserializeOwned>(
@@ -658,20 +663,10 @@ mod tests {
                     Ok(())
                 },
                 |p, next| {
-                    assert_eq!(
-                        (
-                            p,
-                            next.added.as_slice(),
-                            next.script_sources["custom"].as_str(),
-                            next.revision
-                        ),
-                        (
-                            store.paths().settings().as_path(),
-                            &[expected][..],
-                            "return {}",
-                            before.revision + 1
-                        )
-                    );
+                    assert_eq!(p, store.paths().settings());
+                    assert_eq!(next.added, [expected]);
+                    assert_eq!(next.script_sources["custom"], "return {}");
+                    assert_eq!(next.revision, before.revision + 1);
                     Err(invalid("injected_settings_write_failure"))
                 },
             )
