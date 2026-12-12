@@ -1,6 +1,6 @@
 # 代码体量减半重构（Codebase Halving）施工记录
 
-状态：**本轮净减 335 行，累计净减 41,619 行，减半未达标**。2026-12-12 核对分支 `feature/codebase-halving`，交接时工作树干净，二轮代码已按模块提交至 `005f756d`。
+状态：**本轮五批累计再净减 149 行，总计净减 41,768 行，减半未达标（安全去重空间已见底）**。2026-12-12 核对分支 `feature/codebase-halving`，各批代码与进度文档均已按规范拆分提交，工作树干净。
 
 ## 2026-12-12 体量复算
 
@@ -106,4 +106,14 @@
 
 - 实现（`gpt-6.1-terra`，`thread_id: 01a26a8c-cc54-7162-a04e-7e1519c26516`）：改动 `apps/windows-flutter/test/{support/test_harness,source_revision_test,installation_state_test}.dart` 共 3 个文件，收敛来源修订与安装状态测试的投影响应构造，净减 **2 行**（+9 / −11），未改动生产代码与任务时序。
 - 复算纯代码总行数：历史含生成物口径 **63,166 行**，设计排除契约生成物口径 **62,834 行**（累计净减 **41,763 行**，降幅 **39.93%**）。
-- 验证：`flutter analyze --no-pub` 0 issues，`flutter test --no-pub` 234 通过 / 3 跳过 / 0 失败；`git diff --check` 通过。
+- 验证：`flutter analyze --no-pub` 0 issues，`flutter test --no-pub` 234 通过 / 3 跳过 / 0 失败；`git diff --check` 通过。已提交（代码 `4f6d77a`、文档 `d696516`）。
+
+## 2026-12-12 续推（Codex 第 5 批：Decky 转发与夹具去重 & 最终复算）
+
+- 实现（`gpt-6.1-terra`，`thread_id: 01a26a91-54be-7cc3-87a8-0eb6df28cc37`）：改动 `apps/decky/backend/{remote_server,protocol_test_support,test_source_tasks}.py` 共 3 个文件，复用 Remote 来源写入转发与受控桥接测试夹具，净减 **5 行**（+13 / −18），保留名称校验、`refresh=False` 与浏览器回调断言。
+- 验证：Decky 前端 `npm.cmd run typecheck && npm.cmd test` **27/27 通过**；WSL 后端在 `PATCHHUB_TEST_CORE` 指向真实 Core 下运行 `pytest`，**42 项（230 子测试）全部通过**；`git diff --check` 通过。
+- 最终全仓体量复算（5 批合计再净减 **149 行**）：
+  - 历史含生成物口径：**104,929 → 63,161 行**（净减 **41,768 行**，降幅 **39.81%**）；
+  - 设计排除契约生成物口径：**104,597 → 62,829 行**（净减 **41,768 行**，降幅 **39.93%**，距 52,500 净减目标尚差 **10,732 行**）；
+  - 分模块：`crates/core` 32,659、`apps/windows-flutter` 11,410、`apps/decky` 6,614、`crates/cli` 2,771、`crates/protocol` 2,532、`scripts` 2,333、`apps/remote-web` 1,460、`crates/installer-worker` 1,227、`crates/installer-format` 898、`docs/features` 74、其余 1,183。
+- 结论：在严守零功能缩水、零契约漂移（`v5 contracts check: ok`）与不削弱测试安全网的前提下，五批跨模块去重后安全冗余已基本见底。未合并、推送或发布。
