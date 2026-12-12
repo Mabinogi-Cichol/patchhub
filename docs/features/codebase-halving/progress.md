@@ -100,4 +100,10 @@
 
 - 实现（`gpt-6.1-terra`，`thread_id: 01a26a86-a96d-7dd1-bccc-feb25066ca59`）：改动 `crates/core/src/installer/acquire.rs`（复用重定向测试请求夹具）与 `crates/protocol/tests/fixtures.rs`（合并响应和事件语料校验循环），`rustfmt` 后净减 **14 行**（+18 / −32），未触碰生产代码与契约生成物。
 - 复算纯代码总行数：历史含生成物口径 **63,168 行**，设计排除契约生成物口径 **62,836 行**（累计净减 **41,761 行**，降幅 **39.93%**）。
-- 验证：`fmt --all -- --check`、`clippy --workspace --all-targets -- -D warnings`、`test --workspace` 全绿，`patchhub-contract-gen -- check` 0 漂移；`git diff --check` 通过。
+- 验证：`fmt --all -- --check`、`clippy --workspace --all-targets -- -D warnings`、`test --workspace` 全绿，`patchhub-contract-gen -- check` 0 漂移；`git diff --check` 通过。已提交（代码 `999b209`、文档 `c5fb8bd`）。
+
+## 2026-12-12 续推（Codex 第 4 批：Flutter 测试夹具去重）
+
+- 实现（`gpt-6.1-terra`，`thread_id: 01a26a8c-cc54-7162-a04e-7e1519c26516`）：改动 `apps/windows-flutter/test/{support/test_harness,source_revision_test,installation_state_test}.dart` 共 3 个文件，收敛来源修订与安装状态测试的投影响应构造，净减 **2 行**（+9 / −11），未改动生产代码与任务时序。
+- 复算纯代码总行数：历史含生成物口径 **63,166 行**，设计排除契约生成物口径 **62,834 行**（累计净减 **41,763 行**，降幅 **39.93%**）。
+- 验证：`flutter analyze --no-pub` 0 issues，`flutter test --no-pub` 234 通过 / 3 跳过 / 0 失败；`git diff --check` 通过。
