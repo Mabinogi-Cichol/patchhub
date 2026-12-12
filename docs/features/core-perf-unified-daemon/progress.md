@@ -104,3 +104,11 @@
   - Windows Flutter：`flutter analyze --no-pub`（0 issues）、`flutter test --no-pub`（229 passed / 3 skipped / 0 failed，含真实 `remote_native_test.dart`）。
   - Decky 后端（WSL）：`unittest discover -s apps/decky/backend` 39 passed / 1 skipped / 0 failed（WSL 已验证，待实机终验）。
   - 契约与脚本：`npm run test:contracts`、`scripts/`（15/15，2 skipped）与 `.github/ci`（9/9）全绿。
+
+## 2026-12-13 批次 B：安装器模块深度收敛
+
+- **核心改动（提交 `438b3d1`）**：
+  - 将 `installer/exe_resolve.rs`（93 行）、`installer/manual_selection.rs`（231 行）合并进 `installer/resolve.rs`（通过 `installer/mod.rs` 重导出保持外部路径 100% 兼容），将 `installer/zip_direct.rs`（202 行）合并进 `installer/zip_recipe.rs`，删除 3 个碎文件。
+  - 移除 `installer/service.rs` 中与 `tests/installer_service.rs` 完全重复的 117 行内联测试，并收敛 `resolve.rs` 与 `orchestrator.rs` 的重复内联测试夹具，净减 **475 行**（`+369 / -844`），完整保留路径逃逸防护、锁互斥、ZIP/EXE 纯解压与事务中断恢复语义。
+- **验证门禁**：
+  - `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`patchhub-contract-gen -- check`（`v5 contracts check: ok`）、`cargo test --workspace -- --skip real_transport --skip junction` 全绿。
