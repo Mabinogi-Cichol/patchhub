@@ -82,3 +82,10 @@
 - `9ea0bf1` 合并 ZIP 传输、覆盖安装、本地归档和脚本分页详情测试夹具，净减 72 行。复跑 Windows 与 WSL 的 fmt、Clippy 及工作区测试均通过，汇总分别为 189、191 项通过，各忽略 4 项联网测试。Windows 再跑契约 check 通过。同交接相比，受影响文件的 Rust、Python 和 Flutter 测试声明数均未减少。
 - `git archive` 复算基线、交接和代码提交与工作树统计一致。`git diff --check` 通过。对 .github、scripts、crates、apps 做 git grep，未发现 sf9/sf95 审计工具、prepare_with_operation、prepare_legacy、recover_checked_at、install/legacy.rs 等死引用。未改设计、Lua、契约生成物、锁文件和 Core 历史夹具。
 - Flutter 缺少 PATCHHUB_EMPTY_CORE 和 PATCHHUB_UPDATE_FIXTURE，跳过 2 项空内置来源和 1 项原生更新夹具测试。本轮未做 Windows 原生窗口、真实站点下载、Steam Deck 真机验收和发布产物构建。未合并、推送或发布。
+
+## 2026-12-12 续推（Codex 第 1 批：Core 订阅源测试夹具去重）
+
+- 只读盘点（`gpt-6.2-sol`，`thread_id: 01a26a12-8b75-7160-a7ab-c60511e6ba50`）评估在不触碰功能、契约与等价断言红线的前提下，全仓剩余可安全削减约 1,100–1,900 行（务实下沿约 6.1 万行）。
+- 第 1 批实现（`gpt-6.2-sol`，`thread_id: 01a26a4d-89d3-7960-a3b9-48daded1dc21`）修改 `crates/core` 订阅源测试相关 9 个文件（`test_fixtures.rs`、`http.rs`、`registry.rs`、`store.rs`、`validate.rs`、`adapters/script/tests.rs` 及 `tests/{projection,source_matching,source_update}.rs`），复用 HTTP/回环/索引/规则夹具并将部分等价变体表驱动化，净减 **71 行**（+250 / −321），未改动任何生产代码与对外接口。
+- 复算纯代码总行数：历史含生成物口径 **63,239 行**，设计排除契约生成物口径 **62,907 行**（累计净减 **41,690 行**，降幅 **39.86%**）。
+- 验证：`pwsh -NoProfile -File scripts/cargo.ps1 fmt --all -- --check`、`clippy -p patchhub-core --all-targets -- -D warnings` 与 `test -p patchhub-core`（143 项通过，0 失败，4 项联网测试按原标记忽略）全部通过；`git diff --check` 通过。尚未提交。
