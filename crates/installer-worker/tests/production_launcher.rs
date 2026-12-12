@@ -1,27 +1,15 @@
 use patchhub_installer_worker::production::WorkerRuntime;
-use serde_json::{json, Value};
+use serde_json::json;
 use std::{fs, path::PathBuf, sync::atomic::AtomicBool};
-fn cases() -> Vec<Value> {
-    let v: Value = serde_json::from_str(include_str!(
-        "../../installer-format/tests/fixtures/sf/worker-golden.json"
-    ))
-    .unwrap();
-    v["cases"].as_array().unwrap().clone()
-}
-fn unhex(s: &str) -> Vec<u8> {
-    s.as_bytes()
-        .chunks_exact(2)
-        .map(|p| u8::from_str_radix(std::str::from_utf8(p).unwrap(), 16).unwrap())
-        .collect()
-}
-fn new_runtime(root: &std::path::Path) -> WorkerRuntime {
-    let _ = root;
+mod common;
+use common::{cases, parse_frames, unhex};
+fn new_runtime() -> WorkerRuntime {
     WorkerRuntime::new(PathBuf::from(env!("CARGO_BIN_EXE_patchhub-worker"))).unwrap()
 }
 #[test]
 fn production_lists_and_streams_all_static_members() {
     let stage = tempfile::tempdir().unwrap();
-    let runtime = new_runtime(stage.path());
+    let runtime = new_runtime();
     assert_eq!(fs::read_dir(stage.path()).unwrap().count(), 0);
     for case in cases() {
         let input = tempfile::tempdir().unwrap();
@@ -67,39 +55,10 @@ fn production_lists_and_streams_all_static_members() {
         );
     }
 }
-fn parse_frames(bytes: &[u8]) -> Vec<(String, Vec<u8>, String)> {
-    fn line(bytes: &[u8], at: &mut usize) -> Value {
-        let end = *at + bytes[*at..].iter().position(|b| *b == b'\n').unwrap();
-        let value = serde_json::from_slice(&bytes[*at..end]).unwrap();
-        *at = end + 1;
-        value
-    }
-    let mut at = 0;
-    let header = line(bytes, &mut at);
-    assert_eq!(header["extract"], 1);
-    let mut members = Vec::new();
-    loop {
-        let frame = line(bytes, &mut at);
-        if frame["done"].as_bool() == Some(true) {
-            break;
-        }
-        let size = frame["size"].as_u64().unwrap() as usize;
-        let raw = bytes[at..at + size].to_vec();
-        at += size;
-        let trailer = line(bytes, &mut at);
-        members.push((
-            frame["path"].as_str().unwrap().into(),
-            raw,
-            trailer["sha256"].as_str().unwrap().into(),
-        ));
-    }
-    members
-}
-
 #[test]
 fn production_rejects_binding_paths_and_precancel_without_output() {
     let stage = tempfile::tempdir().unwrap();
-    let runtime = new_runtime(stage.path());
+    let runtime = new_runtime();
     let input = tempfile::tempdir().unwrap();
     let archive = input.path().join("archive.exe");
     fs::write(&archive, b"x").unwrap();
@@ -152,7 +111,7 @@ fn production_missing_worker_reports_actual_spawn_error() {
 fn production_parser_error_is_reported_without_executing_the_input() {
     use sha2::{Digest, Sha256};
     let root = tempfile::tempdir().unwrap();
-    let runtime = new_runtime(root.path());
+    let runtime = new_runtime();
     let archive = root.path().join("not a program 中文.exe");
     fs::write(&archive, b"not an executable").unwrap();
     let raw = json!({"action":"list_members","exe_size":17,"exe_sha256":format!("{:x}", Sha256::digest(b"not an executable"))});
@@ -170,7 +129,7 @@ fn production_parser_error_is_reported_without_executing_the_input() {
 #[test]
 fn production_stream_consumer_error_preserves_the_error() {
     let root = tempfile::tempdir().unwrap();
-    let runtime = new_runtime(root.path());
+    let runtime = new_runtime();
     let case = &cases()[0];
     let archive = root.path().join("archive.exe");
     fs::write(&archive, unhex(case["data_hex"].as_str().unwrap())).unwrap();
