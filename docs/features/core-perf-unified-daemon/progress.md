@@ -141,3 +141,11 @@
 
 - **核心改动**：合并 `read_chunked` / `stream_to_file` 为统一的 `stream_body`，提取 `Envelope<Cmd>` 与 `exec`/`exec_write` 闭包收敛路由与测试样板，`crates/cli/src/remote.rs` 净减 **113 行**（1,590 → 1,477 行）。
 - **验证门禁**：`cargo fmt --all -- --check`、`cargo clippy -p patchhub-cli --all-targets -- -D warnings`、`remote_real_transport_full_lifecycle_and_security_boundaries` 全绿。
+
+## 2026-12-13 批次 F：安装器移除 `space.rs` 死代码与合并 `exe_orchestrator`
+
+- **核心改动（提交 `9aeb2a7`）**：
+  - 删除已零引用的旧事务空间核算模块 `installer/space.rs`（-225 行），将 `InstallPlan.space_budget` 兼容字段改为 `Option<serde_json::Value>`。
+  - 将 `installer/exe_orchestrator.rs`（232 行）合并进 `installer/orchestrator.rs`（通过 `installer/mod.rs` 重导出保持兼容）并删除原文件。
+  - 收敛 `installer/acquire.rs` 的 5 个内联测试为紧凑表驱动测试，完整保留 URL 校验、304 ETag、逐跳重定向、非 ZIP/哈希拒绝与取消清理断言，净减 **285 行**（`+284 / -569`）。
+- **验证门禁**：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`patchhub-contract-gen -- check`（`v5 contracts check: ok`）、`cargo test --workspace -- --skip real_transport --skip junction` 全绿。
