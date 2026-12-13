@@ -191,7 +191,7 @@ jobs:
       - run: cargo build --release --locked -p patchhub-cli --bin patchhub-core
       - name: Check Decky protocol and real Core RPC
         working-directory: apps/decky/backend
-        run: python -m unittest -v test_bridge.GeneratedContractTests test_bridge.BridgeIntegrationTests.test_real_core_v5_scan_and_error
+        run: python -m unittest -v test_bridge.GeneratedContractTests test_bridge.BridgeIntegrationAndQueueTests.test_real_core_script_and_scan
         env:
           PATCHHUB_TEST_CORE: ${{ github.workspace }}/target/linux/release/patchhub-core
       - run: npm run package:plugin -w apps/decky
