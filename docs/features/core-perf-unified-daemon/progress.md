@@ -136,3 +136,8 @@
   - 500 游戏离线批量匹配：中位数 **2,698.31 ms**（185.30 games/s，相对 85,513.86 ms 提速 **31.69x**）。
   - 500 游戏 + V29 `appinfo.vdf` 扫描：首轮 **116.43 ms** / 热中位数 **115.37 ms**（相对 947.87 ms 提速 **8.22x**）。
   - 50 次常驻 RPC 往返：总耗时 **94.94 ms**（**33.77x**）、**P50 = 0.302 ms**（**211.52x**）、**P95 = 0.557 ms**（**192.82x**）。
+
+## 2026-12-13 批次 E：`remote.rs` 流式读写与路由分派精简
+
+- **核心改动**：合并 `read_chunked` / `stream_to_file` 为统一的 `stream_body`，提取 `Envelope<Cmd>` 与 `exec`/`exec_write` 闭包收敛路由与测试样板，`crates/cli/src/remote.rs` 净减 **113 行**（1,590 → 1,477 行）。
+- **验证门禁**：`cargo fmt --all -- --check`、`cargo clippy -p patchhub-cli --all-targets -- -D warnings`、`remote_real_transport_full_lifecycle_and_security_boundaries` 全绿。
