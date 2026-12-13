@@ -11,7 +11,7 @@ pub mod backup;
 pub mod cache;
 mod cache_lock;
 pub mod exe_format;
-pub mod exe_orchestrator;
+pub use orchestrator as exe_orchestrator;
 pub use resolve as exe_resolve;
 pub mod facts;
 pub use resolve::manual_selection;
@@ -20,7 +20,6 @@ pub mod outcome;
 pub mod requests;
 pub mod resolve;
 pub mod service;
-pub mod space;
 pub mod store;
 pub mod zip_recipe;
 

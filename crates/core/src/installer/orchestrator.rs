@@ -505,6 +505,221 @@ pub(crate) fn finish_extraction(
         }
     }
 }
+
+#[derive(PartialEq, Eq)]
+struct ExeInputId {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    created: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    native: [u64; 6],
+}
+
+fn exe_input_id(file: &std::fs::File) -> std::io::Result<ExeInputId> {
+    let m = file.metadata()?;
+    #[cfg(unix)]
+    let native = {
+        use std::os::unix::fs::MetadataExt;
+        [
+            m.dev(),
+            m.ino(),
+            m.mtime() as u64,
+            m.mtime_nsec() as u64,
+            m.ctime() as u64,
+            m.ctime_nsec() as u64,
+        ]
+    };
+    Ok(ExeInputId {
+        len: m.len(),
+        modified: m.modified().ok(),
+        created: m.created().ok(),
+        #[cfg(unix)]
+        native,
+    })
+}
+
+fn open_exe_input(path: &std::path::Path) -> ZipTaskResult<std::fs::File> {
+    let e = |err: &dyn std::fmt::Display| ZipTaskError::new("exe_extract_failed", err.to_string());
+    if !path.is_absolute() {
+        return Err(e(&"input path must be absolute"));
+    }
+    for ancestor in path.ancestors().filter(|p| !p.as_os_str().is_empty()) {
+        let m = std::fs::symlink_metadata(ancestor).map_err(|err| e(&err))?;
+        #[cfg(windows)]
+        let linked = {
+            use std::os::windows::fs::MetadataExt;
+            m.file_type().is_symlink() || m.file_attributes() & 0x400 != 0
+        };
+        #[cfg(not(windows))]
+        let linked = m.file_type().is_symlink();
+        if linked {
+            return Err(e(&"worker_path_link"));
+        }
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.share_mode(1).custom_flags(0x00200000);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(0x20000);
+    }
+    let file = opts.open(path).map_err(|err| e(&err))?;
+    if !file.metadata().map_err(|err| e(&err))?.is_file() {
+        return Err(e(&"worker_input_not_file"));
+    }
+    Ok(file)
+}
+
+struct ExeTargetSink<'a> {
+    writer: std::io::BufWriter<std::fs::File>,
+    cancel: &'a AtomicBool,
+    cancelled: bool,
+    write_failed: Option<String>,
+}
+
+impl std::io::Write for ExeTargetSink<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.cancel.load(Ordering::Acquire) || operation::check().is_err() {
+            self.cancelled = true;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "task_cancelled",
+            ));
+        }
+        match self.writer.write(buf) {
+            Ok(n) => {
+                operation::advance(n as u64);
+                Ok(n)
+            }
+            Err(err) => {
+                self.write_failed = Some(format!("game write failed: {err}"));
+                Err(err)
+            }
+        }
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.writer.flush()
+    }
+}
+
+pub(crate) fn extract_exe(
+    inputs: &ArchiveInstallInputs<'_>,
+    deps: &ZipInstallDeps<'_>,
+    binding: &super::requests::RequestBinding,
+    acquired: acquire::AcquiredArchive,
+    warnings: Vec<String>,
+) -> ZipTaskResult<(install::DirectPlan, Transaction, String)> {
+    let ee = |err: &dyn std::fmt::Display| ZipTaskError::new("exe_extract_failed", err.to_string());
+    let we = |err: &dyn std::fmt::Display| ZipTaskError::new("game_write_failed", err.to_string());
+    boundary(deps, ArchiveKind::Exe)?;
+    let input_file = open_exe_input(&acquired.path)?;
+    let before = exe_input_id(&input_file).map_err(|err| ee(&err))?;
+    if before.len != acquired.size {
+        return Err(ee(&"exe_size_mismatch"));
+    }
+    // SAFETY: regular read-only input held open; Windows denies write/delete
+    // sharing and file identity is rechecked after extraction completes.
+    let data = unsafe {
+        memmap2::MmapOptions::new()
+            .map(&input_file)
+            .map_err(|err| ee(&err))?
+    };
+    let archive = super::exe_format::read(&data).map_err(|err| ee(&err))?;
+    let members = archive.members();
+    if members.is_empty() {
+        return Err(ee(&"empty_archive"));
+    }
+    let files: Vec<(String, u64)> = members.iter().map(|m| (m.path.clone(), m.size)).collect();
+    let total = members.iter().try_fold(0u64, |sum, m| {
+        sum.checked_add(m.size)
+            .ok_or_else(|| ee(&"archive_size_overflow"))
+    })?;
+    let content = format!("exe-content-{}", acquired.sha256);
+    boundary(deps, ArchiveKind::Exe)?;
+    let mut plan = install::begin_direct_at(
+        deps.paths.root(),
+        inputs.game,
+        &content,
+        inputs.selection.map(|s| s.selection_id.as_str()),
+        Some(&content),
+        inputs.operation,
+        &files,
+        None,
+    )
+    .map_err(map_plan_error)?;
+    for warning in warnings {
+        plan.warning(warning);
+    }
+    if let Err(error) = record_plan(
+        deps.paths,
+        inputs.request_id,
+        binding,
+        &plan.plan_id,
+        &content,
+    ) {
+        plan.warning(format!("request_history_failed: {error}"));
+    }
+    let mut wrote = false;
+    let outcome: ZipTaskResult<Vec<(String, String)>> = (|| {
+        boundary(deps, ArchiveKind::Exe)?;
+        operation::stage("extracting", Some(total), Some(files.len()));
+        let mut installed = Vec::with_capacity(members.len());
+        let mut parents = std::collections::BTreeSet::<std::path::PathBuf>::new();
+        for (index, (member, target)) in members.iter().zip(&plan.targets).enumerate() {
+            boundary(deps, ArchiveKind::Exe)?;
+            operation::file(index, &member.path);
+            let file = install::open_direct_target(&target.file)
+                .map_err(|err| we(&format!("game write failed: {err}")))?;
+            wrote = true;
+            let mut sink = ExeTargetSink {
+                writer: std::io::BufWriter::new(file),
+                cancel: deps.cancel,
+                cancelled: false,
+                write_failed: None,
+            };
+            let info = match archive.extract(&data, index, &mut sink) {
+                Ok(info) => info,
+                Err(err) => {
+                    if sink.cancelled || deps.cancel.load(Ordering::Acquire) {
+                        return Err(ZipTaskError::code("cancelled"));
+                    }
+                    if let Some(msg) = sink.write_failed {
+                        return Err(we(&msg));
+                    }
+                    return Err(ee(&err));
+                }
+            };
+            if info.size != member.size || info.crc32 != member.crc32 {
+                return Err(ee(&"member content changed"));
+            }
+            sink.writer
+                .into_inner()
+                .map_err(|err| we(&format!("game write failed: {err}")))?
+                .sync_all()
+                .map_err(|err| we(&format!("game sync failed: {err}")))?;
+            if let Some(parent) = target.file.parent() {
+                parents.insert(parent.to_path_buf());
+            }
+            installed.push((member.path.clone(), info.sha256));
+            operation::finish_file(index + 1);
+        }
+        if exe_input_id(&input_file).map_err(|err| ee(&err))? != before {
+            return Err(ee(&"exe_changed_during_extraction"));
+        }
+        for parent in parents {
+            install::sync_directory(&parent)
+                .map_err(|err| we(&format!("directory sync failed: {err}")))?;
+        }
+        Ok(installed)
+    })();
+    let transaction = finish_extraction(&mut plan, outcome, wrote, deps, ArchiveKind::Exe)?;
+    Ok((plan, transaction, content))
+}
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;

@@ -116,7 +116,7 @@ pub struct InstallPlan {
     pub changes: Vec<PlannedChange>,
     pub disk_requirement: u64,
     #[serde(default)]
-    pub space_budget: Option<crate::installer::space::ZipSpaceBudget>,
+    pub space_budget: Option<serde_json::Value>,
     pub blockers: Vec<String>,
     /// Legacy diagnostic field, empty for new automatic tasks. Cooperating
     /// locks do not detect or stop a running game or Steam updater.

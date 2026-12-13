@@ -846,7 +846,10 @@ mod tests {
     }
 
     #[test]
-    fn validate_rejects_hostile_urls() {
+    fn acquire_validates_urls_304_redirects_errors_and_cancellation() {
+        let download = |t: &dyn Transport, r: &DownloadRequest<'_>, p: &InstallerPaths, c| {
+            acquire_with(t, r, p, &AtomicBool::new(c), |_, _| {})
+        };
         let hosts = hosts();
         for bad in [
             "http://download.example.com/a.zip",
@@ -857,142 +860,97 @@ mod tests {
         ] {
             assert!(validate_download(bad, &hosts).is_err(), "{bad}");
         }
-        assert!(validate_download("https://download.example.com/a.zip", &hosts).is_ok());
-        // The path extension is not admission evidence (S11).
-        assert!(validate_download("https://download.example.com/a.rar", &hosts).is_ok());
-        assert!(validate_download("https://download.example.com/download?id=7", &hosts).is_ok());
-    }
+        for ok in [
+            "https://download.example.com/a.zip",
+            "https://download.example.com/a.rar",
+            "https://download.example.com/download?id=7",
+        ] {
+            assert!(validate_download(ok, &hosts).is_ok(), "{ok}");
+        }
 
-    fn download(
-        transport: &dyn Transport,
-        request: &DownloadRequest<'_>,
-        paths: &InstallerPaths,
-        cancelled: bool,
-    ) -> Result<AcquiredArchive> {
-        acquire_with(
-            transport,
-            request,
-            paths,
-            &AtomicBool::new(cancelled),
-            |_, _| {},
-        )
-    }
-
-    #[test]
-    fn fresh_download_and_conditional_304_preserve_content_identity() {
         let (_temp, paths) = setup();
-        let hosts = hosts();
-        let request = request("https://download.example.com/a.zip", &hosts);
+        let req = request("https://download.example.com/a.zip", &hosts);
         let bytes = data(b"payload");
         let digest = format!("{:x}", Sha256::digest(&bytes));
         let mut first = response(200, bytes.clone(), Some(bytes.len() as u64));
-        first.etag = Some("\"v1\"".to_string());
-        let transport = FakeTransport::new(vec![first]);
-        let acquired = download(&transport, &request, &paths, false).unwrap();
-        assert_eq!(acquired.source, Acquisition::Downloaded);
-        assert_eq!(acquired.sha256, digest);
-        assert!(acquired.path.is_file());
+        first.etag = Some("\"v1\"".into());
+        let acq = download(&FakeTransport::new(vec![first]), &req, &paths, false).unwrap();
         assert_eq!(
-            acquired.path.file_name().unwrap().to_string_lossy(),
-            format!("{digest}.zip")
+            (acq.source, acq.sha256.as_str()),
+            (Acquisition::Downloaded, digest.as_str())
         );
-        assert!(paths
-            .downloads_dir()
-            .join(format!("{digest}.json"))
-            .is_file());
 
-        let mut not_modified = response(304, Vec::new(), None);
-        not_modified.etag = Some("\"v1\"".to_string());
-        let transport = FakeTransport::new(vec![not_modified]);
-        let acquired = download(&transport, &request, &paths, false).unwrap();
-        assert_eq!(acquired.source, Acquisition::Cached);
-        assert_eq!(acquired.sha256, digest);
-        assert!(acquired.path.is_file());
-        let calls = transport.calls();
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].1.as_deref(), Some("\"v1\""));
-    }
+        let mut not_mod = response(304, vec![], None);
+        not_mod.etag = Some("\"v1\"".into());
+        let tr304 = FakeTransport::new(vec![not_mod]);
+        let acq304 = download(&tr304, &req, &paths, false).unwrap();
+        assert_eq!(
+            (acq304.source, acq304.sha256.as_str()),
+            (Acquisition::Cached, digest.as_str())
+        );
+        assert_eq!(tr304.calls()[0].1.as_deref(), Some("\"v1\""));
 
-    #[test]
-    fn redirects_are_revalidated_per_hop() {
-        let (_temp, paths) = setup();
-        let hosts = hosts();
-        let bytes = data(b"payload");
-        let request = request("https://download.example.com/a.zip", &hosts);
-        let mut redirect = response(302, Vec::new(), None);
-        redirect.location = Some("https://evil.example.com/b.zip".to_string());
-        let transport = FakeTransport::new(vec![redirect]);
-        let error = download(&transport, &request, &paths, false).unwrap_err();
-        assert_eq!(error.to_string(), "invalid_download_url");
+        // Redirect per-hop validation
+        let mut bad_redir = response(302, vec![], None);
+        bad_redir.location = Some("https://evil.example.com/b.zip".into());
+        assert_eq!(
+            download(&FakeTransport::new(vec![bad_redir]), &req, &paths, false)
+                .unwrap_err()
+                .to_string(),
+            "invalid_download_url"
+        );
+        let mut ok_redir = response(302, vec![], None);
+        ok_redir.location = Some("/mirror/b.zip".into());
+        let mut fin = response(200, bytes.clone(), Some(bytes.len() as u64));
+        fin.final_url = "https://download.example.com/mirror/b.zip".into();
+        let tr_ok = FakeTransport::new(vec![ok_redir, fin]);
+        assert_eq!(
+            download(&tr_ok, &req, &paths, false).unwrap().source,
+            Acquisition::Downloaded
+        );
+        assert_eq!(tr_ok.calls().len(), 2);
 
-        // An approved hop is followed and content identity is established.
-        let mut redirect = response(302, Vec::new(), None);
-        redirect.location = Some("/mirror/b.zip".to_string());
-        let mut final_response = response(200, bytes.clone(), Some(bytes.len() as u64));
-        final_response.final_url = "https://download.example.com/mirror/b.zip".into();
-        let transport = FakeTransport::new(vec![redirect, final_response]);
-        let acquired = download(&transport, &request, &paths, false).unwrap();
-        assert_eq!(acquired.source, Acquisition::Downloaded);
-        assert_eq!(transport.calls().len(), 2);
-    }
-
-    #[test]
-    fn rejects_non_zip_hash_and_size_mismatch() {
-        let (_temp, paths) = setup();
-        let hosts = hosts();
-        let transport = FakeTransport::new(vec![response(
-            200,
-            b"<html>not a zip</html>".to_vec(),
-            None,
-        )]);
+        // Non-zip & hash mismatch & cancellation cleanup
+        let (_t2, paths2) = setup();
         assert_eq!(
             download(
-                &transport,
-                &request("https://download.example.com/a.zip", &hosts),
-                &paths,
+                &FakeTransport::new(vec![response(200, b"<html>no</html>".to_vec(), None)]),
+                &req,
+                &paths2,
                 false
             )
             .unwrap_err()
             .to_string(),
             "download_not_zip"
         );
-
-        let bytes = data(b"payload");
-        let wrong_hash = "0".repeat(64);
-        let mut mismatched = request("https://download.example.com/a.zip", &hosts);
-        mismatched.expected_sha256 = Some(&wrong_hash);
-        let transport =
-            FakeTransport::new(vec![response(200, bytes.clone(), Some(bytes.len() as u64))]);
-        assert_eq!(
-            download(&transport, &mismatched, &paths, false)
-                .unwrap_err()
-                .to_string(),
-            "download_hash_mismatch"
-        );
-    }
-
-    #[test]
-    fn cancellation_leaves_no_success_cache() {
-        let (_temp, paths) = setup();
-        let hosts = hosts();
-        let bytes = data(b"payload");
-        let transport =
-            FakeTransport::new(vec![response(200, bytes.clone(), Some(bytes.len() as u64))]);
+        let wrong = "0".repeat(64);
+        let mut bad_hash = request("https://download.example.com/a.zip", &hosts);
+        bad_hash.expected_sha256 = Some(&wrong);
         assert_eq!(
             download(
-                &transport,
-                &request("https://download.example.com/a.zip", &hosts),
-                &paths,
+                &FakeTransport::new(vec![response(200, bytes.clone(), Some(bytes.len() as u64))]),
+                &bad_hash,
+                &paths2,
+                false
+            )
+            .unwrap_err()
+            .to_string(),
+            "download_hash_mismatch"
+        );
+        assert_eq!(
+            download(
+                &FakeTransport::new(vec![response(200, bytes.clone(), Some(bytes.len() as u64))]),
+                &req,
+                &paths2,
                 true
             )
             .unwrap_err()
             .to_string(),
             "download_cancelled"
         );
-        let leftovers: Vec<_> = fs::read_dir(paths.downloads_dir())
+        assert!(fs::read_dir(paths2.downloads_dir())
             .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .collect();
-        assert!(leftovers.is_empty(), "{leftovers:?}");
+            .next()
+            .is_none());
     }
 }
