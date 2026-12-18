@@ -30,6 +30,8 @@ pub enum SupportLevel {
     /// Dynamic publisher ZIP candidate (P1). Never authoritative for apply; the
     /// selection still re-resolves inside `install_patch` (p1-zip-orchestration §1).
     PublisherZip,
+    #[serde(rename = "publisher_7z")]
+    Publisher7z,
     /// Dynamic publisher EXE candidate (reserved P2/P3; P1 only blocks).
     PublisherExe,
     Unsupported,

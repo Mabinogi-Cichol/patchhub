@@ -1,24 +1,16 @@
 //! Read ZIP members in container order and resolve their game-relative paths.
+pub use super::archive_recipe::Member;
+use super::archive_recipe::{self, ArchiveWriter, RawMember};
 use super::{invalid, Result};
-use crate::detection::linked;
 use crate::operation;
 use std::{
-    collections::HashSet,
-    fs::{self, File},
+    fs::File,
     io::{self, Read, Seek, SeekFrom},
     path::Path,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::AtomicBool,
 };
 use zip::{HasZipMetadata, ZipArchive};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Member {
-    pub index: usize,
-    pub source: String,
-    pub destination: String,
-    pub size: u64,
-    pub expected_sha256: Option<String>,
-}
 /// zip 6 indexes entries by name and loses duplicates. Keep the raw central
 /// records in order, presenting each record through an in-memory metadata view
 /// while all payload reads still come directly from the original file.
@@ -320,145 +312,34 @@ impl Seek for EntryReader<'_> {
         Ok(self.position)
     }
 }
-/// Filename support otherwise follows the target filesystem.
-pub(crate) fn relative(name: &str) -> Result<()> {
-    // A colon names an alternate data stream on Windows, rather than a
-    // regular archive member. Linux permits colons in ordinary filenames.
-    #[cfg(windows)]
-    if name.contains(':') {
-        return Err(invalid("unsafe_relative_path"));
-    }
-    if name.is_empty()
-        || name.contains('\0')
-        || name.starts_with(['/', '\\'])
-        || (name.as_bytes().get(1) == Some(&b':') && name.as_bytes()[0].is_ascii_alphabetic())
-        || name.split(['/', '\\']).any(|p| p == "..")
-        || !name.split(['/', '\\']).any(|p| !p.is_empty() && p != ".")
-    {
-        return Err(invalid("unsafe_relative_path"));
-    }
-    Ok(())
-}
+
 pub fn plan(zip: &mut Archive, root: &Path, cancel: &AtomicBool) -> Result<Vec<Member>> {
-    if !root.is_absolute() || !root.is_dir() || !no_links(root) {
-        return Err(invalid("unsafe_game_root"));
-    }
-    let mut members = Vec::new();
-    for index in 0..zip.len() {
-        operation::check()?;
-        if cancel.load(Ordering::Relaxed) {
-            return Err(invalid("cancelled"));
-        }
-        let mut entry = zip.entry(index)?;
-        let file = entry
-            .by_index(0)
-            .map_err(|e| invalid(format!("invalid_zip:{e}")))?;
-        if file.get_metadata().is_utf8 && std::str::from_utf8(file.name_raw()).is_err() {
-            return Err(invalid("zip_name_encoding"));
-        }
-        let source = file.name().trim_end_matches(['/', '\\']);
-        if file.is_dir() && source.split(['/', '\\']).all(|part| part == ".") {
-            continue;
-        }
-        let destination = source.replace('\\', "/");
-        relative(&destination)?;
-        let destination = destination
-            .split('/')
-            .filter(|part| !part.is_empty() && *part != ".")
-            .collect::<Vec<_>>()
-            .join("/");
-        let mode = file.unix_mode().unwrap_or(0) & 0o170000;
-        if (file.is_dir() && mode != 0 && mode != 0o040000)
-            || (!file.is_dir() && mode != 0 && mode != 0o100000)
-        {
-            return Err(invalid("zip_link_or_special_file"));
-        }
-        if !file.is_dir() {
-            members.push(Member {
+    archive_recipe::plan_members(
+        (0..zip.len()).map(|index| {
+            let mut entry = zip.entry(index)?;
+            let file = entry
+                .by_index(0)
+                .map_err(|e| invalid(format!("invalid_zip:{e}")))?;
+            if file.get_metadata().is_utf8 && std::str::from_utf8(file.name_raw()).is_err() {
+                return Err(invalid("zip_name_encoding"));
+            }
+            let directory = file.is_dir();
+            let mode = file.unix_mode().unwrap_or(0) & 0o170000;
+            if mode != 0 && mode != if directory { 0o040000 } else { 0o100000 } {
+                return Err(invalid("zip_link_or_special_file"));
+            }
+            Ok(RawMember {
                 index,
-                source: source.into(),
-                destination,
+                source: file.name().into(),
+                directory,
                 size: file.size(),
-                expected_sha256: None,
-            });
-        }
-    }
-    if members.is_empty() {
-        return Err(invalid("empty_recipe"));
-    }
-    strip_wrapper(&mut members, root, cancel)?;
-    Ok(members)
+            })
+        }),
+        root,
+        cancel,
+    )
 }
 
-fn strip_wrapper(members: &mut [Member], root: &Path, cancel: &AtomicBool) -> Result<()> {
-    let first = &members[0].destination;
-    let common_boundaries = first
-        .match_indices('/')
-        .map(|(index, _)| index + 1)
-        .take_while(|&offset| {
-            members
-                .iter()
-                .all(|member| member.destination.starts_with(&first[..offset]))
-        });
-    let mut offsets = common_boundaries.peekable();
-    if offsets.peek().is_none() {
-        return Ok(());
-    }
-
-    // Prefer the layout closest to the ZIP when multiple prefixes match the game.
-    let mut matched_offset = 0;
-    'offsets: for offset in std::iter::once(0).chain(offsets) {
-        let paths = members.iter().map(|member| &member.destination[offset..]);
-        if !paths.clone().all(|path| relative(path).is_ok()) {
-            continue;
-        }
-        let mut checked = HashSet::new();
-        for path in paths {
-            operation::check()?;
-            if cancel.load(Ordering::Relaxed) {
-                return Err(invalid("cancelled"));
-            }
-            let (name, directory) = path
-                .split_once('/')
-                .map_or((path, false), |(name, _)| (name, true));
-            if !checked.insert((name, directory)) {
-                continue;
-            }
-            let target = root.join(name);
-            if (if directory {
-                target.is_dir()
-            } else {
-                target.is_file()
-            }) && no_links(&target)
-            {
-                matched_offset = offset;
-                break 'offsets;
-            }
-        }
-    }
-    if matched_offset != 0 {
-        for member in members {
-            member.destination.replace_range(..matched_offset, "");
-        }
-    }
-    Ok(())
-}
-
-/// `no_links` port: true when neither `path` nor any ancestor is a symlink /
-/// reparse point. Missing components are not links.
-pub(crate) fn no_links(path: &Path) -> bool {
-    path.ancestors().all(|ancestor| {
-        if ancestor.as_os_str().is_empty() {
-            return true;
-        }
-        match fs::symlink_metadata(ancestor) {
-            Ok(metadata) => !linked(&metadata),
-            Err(_) => true,
-        }
-    })
-}
-
-/// Extracts every planned member directly to target files and returns `(destination, sha256)` pairs.
 pub(crate) fn extract(
     zip: &mut Archive,
     members: &[Member],
@@ -466,82 +347,22 @@ pub(crate) fn extract(
     cancel: &AtomicBool,
     wrote: &mut bool,
 ) -> Result<Vec<(String, String)>> {
-    use sha2::{Digest, Sha256};
-    use std::io::{BufWriter, Write};
-    let check_cancel = || -> Result<()> {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(invalid("cancelled"));
-        }
-        match crate::operation::check() {
-            Ok(()) => Ok(()),
-            Err(e) if e.to_string() == "task_cancelled" => Err(invalid("cancelled")),
-            Err(e) => Err(e),
-        }
-    };
-    let mut installed = Vec::with_capacity(members.len());
-    let mut parents = std::collections::BTreeSet::new();
-    let mut buffer = vec![0u8; 256 * 1024];
-    for (at, member) in members.iter().enumerate() {
-        check_cancel()?;
-        let target = targets
-            .get(at)
-            .ok_or_else(|| invalid("zip_member_plan_changed"))?;
-        if target.path != member.destination {
-            return Err(invalid("zip_member_plan_changed"));
-        }
-        crate::operation::file(at, &member.source);
+    let mut writer = ArchiveWriter::new(targets, cancel, wrote, "zip");
+    for member in members {
+        archive_recipe::check_cancel(cancel)?;
         let mut archive = zip.entry(member.index)?;
-        let mut file = archive
+        let file = archive
             .by_index(0)
             .map_err(|e| invalid(format!("invalid_zip:{e}")))?;
-        let mut out = BufWriter::new(crate::install::open_direct_target(&target.file)?);
-        *wrote = true;
-        let mut hasher = Sha256::new();
-        let mut total = 0u64;
-        loop {
-            check_cancel()?;
-            let count = file.read(&mut buffer)?;
-            if count == 0 {
-                break;
-            }
-            total += count as u64;
-            if total > member.size {
-                return Err(invalid("zip_member_size_mismatch"));
-            }
-            out.write_all(&buffer[..count])?;
-            hasher.update(&buffer[..count]);
-            crate::operation::advance(count as u64);
-        }
-        if total != member.size {
-            return Err(invalid("zip_member_size_mismatch"));
-        }
-        out.into_inner()
-            .map_err(|e| std::io::Error::other(e.to_string()))?
-            .sync_all()?;
-        let sha = format!("{:x}", hasher.finalize());
-        if member
-            .expected_sha256
-            .as_deref()
-            .is_some_and(|expected| expected != sha)
-        {
-            return Err(invalid("zip_member_hash_mismatch"));
-        }
-        if let Some(parent) = target.file.parent() {
-            parents.insert(parent.to_path_buf());
-        }
-        installed.push((member.destination.clone(), sha));
-        crate::operation::finish_file(at + 1);
+        writer.write_member_to_target(member, file)?;
     }
-    for parent in parents {
-        crate::install::sync_directory(&parent)?;
-    }
-    Ok(installed)
+    writer.finish()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
+    use std::{fs, io::Write};
     use zip::{write::SimpleFileOptions, ZipWriter};
 
     #[test]
@@ -654,25 +475,5 @@ mod tests {
                 assert_eq!(bytes, b"payload");
             }
         }
-    }
-
-    #[test]
-    fn relative_boundaries() {
-        for path in [
-            "../outside",
-            "/absolute",
-            "a/../b",
-            "C:/outside",
-            "a\\..\\b",
-        ] {
-            assert!(relative(path).is_err());
-        }
-        for path in ["内容.txt", "A.txt", "a.txt", "dir/trailing.", "./dir//file"] {
-            relative(path).unwrap();
-        }
-        #[cfg(windows)]
-        assert!(relative("file:stream").is_err());
-        #[cfg(unix)]
-        relative("file:stream").unwrap();
     }
 }

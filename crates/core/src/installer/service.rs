@@ -61,6 +61,19 @@ impl ZipSelectionId {
     }
 }
 #[derive(Debug, Clone)]
+pub struct SevenZipSelectionId(String);
+impl SevenZipSelectionId {
+    pub fn new(value: &str) -> Result<Self, DomainError> {
+        checked(value, 256, "invalid_selection_id")?;
+        super::resolve::parse_7z_selection_id(value)
+            .ok_or_else(|| DomainError::code("invalid_selection_id"))?;
+        Ok(Self(value.to_owned()))
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+#[derive(Debug, Clone)]
 pub struct ExeSelectionId(String);
 impl ExeSelectionId {
     pub fn new(value: &str) -> Result<Self, DomainError> {
@@ -115,12 +128,15 @@ impl LocalArchiveInput {
 pub enum LocalArchiveFormat {
     Exe,
     Zip,
+    #[serde(rename = "7z")]
+    SevenZip,
 }
 impl LocalArchiveFormat {
     fn extension(self) -> &'static str {
         match self {
             Self::Exe => "exe",
             Self::Zip => "zip",
+            Self::SevenZip => "7z",
         }
     }
 }
@@ -129,6 +145,7 @@ pub enum InstallTarget {
     LocalArchive { input: LocalArchiveInput },
     ManualDownload { input: ManualDownloadInput },
     PublisherZipSelection { selection_id: ZipSelectionId },
+    Publisher7zSelection { selection_id: SevenZipSelectionId },
     PublisherExeSelection { selection_id: ExeSelectionId },
 }
 #[derive(
@@ -279,12 +296,8 @@ pub fn install(
             }
         }
         let _finish = Finish(done);
-        let execute = |selection: Option<&super::ResolvedZipCandidate>, acquired, exe| {
-            let kind = if exe {
-                super::orchestrator::ArchiveKind::Exe
-            } else {
-                super::orchestrator::ArchiveKind::Zip
-            };
+        use super::{orchestrator::ArchiveKind, resolve::MirrorKind};
+        let execute = |selection: Option<&super::ResolvedZipCandidate>, acquired, kind| {
             super::orchestrator::execute_archive(
                 super::orchestrator::ArchiveInstallInputs {
                     game,
@@ -310,7 +323,7 @@ pub fn install(
                     .state_dir()
                     .join("host-v3/remote-uploads")
                     .join(format!("{}.{}", input.upload_id, input.format.extension()));
-                if !super::zip_recipe::no_links(&path)
+                if !super::archive_recipe::no_links(&path)
                     || !std::fs::symlink_metadata(&path)?.is_file()
                 {
                     return Err(DomainError::code("local_archive_not_regular"));
@@ -327,11 +340,12 @@ pub fn install(
                                 DomainError::new("local_archive_invalid", error.to_string())
                             }
                         })?;
-                execute(
-                    None,
-                    Some(acquired),
-                    input.format == LocalArchiveFormat::Exe,
-                )
+                let kind = match input.format {
+                    LocalArchiveFormat::Zip => ArchiveKind::Zip,
+                    LocalArchiveFormat::SevenZip => ArchiveKind::SevenZip,
+                    LocalArchiveFormat::Exe => ArchiveKind::Exe,
+                };
+                execute(None, Some(acquired), kind)
             }
             InstallTarget::ManualDownload { input } => {
                 let source = sources::Sources::open(deps.host.state_dir())?;
@@ -372,19 +386,28 @@ pub fn install(
                 .map_err(super::orchestrator::map_download_error)?;
                 acquired.warnings.extend(warnings);
                 drop(claim);
-                let exe = acquired.format == "exe";
-                execute(Some(&selection), Some(acquired), exe)
+                let kind = match acquired.format.as_str() {
+                    "zip" => ArchiveKind::Zip,
+                    "7z" => ArchiveKind::SevenZip,
+                    "exe" => ArchiveKind::Exe,
+                    _ => unreachable!(),
+                };
+                execute(Some(&selection), Some(acquired), kind)
             }
             InstallTarget::PublisherZipSelection { .. }
+            | InstallTarget::Publisher7zSelection { .. }
             | InstallTarget::PublisherExeSelection { .. } => {
-                let (selection_id, kind, exe) = match &request.target {
+                let (selection_id, mirror, archive) = match &request.target {
                     InstallTarget::PublisherExeSelection { selection_id } => {
-                        (selection_id.as_str(), super::resolve::MirrorKind::Exe, true)
+                        (selection_id.as_str(), MirrorKind::Exe, ArchiveKind::Exe)
                     }
-                    InstallTarget::PublisherZipSelection { selection_id } => (
+                    InstallTarget::PublisherZipSelection { selection_id } => {
+                        (selection_id.as_str(), MirrorKind::Zip, ArchiveKind::Zip)
+                    }
+                    InstallTarget::Publisher7zSelection { selection_id } => (
                         selection_id.as_str(),
-                        super::resolve::MirrorKind::Zip,
-                        false,
+                        MirrorKind::SevenZip,
+                        ArchiveKind::SevenZip,
                     ),
                     _ => unreachable!(),
                 };
@@ -393,10 +416,10 @@ pub fn install(
                     source.registry(),
                     &sources::GameQuery::from(game),
                     selection_id,
-                    kind,
+                    mirror,
                 )
                 .map_err(|e| DomainError::code(e.code))?;
-                execute(Some(&selection), None, exe)
+                execute(Some(&selection), None, archive)
             }
         })
     })

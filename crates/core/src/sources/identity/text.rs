@@ -238,6 +238,8 @@ pub fn format(url: &str) -> String {
         "exe"
     } else if path.ends_with(".zip") {
         "zip"
+    } else if path.ends_with(".7z") {
+        "7z"
     } else {
         "web"
     }

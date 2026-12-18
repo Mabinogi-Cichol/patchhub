@@ -172,6 +172,54 @@ fn projection_is_instance_scoped_readonly_and_uses_frozen_sources() {
 }
 
 #[test]
+fn sevenz_produces_installable_projection_and_resolves_preview() {
+    use patchhub_core::{catalog::SupportLevel, sources::model::ArtifactFormat};
+
+    let (temp, steam) = fixture();
+    let state = temp.path().join("state");
+    let game = &steam.installs[0];
+    let mut candidate = candidate();
+    candidate.mirrors[0].url = "https://kaguraserver.com/a.7z".into();
+    candidate.mirrors[0].format = "7z".into();
+    candidate.format_observed = ArtifactFormat::SevenZip;
+    candidate.format_reported = ArtifactFormat::SevenZip;
+    seed(&state, candidate);
+
+    let snapshot = ProjectionState::load_ro(Some(&state), &steam, 100).unwrap();
+    let inputs = ProjectionInputs {
+        steam: &steam,
+        sources: snapshot.sources.as_ref(),
+        transactions: &snapshot.transactions,
+        roots: &[],
+        now: 100,
+        platform: Platform::Windows,
+        capabilities: &HostCapabilities::default(),
+        cancel: &AtomicBool::new(false),
+    };
+    let row = project_instance(&inputs, &game.instance_id).unwrap();
+    let patch = &row.patches[0];
+    assert_eq!(patch.support_level, SupportLevel::Publisher7z);
+    assert!(patch.actions.automatic.available);
+    let id = patch.selection_id.clone().unwrap();
+    assert!(id.starts_with("7z-selection-"));
+    let report = preview(
+        &inputs,
+        PreviewRequest {
+            instance_id: game.instance_id.clone(),
+            target: PreviewTarget::Publisher7zSelection(id.clone()),
+        },
+    )
+    .unwrap();
+    assert_eq!(report.selection_id, Some(id));
+    assert_eq!(
+        report.release_id.as_deref(),
+        Some(patch.release_id.as_str())
+    );
+    assert!(report.blockers.is_empty());
+    assert!(!report.executable);
+}
+
+#[test]
 fn overlap_and_cancel_are_rejected_and_corrupt_journal_is_readonly() {
     let (temp, steam) = fixture();
     let overlapping = steam.installs[0].install_path.join("state");

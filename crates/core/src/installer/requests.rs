@@ -74,7 +74,7 @@ impl RequestClaim {
         let path = paths
             .jobs_dir()
             .join(format!("request-{:x}.lock", Sha256::digest(id.as_bytes())));
-        if !super::zip_recipe::no_links(&path) {
+        if !super::archive_recipe::no_links(&path) {
             return Err(invalid("linked_installer_state"));
         }
         let mut options = std::fs::OpenOptions::new();

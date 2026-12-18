@@ -8,7 +8,7 @@ use super::outcome::CancellationCause;
 use super::requests::{RequestBinding, RequestLedger, RequestRecord};
 use super::resolve::ResolvedZipCandidate;
 use super::store::InstallerPaths;
-use super::zip_recipe;
+use super::{archive_recipe, sevenz_recipe, zip_recipe};
 use crate::catalog::FileMapping;
 use crate::install::{self, InstallOperation, Transaction};
 use crate::operation;
@@ -179,6 +179,7 @@ pub(crate) fn map_download_error(error: io::Error) -> ZipTaskError {
     if [
         "download_cancelled",
         "download_hash_mismatch",
+        "download_not_7z",
         "download_size_overflow",
     ]
     .contains(&code.as_str())
@@ -194,7 +195,13 @@ fn map_recipe_error(error: io::Error) -> ZipTaskError {
     if code == "download_cancelled" {
         return ZipTaskError::code("cancelled");
     }
-    if code == "zip_metadata_invalid" {
+    if matches!(
+        code.as_str(),
+        "zip_metadata_invalid"
+            | "invalid_7z"
+            | "sevenz_encrypted_unsupported"
+            | "sevenz_link_or_special_file"
+    ) {
         return ZipTaskError::code(code);
     }
     if ["zip_size_overflow"].contains(&code.as_str()) {
@@ -237,7 +244,7 @@ fn content_identity(
     release_id: &str,
     language: &str,
     artifact_sha256: &str,
-    members: &[zip_recipe::Member],
+    members: &[archive_recipe::Member],
 ) -> io::Result<String> {
     let mappings: Vec<FileMapping> = members
         .iter()
@@ -321,6 +328,7 @@ pub(crate) fn record_extraction_terminal(
 #[derive(Clone, Copy)]
 pub(crate) enum ArchiveKind {
     Zip,
+    SevenZip,
     Exe,
 }
 
@@ -333,7 +341,7 @@ pub(crate) struct ArchiveInstallInputs<'a> {
 
 fn cancellation_code(deps: &ZipInstallDeps<'_>, kind: ArchiveKind) -> Option<&'static str> {
     match kind {
-        ArchiveKind::Zip => (deps.cancel_reason)()
+        ArchiveKind::Zip | ArchiveKind::SevenZip => (deps.cancel_reason)()
             .map(CancellationCause::code)
             .or_else(|| deps.cancel.load(Ordering::Relaxed).then_some("cancelled")),
         ArchiveKind::Exe => (deps.cancel.load(Ordering::Acquire)
@@ -396,12 +404,20 @@ pub(crate) fn execute_archive(
                 expected_sha256: None,
                 expected_size: None,
             };
-            let acquire = match kind {
-                ArchiveKind::Zip => acquire::acquire_with,
-                ArchiveKind::Exe => acquire::acquire_exe_with,
+            let kind = match kind {
+                ArchiveKind::Zip => acquire::ArchiveKind::Zip,
+                ArchiveKind::SevenZip => acquire::ArchiveKind::SevenZip,
+                ArchiveKind::Exe => acquire::ArchiveKind::Exe,
             };
-            acquire(deps.transport, &request, deps.paths, deps.cancel, |_, _| {})
-                .map_err(map_download_error)?
+            acquire::acquire_kind(
+                deps.transport,
+                &request,
+                deps.paths,
+                deps.cancel,
+                &mut |_, _| {},
+                kind,
+            )
+            .map_err(map_download_error)?
         }
     };
     warnings.append(&mut acquired.warnings);
@@ -409,7 +425,9 @@ pub(crate) fn execute_archive(
     operation::stage("reading_archive", None, None);
     // Keep the game's write lock until the terminal request record is saved.
     let (_plan, mut transaction, content) = match kind {
-        ArchiveKind::Zip => extract_zip(&inputs, &deps, &binding, acquired, warnings),
+        ArchiveKind::Zip | ArchiveKind::SevenZip => {
+            extract_archive(&inputs, &deps, &binding, acquired, warnings, kind)
+        }
         ArchiveKind::Exe => {
             exe_orchestrator::extract_exe(&inputs, &deps, &binding, acquired, warnings)
         }
@@ -419,12 +437,18 @@ pub(crate) fn execute_archive(
     Ok(super::InstallExecution::fresh(transaction))
 }
 
-fn extract_zip(
+enum OpenedArchive {
+    Zip(zip_recipe::Archive),
+    SevenZip(Box<sevenz_recipe::Archive>),
+}
+
+fn extract_archive(
     inputs: &ArchiveInstallInputs<'_>,
     deps: &ZipInstallDeps<'_>,
     binding: &RequestBinding,
     acquired: acquire::AcquiredArchive,
     warnings: Vec<String>,
+    kind: ArchiveKind,
 ) -> ZipTaskResult<(install::DirectPlan, Transaction, String)> {
     let ArchiveInstallInputs {
         game,
@@ -432,10 +456,22 @@ fn extract_zip(
         operation,
         request_id,
     } = *inputs;
-    let mut zip = zip_recipe::open(&acquired.path).map_err(map_recipe_error)?;
-    let members =
-        zip_recipe::plan(&mut zip, &game.install_path, deps.cancel).map_err(map_recipe_error)?;
-    let local_release = format!("zip-content-{}", acquired.sha256);
+    let mut archive = match kind {
+        ArchiveKind::Zip => zip_recipe::open(&acquired.path).map(OpenedArchive::Zip),
+        ArchiveKind::SevenZip => sevenz_recipe::open(&acquired.path)
+            .map(Box::new)
+            .map(OpenedArchive::SevenZip),
+        ArchiveKind::Exe => unreachable!(),
+    }
+    .map_err(map_recipe_error)?;
+    let members = match &mut archive {
+        OpenedArchive::Zip(zip) => zip_recipe::plan(zip, &game.install_path, deps.cancel),
+        OpenedArchive::SevenZip(sevenz) => {
+            sevenz_recipe::plan(sevenz, &game.install_path, deps.cancel)
+        }
+    }
+    .map_err(map_recipe_error)?;
+    let local_release = format!("{}-content-{}", acquired.format, acquired.sha256);
     let release = selection.map_or(local_release.as_str(), |s| s.release_id.as_str());
     let identity = content_identity(
         selection.map_or(game.appid, |s| s.appid),
@@ -450,10 +486,14 @@ fn extract_zip(
         .map(|m| (m.destination.clone(), m.size))
         .collect();
     let total = members.iter().try_fold(0u64, |sum, m| {
-        sum.checked_add(m.size)
-            .ok_or_else(|| ZipTaskError::code("zip_size_overflow"))
+        sum.checked_add(m.size).ok_or_else(|| {
+            ZipTaskError::code(match kind {
+                ArchiveKind::SevenZip => "invalid_7z",
+                _ => "zip_size_overflow",
+            })
+        })
     })?;
-    boundary(deps, ArchiveKind::Zip)?;
+    boundary(deps, kind)?;
     let mut plan = install::begin_direct_at(
         deps.paths.root(),
         game,
@@ -473,9 +513,17 @@ fn extract_zip(
     }
     let mut wrote = false;
     operation::stage("extracting", Some(total), Some(files.len()));
-    let outcome = zip_recipe::extract(&mut zip, &members, &plan.targets, deps.cancel, &mut wrote)
-        .map_err(map_direct_error);
-    let transaction = finish_extraction(&mut plan, outcome, wrote, deps, ArchiveKind::Zip)?;
+    let outcome = match &mut archive {
+        OpenedArchive::Zip(zip) => {
+            zip_recipe::extract(zip, &members, &plan.targets, deps.cancel, &mut wrote)
+                .map_err(map_direct_error)
+        }
+        OpenedArchive::SevenZip(sevenz) => {
+            sevenz_recipe::extract(sevenz, &members, &plan.targets, deps.cancel, &mut wrote)
+                .map_err(ZipTaskError::from)
+        }
+    };
+    let transaction = finish_extraction(&mut plan, outcome, wrote, deps, kind)?;
     Ok((plan, transaction, identity))
 }
 
@@ -905,6 +953,10 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn transport(archive: Vec<u8>) -> FakeTransport {
+        transport_at("https://kaguraserver.com/a.zip", archive)
+    }
+
+    fn transport_at(url: &str, archive: Vec<u8>) -> FakeTransport {
         FakeTransport::new(vec![HttpResponse {
             status: 200,
             location: None,
@@ -912,7 +964,7 @@ pub(crate) mod tests {
             content_length: Some(archive.len() as u64),
             etag: None,
             last_modified: None,
-            final_url: "https://kaguraserver.com/a.zip".into(),
+            final_url: url.into(),
             body: Box::new(std::io::Cursor::new(archive)),
         }])
     }
@@ -989,6 +1041,57 @@ pub(crate) mod tests {
                 cancel,
             }),
         })))
+    }
+
+    #[test]
+    fn sevenz_publisher_download_commits_direct_overwrite() {
+        let (temp, game, _) = setup();
+        let (state, paths) = dynamic_paths(&temp);
+        let sources = Sources::open(&state).unwrap();
+        let mut candidate = candidate();
+        candidate.mirrors[0].url = "https://kaguraserver.com/a.7z".into();
+        candidate.mirrors[0].format = "7z".into();
+        candidate.format_observed = ArtifactFormat::SevenZip;
+        candidate.format_reported = ArtifactFormat::SevenZip;
+        let id = crate::installer::sevenz_selection_id(&candidate).unwrap();
+        save_match(&sources, APPID, candidate);
+        let selection = crate::installer::resolve_7z(sources.registry(), &query(), &id).unwrap();
+        let file = game.install_path.join("data.txt");
+        fs::write(&file, b"before").unwrap();
+        let patch = sevenz_recipe::tests::fixture(
+            &[
+                ("wrapper/data.txt", b"new data"),
+                ("wrapper/extra.txt", b"extra"),
+            ],
+            true,
+        );
+        let execution = execute_archive(
+            ArchiveInstallInputs {
+                game: &game,
+                selection: Some(&selection),
+                operation: InstallOperation::Overwrite,
+                request_id: "sevenz-overwrite",
+            },
+            ZipInstallDeps {
+                paths: &paths,
+                transport: &transport_at(&selection.download_url, patch),
+                cancel: &AtomicBool::new(false),
+                cancel_reason: &|| None,
+            },
+            None,
+            ArchiveKind::SevenZip,
+        )
+        .unwrap();
+        assert_eq!(execution.transaction.state, "committed");
+        assert_eq!(
+            execution.transaction.selection_id.as_deref(),
+            Some(id.as_str())
+        );
+        assert_eq!(fs::read(file).unwrap(), b"new data");
+        assert_eq!(
+            fs::read(game.install_path.join("extra.txt")).unwrap(),
+            b"extra"
+        );
     }
 
     #[test]

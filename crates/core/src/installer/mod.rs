@@ -7,6 +7,7 @@
 //! deletion and coordinates with writers. All routes retain the same state root.
 
 pub mod acquire;
+pub(crate) mod archive_recipe;
 pub mod backup;
 pub mod cache;
 mod cache_lock;
@@ -20,6 +21,7 @@ pub mod outcome;
 pub mod requests;
 pub mod resolve;
 pub mod service;
+mod sevenz_recipe;
 pub mod store;
 pub mod zip_recipe;
 
@@ -34,8 +36,8 @@ pub use orchestrator::{
 };
 pub use requests::{RequestBinding, RequestLedger, RequestRecord};
 pub use resolve::{
-    parse_zip_selection_id, resolve_zip, source_released, zip_selection_id, ResolveError,
-    ResolvedZipCandidate,
+    parse_7z_selection_id, parse_zip_selection_id, resolve_7z, resolve_zip, sevenz_selection_id,
+    source_released, zip_selection_id, ResolveError, ResolvedZipCandidate,
 };
 pub use store::{init_atomic, instance_hash, InstallerPaths};
 

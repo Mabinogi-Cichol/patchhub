@@ -19,7 +19,7 @@
 //! package identity itself is always the SHA-256 of the bytes, never a URL or a
 //! version string. Mirrors that serve different bytes land in different files.
 
-use super::zip_recipe;
+use super::archive_recipe;
 use super::{invalid, InstallerPaths, Result};
 use crate::operation;
 use serde::{Deserialize, Serialize};
@@ -32,6 +32,7 @@ use std::time::Duration;
 
 const MAX_REDIRECTS: usize = 5;
 const COPY_BUFFER: usize = 65536;
+const SEVENZ_MAGIC: &[u8; 6] = b"7z\xBC\xAF\x27\x1C";
 const ZIP_MAGIC_LOCAL: [u8; 4] = [0x50, 0x4b, 0x03, 0x04];
 const ZIP_MAGIC_EMPTY: [u8; 4] = [0x50, 0x4b, 0x05, 0x06];
 
@@ -140,9 +141,10 @@ pub fn acquire_with(
     )
 }
 
-#[derive(Clone, Copy)]
-enum ArchiveKind {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ArchiveKind {
     Zip,
+    SevenZip,
     Exe,
     Manual,
 }
@@ -150,16 +152,21 @@ impl ArchiveKind {
     fn extension(self) -> &'static str {
         match self {
             Self::Zip => "zip",
+            Self::SevenZip => "7z",
             Self::Exe => "exe",
-            Self::Manual => "zip_or_exe",
+            Self::Manual => "zip_7z_or_exe",
         }
     }
     fn url(self, url: &str, hosts: &[String]) -> Result<String> {
         if matches!(self, Self::Manual) {
             return validate_manual_download(url);
         }
-        crate::sources::validate::allowed_url(url, hosts, matches!(self, Self::Zip))
-            .map_err(|_| invalid("invalid_download_url"))
+        crate::sources::validate::allowed_url(
+            url,
+            hosts,
+            matches!(self, Self::Zip | Self::SevenZip),
+        )
+        .map_err(|_| invalid("invalid_download_url"))
     }
 }
 /// Explicit user input uses network URL semantics without publisher host admission.
@@ -212,7 +219,7 @@ pub fn acquire_exe_with(
         ArchiveKind::Exe,
     )
 }
-fn acquire_kind(
+pub(crate) fn acquire_kind(
     transport: &dyn Transport,
     request: &DownloadRequest<'_>,
     paths: &InstallerPaths,
@@ -436,7 +443,7 @@ fn copy_verified(
 ) -> Result<(String, u64, ArchiveKind)> {
     let mut hasher = Sha256::new();
     let mut total = 0u64;
-    let mut magic = [0u8; 4];
+    let mut magic = [0u8; 6];
     let mut magic_len = 0usize;
     let mut buffer = vec![0u8; COPY_BUFFER];
     loop {
@@ -474,11 +481,8 @@ fn copy_verified(
     }
     let detected = detect_archive(&magic[..magic_len]);
     let valid = match expected.kind {
-        ArchiveKind::Zip => {
-            magic_len == 4 && (magic == ZIP_MAGIC_LOCAL || magic == ZIP_MAGIC_EMPTY)
-        }
-        ArchiveKind::Exe => magic_len >= 2 && &magic[..2] == b"MZ",
         ArchiveKind::Manual => detected.is_some(),
+        kind => detected == Some(kind),
     };
     if !valid {
         return Err(invalid(format!(
@@ -496,8 +500,10 @@ fn copy_verified(
 }
 
 fn detect_archive(magic: &[u8]) -> Option<ArchiveKind> {
-    if magic == ZIP_MAGIC_LOCAL || magic == ZIP_MAGIC_EMPTY {
+    if magic.starts_with(&ZIP_MAGIC_LOCAL) || magic.starts_with(&ZIP_MAGIC_EMPTY) {
         Some(ArchiveKind::Zip)
+    } else if magic.starts_with(SEVENZ_MAGIC) {
+        Some(ArchiveKind::SevenZip)
     } else if magic.starts_with(b"MZ") {
         Some(ArchiveKind::Exe)
     } else {
@@ -512,8 +518,9 @@ pub(crate) fn local_archive(
 ) -> Result<AcquiredArchive> {
     let digest = super::facts::digest_file(path, cancel)?;
     let mut file = super::facts::open_nofollow(path)?;
-    let mut magic = [0; 4];
-    let count = file.read(&mut magic)?;
+    let mut magic = [0; 6];
+    let count = digest.size.min(magic.len() as u64) as usize;
+    file.read_exact(&mut magic[..count])?;
     if detect_archive(&magic[..count]).map(ArchiveKind::extension) != Some(format) {
         return Err(invalid("local_archive_format_mismatch"));
     }
@@ -563,7 +570,7 @@ fn load_cached(
         if path.extension().and_then(|value| value.to_str()) != Some("json") {
             continue;
         }
-        if !zip_recipe::no_links(&path) {
+        if !archive_recipe::no_links(&path) {
             continue;
         }
         if fs::metadata(&path).map(|m| m.len() > 65536).unwrap_or(true) {
@@ -576,7 +583,7 @@ fn load_cached(
             continue;
         };
         if (!matches!(kind, ArchiveKind::Manual) && meta.format != kind.extension())
-            || !matches!(meta.format.as_str(), "zip" | "exe")
+            || !matches!(meta.format.as_str(), "zip" | "7z" | "exe")
             || meta.url != request.url
             || !crate::catalog::valid_hash(&meta.sha256)
             || request
@@ -589,7 +596,7 @@ fn load_cached(
             continue;
         }
         let archive = dir.join(format!("{}.{}", meta.sha256, meta.format));
-        if !zip_recipe::no_links(&archive) || !archive.is_file() {
+        if !archive_recipe::no_links(&archive) || !archive.is_file() {
             continue;
         }
         if cancel.load(Ordering::Relaxed) {
@@ -632,7 +639,7 @@ fn hash_file(path: &Path, cancel: &AtomicBool) -> Result<(String, u64)> {
 
 fn ensure_safe_dir(dir: &Path) -> Result<()> {
     fs::create_dir_all(dir)?;
-    if !zip_recipe::no_links(dir) {
+    if !archive_recipe::no_links(dir) {
         return Err(invalid("linked_download_cache"));
     }
     Ok(())
@@ -843,6 +850,53 @@ mod tests {
             expected_sha256: None,
             expected_size: None,
         }
+    }
+
+    #[test]
+    fn sevenz_magic_is_required_and_cache_reuses_verified_content() {
+        let (_temp, paths) = setup();
+        let hosts = hosts();
+        let req = request("https://download.example.com/a.7z", &hosts);
+        let cancel = AtomicBool::new(false);
+        let bytes = super::super::sevenz_recipe::tests::fixture(&[("file", b"patch")], false);
+        let download = |mut response: HttpResponse| {
+            response.final_url = req.url.into();
+            acquire_kind(
+                &FakeTransport::new(vec![response]),
+                &req,
+                &paths,
+                &cancel,
+                &mut |_, _| {},
+                ArchiveKind::SevenZip,
+            )
+        };
+        assert_eq!(
+            download(response(200, bytes[..5].to_vec(), None))
+                .unwrap_err()
+                .to_string(),
+            "download_not_7z"
+        );
+        let mut first = response(200, bytes.clone(), None);
+        first.etag = Some("\"7z\"".into());
+        let archive = download(first).unwrap();
+        assert_eq!(archive.format, "7z");
+        assert_eq!(
+            archive.path.file_name().unwrap(),
+            format!("{}.7z", archive.sha256).as_str()
+        );
+        let cached = response(304, vec![], None);
+        assert_eq!(download(cached).unwrap().source, Acquisition::Cached);
+        assert_eq!(
+            local_archive(&archive.path, "7z", &cancel).unwrap().sha256,
+            archive.sha256
+        );
+        assert!(local_archive(&archive.path, "zip", &cancel).is_err());
+        let mut manual = response(200, bytes, None);
+        manual.final_url = req.url.into();
+        let archive =
+            acquire_manual_with(&FakeTransport::new(vec![manual]), req.url, &paths, &cancel)
+                .unwrap();
+        assert_eq!(archive.format, "7z");
     }
 
     #[test]

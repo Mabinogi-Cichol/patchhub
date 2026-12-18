@@ -671,7 +671,7 @@ fn source_match_from_candidate(
     let url = c
         .mirrors
         .iter()
-        .find(|m| matches!(m.format.as_str(), "zip" | "exe"))
+        .find(|m| matches!(m.format.as_str(), "zip" | "7z" | "exe"))
         .map(|m| m.url.clone())?;
     Some(SourceMatch {
         title: c.patch_title.clone(),

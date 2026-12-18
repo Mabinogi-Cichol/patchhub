@@ -188,6 +188,34 @@ mod tests {
     }
 
     #[test]
+    fn reclassifies_cached_web_mirrors_for_7z_only() {
+        let page = "https://kagurafan.com/game/";
+        let url = "https://kagurafan.com/dl/game_v1.2.3.7Z?ticket=1";
+        assert_eq!(text::format(url), "7z");
+        assert_eq!(text::format("https://kagurafan.com/game.7z.001"), "web");
+        let build = |format| {
+            build_candidates(
+                &rule(),
+                "Game",
+                page,
+                "steam",
+                &[42],
+                &[],
+                "unknown",
+                &[mirror(url, format)],
+                &query(42, "Game"),
+            )
+        };
+        let current = build("7z");
+        let cached = build("web");
+        assert_eq!(current[0].candidate_id, cached[0].candidate_id);
+        assert_eq!(current[0].fingerprint, cached[0].fingerprint);
+        assert_eq!(cached[0].format_observed, ArtifactFormat::SevenZip);
+        assert_eq!(cached[0].mirrors[0].format, "7z");
+        assert_eq!(cached[0].version_raw.as_deref(), Some("1.2.3"));
+    }
+
+    #[test]
     fn build_candidates_identity_grouping_warnings_and_dlc() {
         let (r, page, q) = (
             rule(),

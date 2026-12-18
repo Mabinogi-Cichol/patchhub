@@ -29,12 +29,12 @@ pub(crate) fn selection_binding(candidate: &SourceCandidate, appid: u32) -> Valu
     binding
 }
 
-/// ZIP mirrors of a candidate in original order (labels dropped).
-fn zip_mirrors(candidate: &SourceCandidate) -> Vec<&str> {
+/// Mirrors of a format in original order (labels dropped).
+fn format_mirrors<'a>(candidate: &'a SourceCandidate, format: &str) -> Vec<&'a str> {
     candidate
         .mirrors
         .iter()
-        .filter(|mirror| mirror.format == "zip")
+        .filter(|mirror| mirror.format == format)
         .map(|mirror| mirror.url.as_str())
         .collect()
 }
@@ -43,7 +43,7 @@ fn zip_mirrors(candidate: &SourceCandidate) -> Vec<&str> {
 /// or no ZIP mirror (p1-zip-orchestration §1.1).
 pub fn zip_selection_id(candidate: &SourceCandidate) -> Option<String> {
     let appid = candidate.game_appid?;
-    let mirrors_zip = zip_mirrors(candidate);
+    let mirrors_zip = format_mirrors(candidate, "zip");
     if mirrors_zip.is_empty() {
         return None;
     }
@@ -53,6 +53,23 @@ pub fn zip_selection_id(candidate: &SourceCandidate) -> Option<String> {
     let bytes = canonical::canonical_bytes(&binding).ok()?;
     let digest = format!("{:x}", Sha256::digest(bytes));
     Some(format!("zip-selection-{}-{appid}", &digest[..24]))
+}
+
+pub fn sevenz_selection_id(candidate: &SourceCandidate) -> Option<String> {
+    let appid = candidate.game_appid?;
+    let mirrors = format_mirrors(candidate, "7z");
+    if mirrors.is_empty() {
+        return None;
+    }
+    let mut binding = selection_binding(candidate, appid);
+    binding["mirrors_7z"] = json!(mirrors);
+    let bytes = canonical::canonical_bytes(&binding).ok()?;
+    let digest = format!("{:x}", Sha256::digest(bytes));
+    Some(format!("7z-selection-{}-{appid}", &digest[..24]))
+}
+
+pub fn parse_7z_selection_id(selection_id: &str) -> Option<u32> {
+    parse_selection_id(selection_id, "7z-selection-")
 }
 
 fn is_lower_hex(byte: u8) -> bool {
@@ -188,13 +205,24 @@ fn normalized_url(url: &str) -> Option<String> {
 #[derive(Clone, Copy)]
 pub(crate) enum MirrorKind {
     Zip,
+    SevenZip,
     Exe,
 }
 
 impl MirrorKind {
-    fn format(self) -> &'static str {
+    pub(crate) fn from_format(format: &str) -> Option<Self> {
+        match format {
+            "zip" => Some(Self::Zip),
+            "7z" => Some(Self::SevenZip),
+            "exe" => Some(Self::Exe),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn format(self) -> &'static str {
         match self {
             Self::Zip => "zip",
+            Self::SevenZip => "7z",
             Self::Exe => "exe",
         }
     }
@@ -207,6 +235,7 @@ impl MirrorKind {
     fn unavailable_code(self) -> Option<&'static str> {
         match self {
             Self::Zip => Some("zip_download_unavailable"),
+            Self::SevenZip => Some("7z_download_unavailable"),
             Self::Exe => None,
         }
     }
@@ -214,6 +243,7 @@ impl MirrorKind {
     fn ambiguous_code(self) -> &'static str {
         match self {
             Self::Zip => "zip_download_ambiguous",
+            Self::SevenZip => "7z_download_ambiguous",
             Self::Exe => "exe_download_ambiguous",
         }
     }
@@ -223,7 +253,7 @@ impl MirrorKind {
     /// in whether a fragment is rejected (see `acquire.rs` `ArchiveKind::url`).
     /// Returns `None` when illegal.
     fn validate(self, url: &str, hosts: &[String]) -> Option<String> {
-        validate::allowed_url(url, hosts, matches!(self, Self::Zip)).ok()
+        validate::allowed_url(url, hosts, matches!(self, Self::Zip | Self::SevenZip)).ok()
     }
 }
 
@@ -330,6 +360,14 @@ pub fn resolve_zip(
     resolve_selection(registry, game, selection_id, MirrorKind::Zip)
 }
 
+pub fn resolve_7z(
+    registry: &SourceRegistry,
+    game: &crate::sources::GameQuery,
+    selection_id: &str,
+) -> ResolveResult<ResolvedZipCandidate> {
+    resolve_selection(registry, game, selection_id, MirrorKind::SevenZip)
+}
+
 pub(crate) fn resolve_selection(
     registry: &SourceRegistry,
     game: &crate::sources::GameQuery,
@@ -340,6 +378,11 @@ pub(crate) fn resolve_selection(
         MirrorKind::Zip => (
             parse_zip_selection_id(selection_id),
             zip_selection_id as fn(&SourceCandidate) -> Option<String>,
+            "source_not_enabled",
+        ),
+        MirrorKind::SevenZip => (
+            parse_7z_selection_id(selection_id),
+            sevenz_selection_id as fn(&SourceCandidate) -> Option<String>,
             "source_not_enabled",
         ),
         MirrorKind::Exe => (
@@ -374,7 +417,7 @@ pub(crate) fn resolve_selection(
     let download_url = select_download_url(&candidate, &rule, kind)?;
     // ZIP candidates have no reliable release date; the index excludes unreleased entries.
     let release_id = match kind {
-        MirrorKind::Zip => source_release_id(&rule, appid),
+        MirrorKind::Zip | MirrorKind::SevenZip => source_release_id(&rule, appid),
         MirrorKind::Exe => String::new(),
     };
     let language = choose_language(&candidate);
@@ -434,7 +477,7 @@ pub mod manual_selection {
         game: &GameQuery,
         mirror: &crate::sources::model::Mirror,
     ) -> Option<String> {
-        if !matches!(mirror.format.as_str(), "zip" | "exe")
+        if MirrorKind::from_format(&mirror.format).is_none()
             || game.instance_id.is_none()
             || candidate.game_appid.is_some_and(|a| a != game.appid)
         {
@@ -476,11 +519,8 @@ pub mod manual_selection {
                 }
                 let mut chosen = candidate.clone();
                 chosen.mirrors = vec![mirror.clone()];
-                let kind = if format == "exe" {
-                    MirrorKind::Exe
-                } else {
-                    MirrorKind::Zip
-                };
+                let kind = MirrorKind::from_format(format)
+                    .ok_or_else(|| ResolveError::code("selection_not_found"))?;
                 let download_url = select_download_url(&chosen, rule, kind)?;
                 let language = choose_language(&candidate);
                 return Ok(ResolvedZipCandidate {
@@ -654,6 +694,22 @@ mod tests {
                 Err("invalid_download_url"),
             ),
             (
+                "7z",
+                &[
+                    "https://kaguraserver.com/a.7z",
+                    "https://kaguragamespatch.com/a.7z",
+                ],
+                Ok("https://kaguraserver.com/a.7z"),
+            ),
+            (
+                "7z",
+                &[
+                    "https://kaguraserver.com/a.7z",
+                    "https://kaguragamespatch.com/b.7z",
+                ],
+                Err("7z_download_ambiguous"),
+            ),
+            (
                 "exe",
                 &[
                     "https://kaguraserver.com/a.exe",
@@ -666,19 +722,31 @@ mod tests {
             let temp = tempfile::tempdir().unwrap();
             let mut c = candidate(fmt, urls[0]);
             c.mirrors = urls.iter().map(|u| mirror(u, fmt)).collect();
-            let sel = if fmt == "zip" {
-                zip_selection_id(&c).unwrap()
-            } else {
-                exe_selection_id(&c).unwrap()
-            };
+            let sel = match fmt {
+                "zip" => zip_selection_id(&c),
+                "7z" => sevenz_selection_id(&c),
+                _ => exe_selection_id(&c),
+            }
+            .unwrap();
             let sources = crate::sources::Sources::open(temp.path()).unwrap();
-            super::super::orchestrator::tests::save_match(&sources, 42, c);
+            super::super::orchestrator::tests::save_match(&sources, 42, c.clone());
             let mut game = super::super::orchestrator::tests::query();
             game.name = "Game".into();
-            let res = if fmt == "zip" {
-                resolve_zip(sources.registry(), &game, &sel)
-            } else {
-                resolve_exe(sources.registry(), &game, &sel)
+            let res = match fmt {
+                "zip" => resolve_zip(sources.registry(), &game, &sel),
+                "7z" => {
+                    game.instance_id = Some("fixture-instance".into());
+                    assert_eq!(parse_7z_selection_id(&sel), Some(42));
+                    let manual = manual_selection::selection_id(&c, &game, &c.mirrors[0]).unwrap();
+                    assert_eq!(
+                        resolve_7z(sources.registry(), &game, &manual)
+                            .unwrap()
+                            .download_url,
+                        urls[0]
+                    );
+                    resolve_7z(sources.registry(), &game, &sel)
+                }
+                _ => resolve_exe(sources.registry(), &game, &sel),
             };
             assert_eq!(
                 res.as_ref()

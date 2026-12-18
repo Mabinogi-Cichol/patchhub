@@ -300,7 +300,7 @@ fn validate_detail(
     if detail
         .reported_format
         .as_deref()
-        .is_some_and(|r| !matches!(r, "unknown" | "zip" | "exe" | "web"))
+        .is_some_and(|r| !matches!(r, "unknown" | "zip" | "7z" | "exe" | "web"))
     {
         return Err(invalid("invalid_reported_format"));
     }

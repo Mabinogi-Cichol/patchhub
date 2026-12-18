@@ -310,6 +310,8 @@ pub enum Capability {
 #[serde(rename_all = "snake_case")]
 pub enum ArtifactFormat {
     Zip,
+    #[serde(rename = "7z")]
+    SevenZip,
     Exe,
     Web,
     Unknown,

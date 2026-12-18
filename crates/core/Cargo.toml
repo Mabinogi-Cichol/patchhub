@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+sevenz-rust2 = { version = "0.23", default-features = false, features = ["ppmd"] }
 lzma-rust2 = { version = "0.21", default-features = false, features = ["std"] }
 quick-xml = "0.38"
 memmap2 = "0.9"
@@ -39,6 +40,7 @@ winreg = "0.56"
 libc = "0.2"
 
 [dev-dependencies]
+sevenz-rust2 = { version = "0.23", default-features = false, features = ["compress", "aes256"] }
 tempfile.workspace = true
 
 [build-dependencies]

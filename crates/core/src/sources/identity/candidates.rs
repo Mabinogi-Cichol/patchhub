@@ -1,6 +1,6 @@
 use super::text::{
-    base_from_clean, date, find_ci, game_title, language, percent_decode, variant, versions,
-    word_bounded_ci,
+    base_from_clean, date, find_ci, format, game_title, language, percent_decode, variant,
+    versions, word_bounded_ci,
 };
 use crate::sources::{canonical, invalid, model::*, validate, Result};
 use std::collections::{HashMap, HashSet};
@@ -185,15 +185,18 @@ pub(crate) fn detail_candidates(
     let all_versions = versions(text);
 
     let mut groups: Vec<(GroupKey, Vec<Mirror>)> = Vec::new();
-    for mirror in &detail.mirrors {
+    for mut mirror in detail.mirrors.iter().cloned() {
+        if mirror.format == "web" && format(&mirror.url) == "7z" {
+            mirror.format = "7z".into();
+        }
         let key = if single_download_group {
             GroupKey::default()
         } else {
-            mirror_key(mirror)
+            mirror_key(&mirror)
         };
         match groups.iter().position(|e| e.0 == key) {
-            Some(pos) => groups[pos].1.push(mirror.clone()),
-            None => groups.push((key, vec![mirror.clone()])),
+            Some(pos) => groups[pos].1.push(mirror),
+            None => groups.push((key, vec![mirror])),
         }
     }
     let versioned_count = groups
@@ -341,7 +344,7 @@ pub(crate) fn detail_candidates(
 fn mirror_key(mirror: &Mirror) -> GroupKey {
     let decoded = percent_decode(&mirror.url);
     let languages = language(&decoded);
-    let filename = if mirror.format == "zip" || mirror.format == "exe" {
+    let filename = if matches!(mirror.format.as_str(), "zip" | "7z" | "exe") {
         let base = url::Url::parse(&mirror.url)
             .ok()
             .and_then(|u| u.path_segments()?.next_back().map(str::to_owned))
@@ -351,7 +354,11 @@ fn mirror_key(mirror: &Mirror) -> GroupKey {
         None
     };
     let version = filename.as_deref().filter(|f| !f.is_empty()).and_then(|f| {
-        let found = versions(f);
+        let name = f
+            .rsplit_once('.')
+            .filter(|(_, extension)| mirror.format == "7z" && extension.eq_ignore_ascii_case("7z"))
+            .map_or(f, |(stem, _)| stem);
+        let found = versions(name);
         (found.len() == 1).then(|| found[0].clone())
     });
     GroupKey {
@@ -377,6 +384,7 @@ fn observed_format(entries: &[Mirror]) -> &str {
 fn parse_format(v: &str) -> ArtifactFormat {
     match v {
         "zip" => ArtifactFormat::Zip,
+        "7z" => ArtifactFormat::SevenZip,
         "exe" => ArtifactFormat::Exe,
         "web" => ArtifactFormat::Web,
         "mixed" => ArtifactFormat::Mixed,
@@ -459,7 +467,7 @@ pub fn validate_candidate(c: &SourceCandidate, rule: &SourceRule) -> Result<()> 
         validate::navigation_url(u).map_err(|_| invalid("invalid_discovery_url"))?;
     }
     for m in &c.mirrors {
-        if !matches!(m.format.as_str(), "zip" | "exe" | "web" | "unknown") {
+        if !matches!(m.format.as_str(), "zip" | "7z" | "exe" | "web" | "unknown") {
             return Err(invalid("invalid_discovery_mirror"));
         }
         validate::navigation_url(&m.url).map_err(|_| invalid("invalid_discovery_url"))?;

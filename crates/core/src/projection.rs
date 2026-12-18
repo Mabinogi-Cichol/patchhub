@@ -121,6 +121,7 @@ pub struct LinkCapability {
 #[derive(Debug, Clone)]
 pub struct HostCapabilities {
     pub zip: LinkCapability,
+    pub seven_zip: LinkCapability,
     pub exe: LinkCapability,
 }
 impl Default for HostCapabilities {
@@ -131,6 +132,7 @@ impl Default for HostCapabilities {
         };
         Self {
             zip: available.clone(),
+            seven_zip: available.clone(),
             exe: available,
         }
     }
@@ -221,6 +223,7 @@ pub struct InstanceProjection {
 #[derive(Debug, Clone)]
 pub enum PreviewTarget {
     PublisherZipSelection(String),
+    Publisher7zSelection(String),
     PublisherExeSelection(String),
 }
 #[derive(Debug, Clone)]
@@ -399,6 +402,11 @@ fn project_instance_impl(
         for candidate in &candidates {
             let (automatic, kind) = if candidate.mirrors.iter().any(|m| m.format == "zip") {
                 (installer::zip_selection_id(candidate), MirrorKind::Zip)
+            } else if candidate.mirrors.iter().any(|m| m.format == "7z") {
+                (
+                    installer::sevenz_selection_id(candidate),
+                    MirrorKind::SevenZip,
+                )
             } else {
                 (
                     installer::exe_resolve::exe_selection_id(candidate),
@@ -416,7 +424,7 @@ fn project_instance_impl(
             let archive_count = candidate
                 .mirrors
                 .iter()
-                .filter(|m| matches!(m.format.as_str(), "zip" | "exe"))
+                .filter(|m| MirrorKind::from_format(&m.format).is_some())
                 .count();
             if !usable || archive_count > 1 {
                 choices.extend(
@@ -440,24 +448,17 @@ fn project_instance_impl(
             {
                 continue;
             }
-            let has_zip = selection_id.starts_with("zip-");
+            let (format, _) = selection_id
+                .split_once('-')
+                .expect("generated selection id");
+            let kind = MirrorKind::from_format(format).expect("generated selection format");
             let mut blockers =
                 installer::resolve::source_admission_blockers(registry, candidate, game.appid);
             // Resolve the exact selection, including URL and mirror ambiguity.
             // Admission alone does not prove a usable automatic input.
             let resolved = if manual {
-                installer::manual_selection::resolve(
-                    registry,
-                    &query,
-                    &selection_id,
-                    if has_zip { "zip" } else { "exe" },
-                )
+                installer::manual_selection::resolve(registry, &query, &selection_id, kind.format())
             } else {
-                let kind = if has_zip {
-                    MirrorKind::Zip
-                } else {
-                    MirrorKind::Exe
-                };
                 installer::resolve::resolve_selection(registry, &query, &selection_id, kind)
             };
             let mut automatic = instance_blockers.clone();
@@ -478,10 +479,10 @@ fn project_instance_impl(
                 .as_ref()
                 .and_then(|url| candidate.mirrors.iter().find(|m| &m.url == url))
                 .and_then(|m| m.label.clone());
-            let link = if has_zip {
-                &inputs.capabilities.zip
-            } else {
-                &inputs.capabilities.exe
+            let (link, support_level) = match kind {
+                MirrorKind::Zip => (&inputs.capabilities.zip, SupportLevel::PublisherZip),
+                MirrorKind::SevenZip => (&inputs.capabilities.seven_zip, SupportLevel::Publisher7z),
+                MirrorKind::Exe => (&inputs.capabilities.exe, SupportLevel::PublisherExe),
             };
             let capability = capability_blockers(link);
             blockers.extend(capability.iter().map(|b| {
@@ -503,11 +504,7 @@ fn project_instance_impl(
                 selection_id: Some(selection_id),
                 name: candidate.patch_title.clone(),
                 source_page: candidate.source_page.clone(),
-                support_level: if has_zip {
-                    SupportLevel::PublisherZip
-                } else {
-                    SupportLevel::PublisherExe
-                },
+                support_level,
                 actions,
                 compatibility: if manual {
                     "manual_selection_required"
@@ -669,8 +666,20 @@ pub fn preview(
         diagnostics: diagnostics(inputs),
     };
     match request.target {
-        PreviewTarget::PublisherZipSelection(id) => {
-            if installer::resolve::parse_zip_selection_id(&id).is_none() {
+        target @ (PreviewTarget::PublisherZipSelection(_)
+        | PreviewTarget::Publisher7zSelection(_)) => {
+            let (id, appid, kind) = match target {
+                PreviewTarget::PublisherZipSelection(id) => {
+                    let appid = installer::parse_zip_selection_id(&id);
+                    (id, appid, MirrorKind::Zip)
+                }
+                PreviewTarget::Publisher7zSelection(id) => {
+                    let appid = installer::parse_7z_selection_id(&id);
+                    (id, appid, MirrorKind::SevenZip)
+                }
+                _ => unreachable!(),
+            };
+            if appid.is_none() {
                 return Err(DomainError::code("invalid_selection_id"));
             }
             report.selection_id = Some(id.clone());
@@ -678,8 +687,12 @@ pub fn preview(
                 report.blockers.push("selection_not_found".into());
                 return Ok(report);
             };
-            match installer::resolve_zip(snapshot.registry(), &sources::GameQuery::from(game), &id)
-            {
+            match installer::resolve::resolve_selection(
+                snapshot.registry(),
+                &sources::GameQuery::from(game),
+                &id,
+                kind,
+            ) {
                 Ok(selection) => {
                     report.release_id = Some(selection.release_id.clone());
                     if let Some(plan) = latest_plan(inputs, game, &selection.release_id, Some(&id))

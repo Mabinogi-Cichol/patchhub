@@ -688,7 +688,7 @@ fn validate_job(job: &Job, id: &str) -> io::Result<()> {
     let mut names = HashSet::new();
     for change in &p.changes {
         if job.transaction.direct {
-            crate::installer::zip_recipe::relative(&change.path)?;
+            crate::installer::archive_recipe::relative(&change.path)?;
         } else {
             relative(&change.path)?;
         }
@@ -883,7 +883,7 @@ pub(crate) fn begin_direct_at(
     let mut targets = Vec::with_capacity(files.len());
     let mut disk = 0u64;
     for (path, size) in files {
-        crate::installer::zip_recipe::relative(path)?;
+        crate::installer::archive_recipe::relative(path)?;
         let dest = install.install_path.join(path);
         safe_path(&dest)?;
         disk = disk

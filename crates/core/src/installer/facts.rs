@@ -1,5 +1,5 @@
 //! Input file digests with cancellation and file-identity verification.
-use super::zip_recipe::no_links;
+use super::archive_recipe::no_links;
 use super::{invalid, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
