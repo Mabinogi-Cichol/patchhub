@@ -97,8 +97,8 @@ Lua 文件须返回一个表，宿主按名称调用其中的入口函数。每�
 ### `SourceDetail`、`identities` 与校验红线
 
 - **`SourceDetail`**：`{title, page, steam_ids?, aliases?, mirrors?, single_download_group?, text?, languages?, published_at?, body_links?, reported_format?, upstream_page?}`
-  - `mirrors` 每项格式为 `{url, label?}`，宿主会依据 URL 自动判定压缩包（`zip`）、可执行程序（`exe`）或网页；同一补丁的多个分流地址若属于同一组，可设置 `single_download_group = true` 合并在同一个补丁候选中。
-  - `reported_format` 若指定，必须为 `"unknown"`、`"zip"`、`"exe"`、`"web"` 之一。
+  - `mirrors` 每项格式为 `{url, label?}`，宿主会依据 URL 自动判定压缩包（`zip`、`7z`）、可执行程序（`exe`）或网页（`web`）；同一补丁的多个分流地址若属于同一组，可设置 `single_download_group = true` 合并在同一个补丁候选中。
+  - `reported_format` 若指定，必须为 `"unknown"`、`"zip"`、`"7z"`、`"exe"`、`"web"` 之一。
   - `published_at` 若指定，必须为 `"YYYY-MM-DD"`、`"YYYY/M/D"` 或 `"COMING SOON"`（建议通过 `ctx.date` 或 `ctx.normalize_date` 生成）。
   - `body_links` 为页面正文相关的补充链接字符串数组；`upstream_page` 为上游原发布页（须通过通用导航 URL 检查）。
 - **`discover` 中的 `identities`**：可选数组，每项 `{appid, page, aliases?}`，仅在网页上存在明确的 Steam 链接/ID 证据时输出（用于向身份核验层补充证据）。
