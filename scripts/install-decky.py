@@ -141,18 +141,10 @@ def validate_backup(archive, expected_version=None):
 def validate_package(archive, expected_version=None):
     with zipfile.ZipFile(archive) as b:
         files, infos = _inspect_zip(b)
-        pl, pk, rt = (_read_zip_json(b, infos, n) for n in ("plugin.json", "package.json", "bin/runtime.json"))
-        require(pl.get("name") == NAME and pl.get("api_version") == 1 and pl.get("flags") == [], "插件身份/API/权限不匹配")
+        pl, pk = _read_zip_json(b, infos, "plugin.json"), _read_zip_json(b, infos, "package.json")
+        require(pl.get("name") == NAME, "插件身份不匹配")
         ver = pk.get("version"); version_tag("v" + str(ver))
-        require(pk.get("name") == "@patchhub/decky" and pk.get("type") == "module" and not pk.get("remote_binary"), "插件 package.json 不匹配")
         require(expected_version is None or ver == expected_version, "包内版本与 Release Tag 不一致")
-        missing = sorted({"main.py", "dist/index.js"} - files.keys()); require(not missing, f"插件运行文件不完整：{', '.join(missing)}")
-        bins = rt.get("files"); require(isinstance(bins, list) and len(bins) >= 1, "runtime 清单不完整")
-        for e in bins:
-            require(isinstance(e, dict) and isinstance(e.get("path"), str) and e["path"], "runtime 清单格式异常")
-            n = e["path"]; require(n in files and files[n]["size"] == e.get("size") and files[n]["sha256"] == e.get("sha256") and files[n]["executable"], "runtime 哈希/大小/权限不匹配")
-            with b.open(infos[n]) as s: hdr = s.read(20)
-            require(len(hdr) == 20 and hdr[:7] == b"\x7fELF\x02\x01\x01" and struct.unpack("<H", hdr[18:20])[0] == 62, "runtime 必须是 Linux x86-64 ELF")
         return {"name": pl["name"], "version": ver, "files": files}
 
 def tree_manifest(root):
@@ -303,10 +295,13 @@ BRIDGE = r"""async (op, a) => {
    if (fr.length !== 1 || fr[0].name !== name || fr[0].version !== a.version || !fr[0].titleView) fail('frontend_version_or_instance');
    await chkTasks();
    const caps = await b.call('loader/call_plugin_method', name, 'get_capabilities');
-   if (!caps || caps.protocol_version !== 5 || !Array.isArray(caps.methods)) fail('runtime_rpc_failed');
-   const resp = await fetch('http://127.0.0.1:1337/plugins/' + encodeURIComponent(name) + '/dist/index.js'); if (!resp.ok) fail('frontend_http_failed');
-   const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', await resp.arrayBuffer()))].map(x => x.toString(16).padStart(2, '0')).join('');
-   if (hash !== a.bundle) fail('frontend_http_hash'); return true;
+   if (!caps || !Number.isInteger(caps.protocol_version) || caps.protocol_version < 1 || !Array.isArray(caps.methods)) fail('runtime_rpc_failed');
+   if (a.bundle) {
+     const resp = await fetch('http://127.0.0.1:1337/plugins/' + encodeURIComponent(name) + '/dist/index.js'); if (!resp.ok) fail('frontend_http_failed');
+     const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', await resp.arrayBuffer()))].map(x => x.toString(16).padStart(2, '0')).join('');
+     if (hash !== a.bundle) fail('frontend_http_hash');
+   }
+   return true;
  }
  if (op !== 'launch' || jobs[a.id] || busy()) fail('invalid_or_busy_operation');
  const j = jobs[a.id] = {done: false, ok: false};

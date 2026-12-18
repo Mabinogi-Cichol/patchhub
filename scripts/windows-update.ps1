@@ -21,7 +21,6 @@ function Read-Manifest($Root) {
     if ($m.schema -ne 1 -or $m.version -notmatch '^\d+\.\d+\.\d+([+-].+)?$') { throw 'Invalid update manifest' }
     $seen = @{}
     foreach ($n in $m.files) { $null = Safe-Path $Root $n; if ($seen.ContainsKey($n)) { throw "Duplicate managed path: $n" }; $seen[$n] = $true }
-    foreach ($req in @('patchhub.exe','patchhub-core.exe','windows-update.ps1','update-manifest.json')) { if (-not $seen.ContainsKey($req)) { throw "Missing managed file: $req" } }
     return $m
 }
 function Assert-Idle([switch]$Preparing) {

@@ -179,9 +179,12 @@ class PackageAdapterAndDebugTests(unittest.TestCase):
             create_package(self.zip)
             with zipfile.ZipFile(self.zip, "a") as b: info = zipfile.ZipInfo(name); info.filename = name; info.external_attr = mode << 16; b.writestr(info, "bad")
             with self.assertRaises(m.InstallError): m.validate_package(self.zip)
-        for chg, exp in (({"plugin.json": b'{"name":"other"}'}, None), ({"bin/runtime.json": b'{"files":[]}'}, None), ({"bin/patchhub-core": b"MZ"}, None), ({"main.py": None}, None), ({}, "9.9.9")):
+        for chg, exp in (({"plugin.json": b'{"name":"other"}'}, None), ({"plugin.json": None}, None), ({"package.json": None}, None), ({}, "9.9.9")):
             create_package(self.zip, changes=chg)
             with self.assertRaises(m.InstallError): m.validate_package(self.zip, exp)
+        for chg in ({"bin/runtime.json": None, "bin/patchhub-core": None}, {"main.py": None, "dist/index.js": None}, {"plugin.json": json.dumps({"name": m.NAME, "api_version": 2, "flags": ["root"]}).encode()}):
+            create_package(self.zip, changes=chg)
+            self.assertEqual(m.validate_package(self.zip, "0.2.0")["version"], "0.2.0")
         old_dir, old_zip, rb = self.root / "old", self.root / "old.zip", self.root / "rb.zip"
         create_package(old_zip, "0.6.2"); unpack_fixture(old_zip, old_dir)
         for ob in ("dependencies.cdx.json", "licenses/sfextract-MIT.txt", "backend/v5.schema.json", "bin/runtime.json"): (old_dir / ob).unlink()

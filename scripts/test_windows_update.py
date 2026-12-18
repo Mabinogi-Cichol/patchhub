@@ -93,6 +93,14 @@ class Probe{static int Main(string[] args){
         u = self.run_ps('-Mode', 'Uninstall', '-Target', str(self.target))
         self.assertEqual((u.returncode, [p.name for p in self.target.iterdir()]), (0, ['user.txt']))
 
+    def test_update_allows_new_bundle_layout_changes(self):
+        (self.bundle / 'patchhub-core.exe').unlink()
+        res = self.apply()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertFalse((self.target / 'patchhub-core.exe').exists())
+        self.assertTrue((self.target / 'added.dll').exists())
+        self.assertEqual((self.target / 'user.txt').read_text(), 'preserve')
+
     def test_failure_modes_and_interrupted_recovery(self):
         marker = self.target / '.patchhub-update.json'
         saved = {'target': str(self.target), 'work': str(self.root / 'other-work')}

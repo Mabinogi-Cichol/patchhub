@@ -109,6 +109,13 @@ test('busy lock, settings restore, probe versions, runtime verify, guard and rel
 
   const e4 = environment(), hash = Buffer.from(await webcrypto.subtle.digest('SHA-256', new Uint8Array([1, 2, 3]))).toString('hex');
   assert.equal(await e4.run('runtime', { present: true, version: '0.2.0', disabled: false, bundle: hash }), true);
+  assert.equal(await e4.run('runtime', { present: true, version: '0.2.0', disabled: false, bundle: null }), true);
+  const d4 = e4.backend.dispatch.bind(e4.backend);
+  e4.backend.dispatch = async (r, ...a) => r === 'loader/call_plugin_method' && a[1] === 'get_capabilities' ? { protocol_version: 6, methods: ['scan'] } : d4(r, ...a);
+  assert.equal(await e4.run('runtime', { present: true, version: '0.2.0', disabled: false, bundle: hash }), true);
+  e4.backend.dispatch = async (r, ...a) => r === 'loader/call_plugin_method' && a[1] === 'get_capabilities' ? { protocol_version: 0, methods: [] } : d4(r, ...a);
+  await assert.rejects(e4.run('runtime', { present: true, version: '0.2.0', disabled: false, bundle: hash }), /runtime_rpc_failed/);
+  e4.backend.dispatch = d4;
   await assert.rejects(e4.run('runtime', { present: true, version: '0.2.0', disabled: false, bundle: '0'.repeat(64) }), /http_hash/);
 
   const e5 = environment(), prev5 = e5.backend.call;
