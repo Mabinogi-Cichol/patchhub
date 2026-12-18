@@ -384,5 +384,5 @@ return {
 ## 内置脚本与源码参考
 
 - [仓库默认内置配置](../crates/core/resources/sources.json)
-- 内置来源完整实现：[Shiravune](../crates/core/resources/source-scripts/patchmoe.lua)、[Kagura 国内](../crates/core/resources/source-scripts/kagura-cn.lua)、[Kagura 海外](../crates/core/resources/source-scripts/kagura-en.lua)、[YOZAKURA](../crates/core/resources/source-scripts/yozakura.lua)、[HGamer 补查源](../crates/core/resources/source-scripts/hgamer.lua)
+- 内置来源完整实现：[Shiravune](../crates/core/resources/source-scripts/patchmoe.lua)、[Kagura 国内](../crates/core/resources/source-scripts/kagura-cn.lua)、[Kagura 海外](../crates/core/resources/source-scripts/kagura-en.lua)、[YOZAKURA](../crates/core/resources/source-scripts/yozakura.lua)、[HIKARI PULSE](../crates/core/resources/source-scripts/hikari-pulse.lua)、[HGamer 补查源](../crates/core/resources/source-scripts/hgamer.lua)
 - [AI 提示词模板](../crates/core/resources/ai-source-prompt.md) 与 [Lua 宿主运行时](../crates/core/src/sources/adapters/script.rs)
