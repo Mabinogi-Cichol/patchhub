@@ -5,7 +5,8 @@
     "kagura_wordpress": "kagura-cn.lua",
     "kagura_woocommerce": "kagura-en.lua",
     "yozakura_wordpress": "yozakura.lua",
-    "hgamer_html": "hgamer.lua"
+    "hgamer_html": "hgamer.lua",
+    "hikari_pulse": "hikari-pulse.lua"
   },
   "sources": [
     {
@@ -26,6 +27,11 @@
     {
       "id": "yozakura",
       "adapter": "yozakura_wordpress",
+      "enabled": true
+    },
+    {
+      "id": "hikari-pulse",
+      "adapter": "hikari_pulse",
       "enabled": true
     },
     {
