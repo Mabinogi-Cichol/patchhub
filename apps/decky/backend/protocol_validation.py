@@ -72,10 +72,10 @@ def validate_capabilities(caps):
             or any(type(srcs.get(k)) is not int or srcs[k] != v for k, v in generated.SOURCE_VERSIONS.items())):
         raise ValueError("installer_schema_unsupported")
     links = inst.get("links")
-    if (srcs.get("methods") != list(generated.SOURCE_METHODS) or inst.get("formats") != {"zip": "supported", "exe": "supported"}
-            or inst.get("strategies") != ["publisher_zip", "publisher_exe"] or not isinstance(links, dict)):
+    if (srcs.get("methods") != list(generated.SOURCE_METHODS) or inst.get("formats") != {"zip": "supported", "7z": "supported", "exe": "supported"}
+            or inst.get("strategies") != ["publisher_zip", "publisher_7z", "publisher_exe"] or not isinstance(links, dict)):
         raise ValueError("capability_mismatch")
-    for fmt in ("zip", "exe"):
+    for fmt in ("zip", "7z", "exe"):
         lk = links.get(fmt)
         if not isinstance(lk, dict) or type(lk.get("available")) is not bool or not isinstance(lk.get("blockers"), list) or lk["available"] != (not lk["blockers"]):
             raise ValueError("capability_mismatch")

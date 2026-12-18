@@ -245,6 +245,11 @@ export function reason(code: string): string {
     ,download_cancelled: "已取消获取或校验，没有执行安装。"
     ,download_http_error: "下载服务返回错误，请稍后重试。"
     ,download_network_error: "补丁下载网络连接失败，请检查网络后重试。"
+    ,invalid_7z: "7Z 压缩包无效或已损坏。"
+    ,sevenz_encrypted_unsupported: "暂不支持加密的 7Z 压缩包。"
+    ,sevenz_link_or_special_file: "7Z 压缩包包含链接或特殊文件，无法安全安装。"
+    ,sevenz_member_size_mismatch: "7Z 压缩包内文件大小不匹配，未完成安装。"
+    ,download_not_7z: "下载内容不是有效 7Z，未执行安装。"
     ,download_not_zip: "下载内容不是有效 ZIP，未执行安装。"
      ,app_update_cancelled: "已停止当前操作，正在更新应用。"
      ,task_cancelled: "已取消安装，未提交更改。"
@@ -293,7 +298,7 @@ export function workflowState(value: string): string {
   const labels: Record<string, string> = {
     manual_selection_required: "按所选下载项安装",
     discover_only: "查看补丁来源", manual_download: "手动下载导入", managed_zip: "审核 ZIP 安装", unsupported: "暂不支持",
-    publisher_zip: "ZIP · 默认解压至游戏根目录", publisher_exe: "EXE · 解压至游戏根目录", publisher_default: "按根目录生成计划，效果待验证",
+    publisher_zip: "ZIP · 默认解压至游戏根目录", publisher_7z: "7Z · 默认解压至游戏根目录", publisher_exe: "EXE · 解压至游戏根目录", publisher_default: "按根目录生成计划，效果待验证",
     archive_extraction: "解压覆盖到目标目录", signed: "已验证签名", unsigned_development: "未签名开发目录",
     planned: "已生成计划", backing_up: "正在备份", backed_up: "备份完成", applying: "正在写入", committed: "安装完成",
     failed: "安装未完成",

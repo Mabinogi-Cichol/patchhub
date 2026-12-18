@@ -1,9 +1,20 @@
 import os, tempfile, unittest
 from pathlib import Path
 from unittest.mock import patch
-from state_host import prepare_host_state
+from state_host import prepare_host_state, clean_orphan_uploads
 
 class HostStateTests(unittest.TestCase):
+    def test_cleans_7z_uploads_only_for_valid_ids(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); uploads = root / "host-v3/remote-uploads"; uploads.mkdir(parents=True)
+            archive = uploads / "01234567-89ab-4cde-8fab-0123456789ab.7z"
+            unrelated = uploads / "not-a-uuid.7z"
+            archive.touch(); unrelated.touch()
+            with patch("state_host.Path.glob", return_value=[]):
+                self.assertTrue(clean_orphan_uploads(root))
+            self.assertFalse(archive.exists())
+            self.assertTrue(unrelated.exists())
+
     def test_idempotent_and_validation(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp); root = home / ".local/share/patchhub"; host = prepare_host_state(root, home)

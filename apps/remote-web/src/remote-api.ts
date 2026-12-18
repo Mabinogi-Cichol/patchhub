@@ -22,7 +22,7 @@ export type TaskSnapshot<Progress, Result> = {
 type Method = 'GET' | 'POST' | 'PUT' | 'DELETE'
 type PatchUpload = {
   gameId: string
-  format: 'exe' | 'zip'
+  format: 'exe' | 'zip' | '7z'
   file: File
   submissionId: string
 }

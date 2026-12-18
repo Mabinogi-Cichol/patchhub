@@ -338,8 +338,8 @@ test('the production package works under a nonce CSP on desktop and phone', asyn
     assert.equal(await page.locator('.game').count(), 2)
     await card.click()
     const patch = {
-      name: 'game.ZIP',
-      mimeType: 'application/zip',
+      name: 'game.7Z',
+      mimeType: 'application/x-7z-compressed',
       buffer: Buffer.from('sample archive'),
     }
     await drawer.locator('input[type=file]').setInputFiles(patch)
@@ -347,11 +347,11 @@ test('the production package works under a nonce CSP on desktop and phone', asyn
     await drawer.waitFor({ state: 'hidden' })
     assert.equal(await taskEntry.count(), 0)
     await card.click()
-    await drawer.getByText('game.ZIP', { exact: true }).waitFor()
+    await drawer.getByText('game.7Z', { exact: true }).waitFor()
     await closeDrawer.click()
     await drawer.waitFor({ state: 'hidden' })
     await otherCard.click()
-    assert.equal(await drawer.getByText('game.ZIP', { exact: true }).count(), 0)
+    assert.equal(await drawer.getByText('game.7Z', { exact: true }).count(), 0)
     await closeDrawer.click()
     await drawer.waitFor({ state: 'hidden' })
     await card.click()
@@ -416,7 +416,7 @@ test('the production package works under a nonce CSP on desktop and phone', asyn
       getComputedStyle(el).color.match(/\d+/g).map(Number),
     )
     assert(successColors[1] > Math.max(successColors[0], successColors[2]))
-    await drawer.getByText('game.ZIP', { exact: true }).waitFor()
+    await drawer.getByText('game.7Z', { exact: true }).waitFor()
     await drawer.getByRole('button', { name: '返回海报墙', exact: true }).waitFor()
     assert.equal(await drawer.locator('input[type=file]').count(), 0)
     assert.equal(await drawer.getByText('将覆盖同名文件', { exact: true }).count(), 0)
@@ -434,7 +434,7 @@ test('the production package works under a nonce CSP on desktop and phone', asyn
     assert.equal(uploads.length, 1)
     assert.equal(uploads[0].content, 'sample archive')
     assert.equal(uploads[0].headers['content-type'], 'application/octet-stream')
-    assert.equal(uploads[0].headers['x-patch-format'], 'zip')
+    assert.equal(uploads[0].headers['x-patch-format'], '7z')
     assert.match(uploads[0].headers['x-submission-id'], /^[0-9a-f-]{36}$/)
 
     await page.setViewportSize({ width: 375, height: 820 })

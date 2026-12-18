@@ -34,6 +34,14 @@ class GeneratedContractTests(unittest.TestCase):
                     else:
                         validate(case)
 
+    def test_7z_capabilities_required(self):
+        for field in ("formats", "links", "strategies"):
+            caps = response("get_capabilities")["result"]
+            if field == "strategies": caps["installer"][field].remove("publisher_7z")
+            else: del caps["installer"][field]["7z"]
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "capability_mismatch"):
+                validate_capabilities(caps)
+
     def test_startup_versions_sequences_raw_json_and_utf8_ids(self):
         for group, key, value, code in (("protocol_version", None, 5.0, "unsupported_protocol"),
                                         ("contracts", "outcome_version", True, "capability_mismatch"),

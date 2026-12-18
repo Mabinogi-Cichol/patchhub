@@ -8,7 +8,7 @@ export type RemoteGame = {
   name: string
   library?: string
 }
-type PatchFormat = 'exe' | 'zip'
+type PatchFormat = 'exe' | 'zip' | '7z'
 type Installation = {
   submission_id: string
   game: RemoteGame
@@ -314,7 +314,7 @@ export function useInstallation(api: RemoteApi, onCompleted: () => void) {
   function submit() {
     const game = selected.value,
       chosen = file.value,
-      format = chosen?.name.match(/\.(exe|zip)$/i)?.[1].toLowerCase() as PatchFormat | undefined
+      format = chosen?.name.match(/\.(exe|zip|7z)$/i)?.[1].toLowerCase() as PatchFormat | undefined
     if (!game || !chosen || !format || busy.value) return
     window.clearTimeout(timer)
     const current = ++generation,

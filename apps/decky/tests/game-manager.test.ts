@@ -202,6 +202,7 @@ test("patch selectors, manual URL, details fold, EXE preview guard and unavailab
   item3.patches = [
     patch({ release_id: "first", candidate_id: "candidate-1", selection_id: "exe-selection-one-1", support_level: "publisher_exe", download_url: "https://a.example.test/p.exe" }),
     patch({ release_id: "first", candidate_id: "candidate-1", selection_id: "zip-selection-two-1", support_level: "publisher_zip", download_url: "https://b.example.test/p.zip" }),
+    patch({ release_id: "first", candidate_id: "candidate-1", selection_id: "7z-selection-three-1", support_level: "publisher_7z", download_url: "https://c.example.test/p.7z" }),
     patch({ release_id: "signed" }),
   ];
   const p3 = mount(item3);
@@ -213,4 +214,8 @@ test("patch selectors, manual URL, details fold, EXE preview guard and unavailab
   mirrors.onChange({ data: "zip-selection-two-1" }); p3.render();
   p3.button("查看文件变更（只读）").onClick(); await p3.settle();
   assert.equal(p3.methods.filter(m => m === "preview").length, 1);
+  mirrors.onChange({ data: "7z-selection-three-1" });
+  assert.match(p3.render(), /7Z · 默认解压至游戏根目录/);
+  p3.button("查看文件变更（只读）").onClick(); await p3.settle();
+  assert.equal(p3.methods.filter(m => m === "preview").length, 2);
 });

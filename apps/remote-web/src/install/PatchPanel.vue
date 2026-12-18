@@ -7,7 +7,7 @@ const props = defineProps<{
   game: RemoteGame
   poster?: string
   file?: File
-  submittedFormat?: 'exe' | 'zip'
+  submittedFormat?: 'exe' | 'zip' | '7z'
   status?: InstallationStatus
   busy: boolean
 }>()
@@ -25,12 +25,12 @@ const actionLabels: Record<StatusAction, string> = {
   return: '返回海报墙',
 }
 const valid = computed(
-  () => !!props.file && /\.(exe|zip)$/i.test(props.file.name),
+  () => !!props.file && /\.(exe|zip|7z)$/i.test(props.file.name),
 )
 const fileInput = ref<HTMLInputElement>()
 const fileLabel = computed(() => {
   if (props.file) return props.file.name
-  if (!props.status) return 'EXE 或 ZIP'
+  if (!props.status) return 'EXE、ZIP 或 7Z'
   return props.submittedFormat
     ? `${props.submittedFormat.toUpperCase()} 补丁`
     : '已提交补丁'
@@ -62,14 +62,14 @@ function choose(event: Event) {
             <small v-else-if="!status" class="muted">从当前设备上传</small>
           </span>
           <template v-if="!status">
-            <input ref="fileInput" hidden type="file" accept=".exe,.zip" @change="choose" />
+            <input ref="fileInput" hidden type="file" accept=".exe,.zip,.7z" @change="choose" />
             <button type="button" class="btn compact" @click="fileInput?.click()">{{ file ? '更换' : '选择文件' }}</button>
           </template>
         </div>
       </div>
       <template v-if="!status">
         <div v-if="file && !valid" class="status bad" role="alert">
-          <RemoteIcon name="alert" /><div><strong>请选择 EXE 或 ZIP 文件。</strong></div>
+          <RemoteIcon name="alert" /><div><strong>请选择 EXE、ZIP 或 7Z 文件。</strong></div>
         </div>
         <div class="status warn">
           <RemoteIcon name="alert" />

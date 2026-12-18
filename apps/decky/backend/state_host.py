@@ -41,7 +41,7 @@ def clean_orphan_uploads(state_dir):
     with os.scandir(directory) as entries:
         for e in entries:
             name, _, suffix = e.name.rpartition(".")
-            if suffix not in ("partial", "exe", "zip") or not e.is_file(follow_symlinks=False): continue
+            if suffix not in ("partial", "exe", "zip", "7z") or not e.is_file(follow_symlinks=False): continue
             try: valid = str(uuid.UUID(name, version=4)) == name
             except ValueError: valid = False
             if valid: leftovers.append(Path(e.path))

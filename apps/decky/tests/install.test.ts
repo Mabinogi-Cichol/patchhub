@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { installInput, manualDownloadInput, manualDownloadRequestKey, primaryActionBlockers, primaryInstallAction } from "../src/actions.ts";
-import { installationResult, installSummary, filterInstalls, type Install, type InstallerOutcome, type ActionBlockerCode, type Patch, type PatchActions, type SourceCandidate } from "@patchhub/ui";
+import { installationResult, installSummary, filterInstalls, reason, type Install, type InstallerOutcome, type ActionBlockerCode, type Patch, type PatchActions, type SourceCandidate } from "@patchhub/ui";
 
 const av = (available: boolean, blockers: { code: ActionBlockerCode; detail?: string }[] = []) => ({ available, blockers });
 const actions = (v: Partial<PatchActions> = {}): PatchActions => ({ automatic: av(false), reinstall: av(false), overwrite: av(false), primary: { operation: "overwrite", label: "install", input: "unavailable" }, ...v });
@@ -54,4 +54,10 @@ test("installationResult disposition, recovery and direct extraction warnings", 
   assert.match(installationResult({ disposition: "completed", direct: true, error: "history_save_failed: ro" } as InstallerOutcome), /文件已解压到目标目录.*提示.*history_save_failed/);
   const dirCancel = installationResult({ disposition: "cancelled", direct: true, cause: { code: "cancelled_incomplete" }, error: "cancelled_incomplete; history_save_failed" } as InstallerOutcome);
   assert.match(dirCancel, /已写入的文件未恢复/); assert.doesNotMatch(dirCancel, /安全取消/);
+});
+
+test("7z installation errors have Chinese messages", () => {
+  for (const code of ["invalid_7z", "sevenz_encrypted_unsupported", "sevenz_link_or_special_file", "sevenz_member_size_mismatch", "download_not_7z"]) {
+    assert.match(reason(code), /7Z/);
+  }
 });
