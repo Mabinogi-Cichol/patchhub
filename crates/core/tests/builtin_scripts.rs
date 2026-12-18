@@ -46,13 +46,24 @@ fn bundled_readonly_and_empty_registry_recovery() {
     );
     assert_eq!(fs::read(&settings).unwrap(), before);
 
+    let sources_json: serde_json::Value =
+        serde_json::from_str(include_str!("../resources/sources.json")).unwrap();
+    let expected_ids: Vec<&str> = sources_json["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["id"].as_str().unwrap())
+        .collect();
+    assert!(!expected_ids.is_empty());
+
     let bundled: Vec<_> = sources
         .registry()
         .rules()
         .iter()
         .map(|r| sources.get_script_source(&r.id).unwrap())
         .collect();
-    assert_eq!(bundled.len(), 5);
+    let bundled_ids: Vec<&str> = bundled.iter().map(|doc| doc.source_id.as_str()).collect();
+    assert_eq!(bundled_ids, expected_ids);
     drop(sources);
     let open =
         || Sources::open_with_rules(dir.path(), r#"{"schema_version":2,"sources":[]}"#).unwrap();
@@ -67,7 +78,7 @@ fn bundled_readonly_and_empty_registry_recovery() {
     }
     drop(empty);
     let empty = open();
-    assert_eq!(empty.registry().rules().len(), 5);
+    assert_eq!(empty.registry().rules().len(), expected_ids.len());
     for (doc, id) in &restored {
         let actual = empty.get_script_source(id).unwrap();
         assert_eq!(actual.code, doc.code);

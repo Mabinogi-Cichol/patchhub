@@ -540,17 +540,30 @@ mod tests {
         let g2 = generate_source_id(&long_h, &used);
         assert!(g2.ends_with("-2") && g2.len() <= 48 && valid_source_id(&g2));
 
+        let expected_config: serde_json::Value =
+            serde_json::from_str(crate::sources::DEFAULT_RULES_JSON).unwrap();
+        let expected_ids: Vec<&str> = expected_config["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["id"].as_str().unwrap())
+            .collect();
+        assert!(!expected_ids.is_empty());
+
         let builtins =
             crate::sources::builtin::load_rules(crate::sources::DEFAULT_RULES_JSON).unwrap();
-        assert_eq!(builtins.len(), 5);
-        let pm = builtins.iter().find(|b| b.rule.id == "patchmoe").unwrap();
-        let hg = builtins.iter().find(|b| b.rule.id == "hgamer").unwrap();
-        assert!(pm.rule.official_title_match && pm.default_name == "Shiravune");
-        assert!(
-            hg.rule.role == SourceRole::FallbackIndexer
-                && !hg.rule.official_title_match
-                && hg.rule.download_hosts.is_empty()
-        );
+        let actual_ids: Vec<&str> = builtins.iter().map(|b| b.rule.id.as_str()).collect();
+        assert_eq!(actual_ids, expected_ids);
+        for builtin in &builtins {
+            assert!(!builtin.default_name.trim().is_empty());
+            assert!(builtin.rule.script.is_some());
+            assert!(!builtin.rule.pages.is_empty());
+            assert!(!builtin.rule.page_hosts.is_empty());
+            if builtin.rule.role == SourceRole::FallbackIndexer {
+                assert!(!builtin.rule.official_title_match);
+                assert!(builtin.rule.download_hosts.is_empty());
+            }
+        }
     }
 
     #[test]

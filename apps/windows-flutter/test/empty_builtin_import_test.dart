@@ -46,6 +46,7 @@ void main() {
     final temp = tempTestDir('patchhub-empty-');
     final client = _emptyClient(emptyCore!, temp);
     final entries = _bundledEntries();
+    expect(entries, isNotEmpty);
     await tester.runAsync(() async => expect((await client.call('list_sources') as Map)['sources'], isEmpty));
 
     final importedIds = <String>{};
@@ -67,13 +68,14 @@ void main() {
     }
     final listed = (await tester.runAsync(() => client.call('list_sources')) as Map)['sources'] as List;
     expect(listed.map((s) => (s as Map)['id']).toSet(), importedIds);
-    expect(listed.length, 5);
+    expect(listed.length, entries.length);
   }, skip: !ready);
 
   test('restored sources refresh against the real sites and dual ids agree', () async {
     final temp = tempTestDir('patchhub-empty-live-');
     final client = _emptyClient(emptyCore!, temp);
     final entries = _bundledEntries();
+    expect(entries, isNotEmpty);
     Future<dynamic> runTask(String method, [Map<String, Object?> args = const {}]) async {
       final t = CoreTask.start(client, method, args);
       await t.done;
