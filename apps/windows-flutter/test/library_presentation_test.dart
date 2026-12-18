@@ -170,6 +170,7 @@ void main() {
     expect(languageLabel(null), '语言待确认');
     expect(formatLabel(makeCandidate(formatObserved: 'exe'), null), 'EXE');
     expect(formatLabel(null, makePatch(supportLevel: 'publisher_zip')), 'ZIP');
+    expect(formatLabel(null, makePatch(supportLevel: 'publisher_7z')), '7Z');
     expect(statusLabel('committed'), '安装完成');
 
     expect(displayGamePath(r'\\?\C:\Games\A'), r'C:\Games\A');

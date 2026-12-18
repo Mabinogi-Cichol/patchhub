@@ -330,14 +330,14 @@ class _PatchManagementPageState extends State<PatchManagementPage> {
           )
         else ...[
           const Text('未找到下载链接'),
-          const Text('可打开来源网页，复制 ZIP 或 EXE 下载直链后在下方安装。'),
+          const Text('可打开来源网页，复制 ZIP、7Z 或 EXE 下载直链后在下方安装。'),
           TextField(
             controller: manualUrl,
             enabled: !busy,
             onChanged: (_) => setState(() => error = null),
             decoration: InputDecoration(
               labelText: '手动输入下载链接',
-              hintText: 'ZIP 或 EXE 的 HTTP(S) 下载直链',
+              hintText: 'ZIP、7Z 或 EXE 的 HTTP(S) 下载直链',
               errorText: manualUrl.text.trim().isNotEmpty && !manualReady ? '请输入完整的 HTTP(S) 下载链接' : null,
             ),
           ),

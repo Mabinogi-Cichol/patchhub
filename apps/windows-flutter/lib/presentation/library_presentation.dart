@@ -197,6 +197,7 @@ String formatLabel(Map<String, dynamic>? candidate, Map<String, dynamic>? patch)
   if (reported != null && reported != 'unknown') return '$reported'.toUpperCase();
   return switch (patch?['support_level']) {
     'publisher_exe' => 'EXE',
+    'publisher_7z' => '7Z',
     'publisher_zip' || 'managed_zip' => 'ZIP',
     _ => '格式待确认',
   };

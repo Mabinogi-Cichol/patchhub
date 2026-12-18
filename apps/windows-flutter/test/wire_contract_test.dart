@@ -69,6 +69,18 @@ void main() {
     }
   });
 
+  test('7z capabilities are required', () {
+    for (final field in ['formats', 'links', 'strategies']) {
+      final caps = jsonDecode(jsonEncode(responses.firstWhere((i) => i['name'] == 'get_capabilities-success')['response']['result'])) as Map<String, dynamic>;
+      if (field == 'strategies') {
+        caps['installer'][field].remove('publisher_7z');
+      } else {
+        caps['installer'][field].remove('7z');
+      }
+      expect(() => validateCapabilities(caps), throwsA(isA<CoreError>().having((e) => e.code, 'code', 'capability_mismatch')));
+    }
+  });
+
   for (final item in responses) {
     test('response ${item['name']}', () {
       final res = item['response'];

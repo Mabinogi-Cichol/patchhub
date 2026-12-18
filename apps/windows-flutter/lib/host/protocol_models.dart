@@ -66,11 +66,12 @@ void _validateCapabilities(Map<String, dynamic> value) {
     throw const CoreError('installer_schema_unsupported');
   }
   if (installer['formats']['zip'] != 'supported' ||
+      installer['formats']['7z'] != 'supported' ||
       installer['formats']['exe'] != 'supported' ||
-      !eq(installer['strategies'], ['publisher_zip', 'publisher_exe'])) {
+      !eq(installer['strategies'], ['publisher_zip', 'publisher_7z', 'publisher_exe'])) {
     throw const CoreError('capability_mismatch');
   }
-  for (final format in ['zip', 'exe']) {
+  for (final format in ['zip', '7z', 'exe']) {
     final link = installer['links'][format];
     if (link['available'] != (link['blockers'] as List).isEmpty) {
       throw const CoreError('capability_mismatch');
