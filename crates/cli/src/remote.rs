@@ -1007,7 +1007,7 @@ fn clean_orphan_uploads(state_dir: &Path) -> Result<bool, HttpErr> {
             continue;
         }
         if let Some((stem, ext)) = entry.file_name().to_str().and_then(|n| n.rsplit_once('.')) {
-            if matches!(ext, "partial" | "zip" | "exe") && valid_uuid4(stem) {
+            if matches!(ext, "partial" | "zip" | "7z" | "exe") && valid_uuid4(stem) {
                 let _ = fs::remove_file(entry.path());
             }
         }
@@ -1036,7 +1036,10 @@ fn api_upload(
             .get(gid)
             .cloned()
             .ok_or_else(|| HttpErr::of(404, "game_not_found"))?;
-        if ct != "application/octet-stream" || !matches!(fmt, "zip" | "exe") || !valid_uuid4(sub) {
+        if ct != "application/octet-stream"
+            || !matches!(fmt, "zip" | "7z" | "exe")
+            || !valid_uuid4(sub)
+        {
             return Err(HttpErr::of(400, "invalid_request"));
         }
         ctrl.check_gate()?;
@@ -1130,10 +1133,11 @@ fn api_upload(
             entry.instance_id.clone(),
             host.clone(),
         );
-        let format = if fmt == "zip" {
-            LocalArchiveFormat::Zip
-        } else {
-            LocalArchiveFormat::Exe
+        let format = match fmt {
+            "zip" => LocalArchiveFormat::Zip,
+            "7z" => LocalArchiveFormat::SevenZip,
+            "exe" => LocalArchiveFormat::Exe,
+            _ => unreachable!(),
         };
         thread::spawn(move || {
             let p = RequestParams::InstallPatch(InstallPatchParams {
@@ -1449,25 +1453,43 @@ mod tests {
             z.write_all(b"remote zip ok").unwrap();
             z.finish().unwrap();
         }
-        let uh = format!("POST /api/games/{gid}/installations HTTP/1.1\r\nHost: {hh}\r\nAuthorization: Bearer {key}\r\nOrigin: {url}\r\nContent-Type: application/octet-stream\r\nX-Patch-Format: zip\r\nX-Submission-Id: {}\r\nContent-Length: {}\r\n\r\n", Uuid::new_v4(), zbuf.len());
-        let (st, _, ub) = send(&hh, &uh, &zbuf);
-        assert_eq!(st, 202);
-        let tid = serde_json::from_slice::<Value>(&ub).unwrap()["task_id"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        let mut snap = Value::Null;
-        for _ in 0..100 {
-            let (_, _, tb) = api("GET", &format!("/api/tasks/{tid}"), b"");
-            snap = serde_json::from_slice(&tb).unwrap();
-            if snap["running"] == false {
-                break;
+        let mut sevenz = sevenz_rust2::ArchiveWriter::new(io::Cursor::new(Vec::new())).unwrap();
+        sevenz
+            .push_archive_entry(
+                sevenz_rust2::ArchiveEntry::new_file("patch.txt"),
+                Some(&b"remote 7z ok"[..]),
+            )
+            .unwrap();
+        let sevenz = sevenz.finish().unwrap().into_inner();
+
+        for (format, bytes, expected) in [
+            ("zip", zbuf, b"remote zip ok".as_slice()),
+            ("7z", sevenz, b"remote 7z ok".as_slice()),
+        ] {
+            let uh = format!("POST /api/games/{gid}/installations HTTP/1.1\r\nHost: {hh}\r\nAuthorization: Bearer {key}\r\nOrigin: {url}\r\nContent-Type: application/octet-stream\r\nX-Patch-Format: {format}\r\nX-Submission-Id: {}\r\nContent-Length: {}\r\n\r\n", Uuid::new_v4(), bytes.len());
+            let (st, _, ub) = send(&hh, &uh, &bytes);
+            assert_eq!(st, 202);
+            let tid = serde_json::from_slice::<Value>(&ub).unwrap()["task_id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let mut snap = Value::Null;
+            for _ in 0..100 {
+                let (_, _, tb) = api("GET", &format!("/api/tasks/{tid}"), b"");
+                snap = serde_json::from_slice(&tb).unwrap();
+                if snap["running"] == false {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(20));
             }
-            thread::sleep(Duration::from_millis(20));
+            assert_eq!(snap["result"]["disposition"], "completed");
+            assert_eq!(fs::read(gdir.join("patch.txt")).unwrap(), expected);
+            assert_eq!(fs::read_dir(&udir).unwrap().count(), 0);
         }
-        assert_eq!(snap["result"]["disposition"], "completed");
-        assert_eq!(fs::read(gdir.join("patch.txt")).unwrap(), b"remote zip ok");
-        assert_eq!(fs::read_dir(&udir).unwrap().count(), 0);
+        let orphan = udir.join(format!("{}.7z", Uuid::new_v4()));
+        fs::write(&orphan, b"orphan upload").unwrap();
+        assert!(matches!(clean_orphan_uploads(&state), Ok(true)));
+        assert!(!orphan.exists());
 
         ctrl.stop();
         let s2 = ctrl.start("127.0.0.1", Some(0), assets, host).unwrap();

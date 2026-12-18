@@ -2009,6 +2009,84 @@
       "task_channel": false
     },
     {
+      "name": "preview-7z-selection",
+      "request": {
+        "method": "preview",
+        "params": {
+          "host": {
+            "platform": "windows",
+            "roots": [],
+            "state_dir": null
+          },
+          "instance_id": "instance",
+          "selection_id": "7z-selection-0123456789abcdef01234567-42"
+        },
+        "protocol_version": 5,
+        "request_id": "fixture"
+      },
+      "task_channel": false
+    },
+    {
+      "error": "invalid_selection_id",
+      "name": "preview-invalid-7z-selection",
+      "request": {
+        "method": "preview",
+        "params": {
+          "host": {
+            "platform": "windows",
+            "roots": [],
+            "state_dir": null
+          },
+          "instance_id": "instance",
+          "selection_id": "7z-selection-0123456789abcdef01234567-0"
+        },
+        "protocol_version": 5,
+        "request_id": "fixture"
+      },
+      "task_channel": false
+    },
+    {
+      "name": "install_patch-7z-selection",
+      "request": {
+        "method": "install_patch",
+        "params": {
+          "cleanup_policy": "disabled",
+          "host": {
+            "platform": "windows",
+            "roots": [],
+            "state_dir": null
+          },
+          "instance_id": "instance",
+          "operation": "overwrite",
+          "selection_id": "7z-selection-0123456789abcdef01234567-42"
+        },
+        "protocol_version": 5,
+        "request_id": "fixture"
+      },
+      "task_channel": true
+    },
+    {
+      "error": "invalid_selection_id",
+      "name": "install_patch-invalid-7z-selection",
+      "request": {
+        "method": "install_patch",
+        "params": {
+          "cleanup_policy": "disabled",
+          "host": {
+            "platform": "windows",
+            "roots": [],
+            "state_dir": null
+          },
+          "instance_id": "instance",
+          "operation": "overwrite",
+          "selection_id": "7z-selection-0123456789abcdef01234567-0"
+        },
+        "protocol_version": 5,
+        "request_id": "fixture"
+      },
+      "task_channel": true
+    },
+    {
       "name": "manual-download",
       "request": {
         "method": "install_patch",
@@ -2172,6 +2250,29 @@
           "instance_id": "instance",
           "local_archive": {
             "format": "zip",
+            "upload_id": "12345678-1234-4234-8234-123456789abc"
+          },
+          "operation": "overwrite"
+        },
+        "protocol_version": 5,
+        "request_id": "fixture"
+      },
+      "task_channel": true
+    },
+    {
+      "name": "local-archive-7z",
+      "request": {
+        "method": "install_patch",
+        "params": {
+          "cleanup_policy": "disabled",
+          "host": {
+            "platform": "windows",
+            "roots": [],
+            "state_dir": null
+          },
+          "instance_id": "instance",
+          "local_archive": {
+            "format": "7z",
             "upload_id": "12345678-1234-4234-8234-123456789abc"
           },
           "operation": "overwrite"
@@ -2470,10 +2571,15 @@
             "adapter_version": 1,
             "content_version": 1,
             "formats": {
+              "7z": "supported",
               "exe": "supported",
               "zip": "supported"
             },
             "links": {
+              "7z": {
+                "available": true,
+                "blockers": []
+              },
               "exe": {
                 "available": true,
                 "blockers": []
@@ -2489,6 +2595,7 @@
             "selection_version": 1,
             "strategies": [
               "publisher_zip",
+              "publisher_7z",
               "publisher_exe"
             ]
           },
@@ -3921,10 +4028,15 @@
             "adapter_version": 1,
             "content_version": 1,
             "formats": {
+              "7z": "supported",
               "exe": "supported",
               "zip": "supported"
             },
             "links": {
+              "7z": {
+                "available": true,
+                "blockers": []
+              },
               "exe": {
                 "available": true,
                 "blockers": []
@@ -3940,6 +4052,7 @@
             "selection_version": 1,
             "strategies": [
               "publisher_zip",
+              "publisher_7z",
               "publisher_exe"
             ]
           },
@@ -4022,10 +4135,15 @@
             "adapter_version": 1,
             "content_version": 1,
             "formats": {
+              "7z": "supported",
               "exe": "supported",
               "zip": "supported"
             },
             "links": {
+              "7z": {
+                "available": true,
+                "blockers": []
+              },
               "exe": {
                 "available": true,
                 "blockers": []
@@ -4041,6 +4159,7 @@
             "selection_version": 1,
             "strategies": [
               "publisher_zip",
+              "publisher_7z",
               "publisher_exe"
             ]
           },
@@ -5476,10 +5595,15 @@
             "adapter_version": 1,
             "content_version": 1,
             "formats": {
+              "7z": "supported",
               "exe": "supported",
               "zip": "supported"
             },
             "links": {
+              "7z": {
+                "available": true,
+                "blockers": []
+              },
               "exe": {
                 "available": true,
                 "blockers": []
@@ -5495,6 +5619,7 @@
             "selection_version": 1,
             "strategies": [
               "publisher_zip",
+              "publisher_7z",
               "publisher_exe"
             ]
           },
@@ -5578,10 +5703,15 @@
             "adapter_version": 1,
             "content_version": 1,
             "formats": {
+              "7z": "supported",
               "exe": "supported",
               "zip": "supported"
             },
             "links": {
+              "7z": {
+                "available": true,
+                "blockers": []
+              },
               "exe": {
                 "available": true,
                 "blockers": []
@@ -5597,6 +5727,7 @@
             "selection_version": 1,
             "strategies": [
               "publisher_zip",
+              "publisher_7z",
               "publisher_exe"
             ]
           },
@@ -5649,10 +5780,15 @@
             "adapter_version": 1,
             "content_version": 1,
             "formats": {
+              "7z": "supported",
               "exe": "supported",
               "zip": "supported"
             },
             "links": {
+              "7z": {
+                "available": true,
+                "blockers": []
+              },
               "exe": {
                 "available": true,
                 "blockers": []
@@ -5668,6 +5804,7 @@
             "selection_version": 1,
             "strategies": [
               "publisher_zip",
+              "publisher_7z",
               "publisher_exe"
             ]
           },
@@ -5751,10 +5888,15 @@
             "adapter_version": 1,
             "content_version": 1,
             "formats": {
+              "7z": "supported",
               "exe": "supported",
               "zip": "supported"
             },
             "links": {
+              "7z": {
+                "available": true,
+                "blockers": []
+              },
               "exe": {
                 "available": true,
                 "blockers": []
@@ -5770,6 +5912,7 @@
             "selection_version": 1,
             "strategies": [
               "publisher_zip",
+              "publisher_7z",
               "publisher_exe"
             ]
           },
@@ -5853,10 +5996,15 @@
             "adapter_version": 1,
             "content_version": 1,
             "formats": {
+              "7z": "supported",
               "exe": "supported",
               "zip": "supported"
             },
             "links": {
+              "7z": {
+                "available": true,
+                "blockers": []
+              },
               "exe": {
                 "available": true,
                 "blockers": []
@@ -5872,6 +6020,7 @@
             "selection_version": 1,
             "strategies": [
               "publisher_zip",
+              "publisher_7z",
               "publisher_exe"
             ]
           },
@@ -5955,10 +6104,15 @@
             "adapter_version": 1,
             "content_version": 1,
             "formats": {
+              "7z": "supported",
               "exe": "supported",
               "zip": "supported"
             },
             "links": {
+              "7z": {
+                "available": true,
+                "blockers": []
+              },
               "exe": {
                 "available": true,
                 "blockers": []
@@ -5974,6 +6128,7 @@
             "selection_version": 1,
             "strategies": [
               "publisher_zip",
+              "publisher_7z",
               "publisher_exe"
             ]
           },
@@ -6051,10 +6206,15 @@
             "adapter_version": 1,
             "content_version": 1,
             "formats": {
+              "7z": "supported",
               "exe": "unsupported",
               "zip": "supported"
             },
             "links": {
+              "7z": {
+                "available": true,
+                "blockers": []
+              },
               "exe": {
                 "available": true,
                 "blockers": []
@@ -6070,6 +6230,7 @@
             "selection_version": 1,
             "strategies": [
               "publisher_zip",
+              "publisher_7z",
               "publisher_exe"
             ]
           },
@@ -6153,10 +6314,15 @@
             "adapter_version": 1,
             "content_version": 1,
             "formats": {
+              "7z": "supported",
               "exe": "supported",
               "zip": "supported"
             },
             "links": {
+              "7z": {
+                "available": true,
+                "blockers": []
+              },
               "exe": {
                 "available": true,
                 "blockers": []
@@ -6252,10 +6418,15 @@
             "adapter_version": 1,
             "content_version": 1,
             "formats": {
+              "7z": "supported",
               "exe": "supported",
               "zip": "supported"
             },
             "links": {
+              "7z": {
+                "available": true,
+                "blockers": []
+              },
               "exe": {
                 "available": true,
                 "blockers": []
@@ -6275,6 +6446,7 @@
             "selection_version": 1,
             "strategies": [
               "publisher_zip",
+              "publisher_7z",
               "publisher_exe"
             ]
           },

@@ -112,6 +112,7 @@
     "ArtifactFormat": {
       "enum": [
         "zip",
+        "7z",
         "exe",
         "web",
         "unknown",
@@ -1012,7 +1013,7 @@
               "type": "null"
             },
             "selection_id": {
-              "pattern": "^(zip|exe)-selection-[0-9a-f]{24}-[1-9][0-9]*$",
+              "pattern": "^(zip|7z|exe)-selection-[0-9a-f]{24}-[1-9][0-9]*$",
               "type": "string"
             }
           },
@@ -1290,6 +1291,7 @@
         "strategies": {
           "const": [
             "publisher_zip",
+            "publisher_7z",
             "publisher_exe"
           ]
         }
@@ -1310,6 +1312,9 @@
     "InstallerFormats": {
       "additionalProperties": false,
       "properties": {
+        "7z": {
+          "const": "supported"
+        },
         "exe": {
           "const": "supported"
         },
@@ -1319,6 +1324,7 @@
       },
       "required": [
         "zip",
+        "7z",
         "exe"
       ],
       "type": "object"
@@ -1326,6 +1332,9 @@
     "InstallerLinks": {
       "additionalProperties": false,
       "properties": {
+        "7z": {
+          "$ref": "#/$defs/WireLinkCapability"
+        },
         "exe": {
           "$ref": "#/$defs/WireLinkCapability"
         },
@@ -1335,6 +1344,7 @@
       },
       "required": [
         "zip",
+        "7z",
         "exe"
       ],
       "type": "object"
@@ -1621,7 +1631,8 @@
     "LocalArchiveFormat": {
       "enum": [
         "exe",
-        "zip"
+        "zip",
+        "7z"
       ],
       "type": "string"
     },
@@ -2140,7 +2151,7 @@
         {
           "properties": {
             "selection_id": {
-              "pattern": "^(zip|exe)-selection-[0-9a-f]{24}-[1-9][0-9]*$",
+              "pattern": "^(zip|7z|exe)-selection-[0-9a-f]{24}-[1-9][0-9]*$",
               "type": "string"
             }
           },
@@ -4420,6 +4431,7 @@
             "discover_only",
             "manual_download",
             "managed_zip",
+            "publisher_7z",
             "unsupported"
           ],
           "type": "string"

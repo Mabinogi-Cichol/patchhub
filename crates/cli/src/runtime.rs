@@ -103,9 +103,9 @@ fn capabilities() -> Value {
             "adapter_version": 1,
             "policy_schema_version": 1,
             "report_schema_version": 1,
-            "formats": { "zip": "supported", "exe": "supported" },
-            "strategies": ["publisher_zip", "publisher_exe"],
-            "links": {"zip": link, "exe": link},
+            "formats": { "zip": "supported", "7z": "supported", "exe": "supported" },
+            "strategies": ["publisher_zip", "publisher_7z", "publisher_exe"],
+            "links": {"zip": link, "7z": link, "exe": link},
         },
         "sources": {
             "index_schema_version": 1,
@@ -345,6 +345,7 @@ pub fn execute_controlled(
             };
             let capabilities = projection::HostCapabilities {
                 zip: link.clone(),
+                seven_zip: link.clone(),
                 exe: link,
             };
             let inputs = projection::ProjectionInputs {
@@ -371,6 +372,8 @@ pub fn execute_controlled(
                     }
                     let target = if id.starts_with("exe-selection-") {
                         projection::PreviewTarget::PublisherExeSelection(id.clone())
+                    } else if id.starts_with("7z-selection-") {
+                        projection::PreviewTarget::Publisher7zSelection(id.clone())
                     } else {
                         projection::PreviewTarget::PublisherZipSelection(id.clone())
                     };
@@ -1018,6 +1021,10 @@ fn install_patch(
             if selection.starts_with("zip-selection-") {
                 InstallTarget::PublisherZipSelection {
                     selection_id: ZipSelectionId::new(selection)?,
+                }
+            } else if selection.starts_with("7z-selection-") {
+                InstallTarget::Publisher7zSelection {
+                    selection_id: SevenZipSelectionId::new(selection)?,
                 }
             } else {
                 InstallTarget::PublisherExeSelection {

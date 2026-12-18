@@ -2,7 +2,7 @@
 use crate::*;
 use serde_json::{json, Value};
 pub fn capabilities() -> Value {
-    json!({"protocol_version":5,"methods":METHODS,"contracts":ContractVersions::default(),"installer":{"schema_version":1,"selection_version":1,"content_version":1,"adapter_version":1,"policy_schema_version":1,"report_schema_version":1,"formats":{"zip":"supported","exe":"supported"},"strategies":["publisher_zip","publisher_exe"],"links":{"zip":{"available":true,"blockers":[]},"exe":{"available":true,"blockers":[]}}},"sources":{"index_schema_version":1,"detail_schema_version":1,"match_schema_version":1,"schedule_schema_version":1,"adapter_version":1,"parser_version":patchhub_core::sources::PARSER_VERSION,"encoding_version":1,"script_api_version":1,"methods":SOURCE_METHODS}})
+    json!({"protocol_version":5,"methods":METHODS,"contracts":ContractVersions::default(),"installer":{"schema_version":1,"selection_version":1,"content_version":1,"adapter_version":1,"policy_schema_version":1,"report_schema_version":1,"formats":{"zip":"supported","7z":"supported","exe":"supported"},"strategies":["publisher_zip","publisher_7z","publisher_exe"],"links":{"zip":{"available":true,"blockers":[]},"7z":{"available":true,"blockers":[]},"exe":{"available":true,"blockers":[]}}},"sources":{"index_schema_version":1,"detail_schema_version":1,"match_schema_version":1,"schedule_schema_version":1,"adapter_version":1,"parser_version":patchhub_core::sources::PARSER_VERSION,"encoding_version":1,"script_api_version":1,"methods":SOURCE_METHODS}})
 }
 pub fn host() -> Value {
     json!({"roots":[],"state_dir":null,"platform":"windows"})
@@ -719,6 +719,14 @@ pub fn cases() -> Value {
         early_errors.push(json!({"name":name,"json":raw,"task_channel":false,"response":{"protocol_version":5,"request_id":null,"ok":false,"error":{"code":code}}}));
     }
     early_errors.push(json!({"name":"invalid-utf8","hex":"ff","task_channel":false,"response":{"protocol_version":5,"request_id":null,"ok":false,"error":{"code":"invalid_request"}}}));
+    for method in [Method::Preview, Method::InstallPatch] {
+        let mut sevenz = request(method);
+        sevenz["params"]["selection_id"] = json!("7z-selection-0123456789abcdef01234567-42");
+        let task_channel = method == Method::InstallPatch;
+        requests.push(json!({"name":format!("{}-7z-selection", method.as_str()),"request":sevenz.clone(),"task_channel":task_channel}));
+        sevenz["params"]["selection_id"] = json!("7z-selection-0123456789abcdef01234567-0");
+        requests.push(json!({"name":format!("{}-invalid-7z-selection", method.as_str()),"request":sevenz,"task_channel":task_channel,"error":"invalid_selection_id"}));
+    }
     let mut manual = request(Method::InstallPatch);
     manual["params"]
         .as_object_mut()
@@ -748,9 +756,12 @@ pub fn cases() -> Value {
         .remove("selection_id");
     local["params"]["local_archive"] =
         json!({"upload_id":"12345678-1234-4234-8234-123456789abc", "format":"zip"});
-    for format in ["exe", "zip"] {
-        local["params"]["local_archive"]["format"] = json!(format);
-        requests.push(json!({"name":format!("local-archive-{format}"),"request":local.clone(),"task_channel":true}));
+    for format in ["exe", "zip", "7z"] {
+        let mut archive = local.clone();
+        archive["params"]["local_archive"]["format"] = json!(format);
+        requests.push(
+            json!({"name":format!("local-archive-{format}"),"request":archive,"task_channel":true}),
+        );
     }
     for (name, field, value, error) in [
         ("path", "upload_id", json!("../patch"), "invalid_upload_id"),

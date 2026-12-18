@@ -351,6 +351,7 @@ pub fn validate_request(
             }
             if let Some(s) = selection {
                 if patchhub_core::installer::service::ZipSelectionId::new(s).is_err()
+                    && patchhub_core::installer::service::SevenZipSelectionId::new(s).is_err()
                     && patchhub_core::installer::service::ExeSelectionId::new(s).is_err()
                 {
                     return Err(ProtocolError::code("invalid_selection_id"));
@@ -426,12 +427,16 @@ pub struct WireLinkCapability {
 #[serde(deny_unknown_fields)]
 pub struct InstallerLinks {
     pub zip: WireLinkCapability,
+    #[serde(rename = "7z")]
+    pub seven_zip: WireLinkCapability,
     pub exe: WireLinkCapability,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
 #[serde(deny_unknown_fields)]
 pub struct InstallerFormats {
     pub zip: String,
+    #[serde(rename = "7z")]
+    pub seven_zip: String,
     pub exe: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, TS)]
@@ -510,12 +515,17 @@ pub fn validate_capabilities(v: &Value) -> Result<Capabilities, ProtocolError> {
         return Err(ProtocolError::code("installer_schema_unsupported"));
     }
     if c.installer.formats.zip != "supported"
+        || c.installer.formats.seven_zip != "supported"
         || c.installer.formats.exe != "supported"
-        || c.installer.strategies != ["publisher_zip", "publisher_exe"]
+        || c.installer.strategies != ["publisher_zip", "publisher_7z", "publisher_exe"]
     {
         return Err(ProtocolError::code("capability_mismatch"));
     }
-    for link in [&c.installer.links.zip, &c.installer.links.exe] {
+    for link in [
+        &c.installer.links.zip,
+        &c.installer.links.seven_zip,
+        &c.installer.links.exe,
+    ] {
         if link.available != link.blockers.is_empty() {
             return Err(ProtocolError::code("capability_mismatch"));
         }
@@ -1138,7 +1148,7 @@ pub fn schema() -> Value {
     for name in ["PreviewParams", "InstallPatchParams"] {
         let d = defs.get_mut(name).unwrap();
         d["oneOf"] = serde_json::json!([
-            {"required":["selection_id"],"properties":{"selection_id":{"type":"string","pattern":"^(zip|exe)-selection-[0-9a-f]{24}-[1-9][0-9]*$"}}}
+            {"required":["selection_id"],"properties":{"selection_id":{"type":"string","pattern":"^(zip|7z|exe)-selection-[0-9a-f]{24}-[1-9][0-9]*$"}}}
         ]);
         if name == "InstallPatchParams" {
             d["oneOf"][0]["properties"]["manual_download"] = serde_json::json!({"type":"null"});
@@ -1205,10 +1215,12 @@ pub fn schema() -> Value {
     defs.get_mut("InstallerOutcome").unwrap()["oneOf"] = serde_json::json!([{"properties":{"state":{"const":"committed"},"disposition":{"const":"completed"},"recovery":{"type":"null"}}},{"properties":{"state":{"const":"needs_recovery"},"disposition":{"const":"failed"},"recovery":{"type":"object","required":["required"],"properties":{"required":{"const":true}}}}},{"properties":{"state":{"const":"rolled_back"},"disposition":{"enum":["cancelled","failed"]}}},{"properties":{"state":{"const":"failed"},"disposition":{"enum":["cancelled","failed"]},"recovery":{"type":"null"}}}]);
     defs.get_mut("InstallerFormats").unwrap()["properties"]["zip"] =
         serde_json::json!({"const":"supported"});
+    defs.get_mut("InstallerFormats").unwrap()["properties"]["7z"] =
+        serde_json::json!({"const":"supported"});
     defs.get_mut("InstallerFormats").unwrap()["properties"]["exe"] =
         serde_json::json!({"const":"supported"});
     defs.get_mut("InstallerCapabilities").unwrap()["properties"]["strategies"] =
-        serde_json::json!({"const":["publisher_zip","publisher_exe"]});
+        serde_json::json!({"const":["publisher_zip","publisher_7z","publisher_exe"]});
     defs.get_mut("WireLinkCapability").unwrap()["oneOf"] = serde_json::json!([{"properties":{"available":{"const":true},"blockers":{"maxItems":0}}},{"properties":{"available":{"const":false},"blockers":{"minItems":1}}}]);
     defs.get_mut("PreviewReport").unwrap()["properties"]["executable"] =
         serde_json::json!({"const":false});

@@ -24,4 +24,5 @@ uuid.workspace = true
 getrandom.workspace = true
 
 [dev-dependencies]
+sevenz-rust2 = { version = "0.23", default-features = false, features = ["compress"] }
 tempfile.workspace = true
