@@ -9,6 +9,7 @@
 
 | 功能 | 状态 | 设计 | 施工记录 |
 | --- | --- | --- | --- |
+| GitHub Wiki 建设与 CI 自动同步 | 阶段 1～2 已完成（`feature/github-wiki-sync`）：已新建 `docs/wiki/` 9 个页面与 `.github/workflows/sync-wiki.yml`，同步更新 `README.md` 与 `docs/privacy.md`；CI 单测、YAML 与 WSL rsync 验证通过，待合并 `main` 观测线上同步 | [设计](github-wiki-sync/design.md) | [施工记录](github-wiki-sync/progress.md) |
 | 原生支持 .7z 补丁包 | 已实现（`feature/7z-patch-support`）：抽出 `archive_recipe.rs` 共享压缩包层与 `extract_archive` 统一编排，接入 `sevenz-rust2` 单遍固实流式解压、协议 v5、CLI/Remote 与双端 UI/文档；Rust（164 项）、Flutter（230 项）、Decky/Remote 及 WSL 打包校验均通过，Steam Deck 真机待实机终验 | [设计](7z-patch-support/design.md) | [施工记录](7z-patch-support/progress.md) |
 | 激进架构大一统与核心性能优化重构 | 已完成阶段 0–4 并分阶段提交（`feature/core-perf-unified-daemon`）：批量匹配提速 38.05x、扫描提速 9.25x、常驻 RPC P50 提速 210.8x；吸收 `installer-worker`/`installer-format` 进 Core，纯代码净减至 58,560 行，双端自动化全绿（Remote 下沉与 UI 收敛留作后续专项） | [设计](core-perf-unified-daemon/design.md) | [施工记录](core-perf-unified-daemon/progress.md) |
 | 代码体量减半重构 | 未达标（`feature/codebase-halving`，安全去重已见底）。历史口径 104,929 → 63,161 行，设计口径 104,597 → 62,829 行，净减 41,768 行，距净减目标差 10,732 行。验证及跳过项见施工记录 | [设计](codebase-halving/design.md) | [施工记录](codebase-halving/progress.md) |

@@ -4,7 +4,7 @@
 
 为 Steam 游戏查找、下载并安装补丁，支持 **Windows** 和 **Steam Deck**。自动扫描本机游戏库，汇总订阅源中的补丁；支持的补丁可直接安装，其余可打开来源网页手动处理。
 
-[安装](#安装) · [客户端截图](#客户端截图) · [自定义订阅源](#自定义订阅源) · [本地构建](#本地构建)
+[使用文档 (Wiki)](https://github.com/Mabinogi-Cichol/patchhub/wiki) · [安装](#安装) · [客户端截图](#客户端截图) · [自定义订阅源](#自定义订阅源) · [本地构建](#本地构建)
 
 ## 安装
 
@@ -42,7 +42,7 @@ curl -fsSL https://raw.githubusercontent.com/Mabinogi-Cichol/patchhub/main/insta
 2. 打开 Decky 设置，通过本地 ZIP 安装入口选择该文件。
 3. 返回游戏模式，按 **“…” → Decky → PatchHub** 打开插件。
 
-更多操作见[客户端使用指南](docs/client-guide.md)，本机数据处理见[隐私说明](docs/privacy.md)。
+更多操作见 [Wiki 客户端使用指南](https://github.com/Mabinogi-Cichol/patchhub/wiki/User-Guide)或[客户端使用指南](docs/client-guide.md)，本机数据处理见[隐私说明](docs/privacy.md)。
 
 ## 客户端截图
 
@@ -60,7 +60,7 @@ curl -fsSL https://raw.githubusercontent.com/Mabinogi-Cichol/patchhub/main/insta
 
 ## 自定义订阅源
 
-PatchHub 支持在 Windows 和 Steam Deck 上导入 Lua 来源。[自定义订阅源使用指南](docs/custom-subscription-sources.md)介绍如何导入、验证和维护来源，并附有可复制的规则与脚本示例。
+PatchHub 支持在 Windows 和 Steam Deck 上导入 Lua 来源。[Wiki 自定义订阅源指南](https://github.com/Mabinogi-Cichol/patchhub/wiki/Custom-Sources)和[自定义订阅源使用指南](docs/custom-subscription-sources.md)介绍如何导入、验证和维护来源，并附有可复制的规则与脚本示例。
 
 ## 本地构建
 
