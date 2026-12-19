@@ -1,0 +1,38 @@
+name: Sync GitHub Wiki
+
+on:
+  push:
+    branches: ['main']
+    paths: ['docs/wiki/**', '.github/workflows/sync-wiki.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-wiki
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sync docs/wiki to GitHub Wiki
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git clone "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.wiki.git" wiki
+          rsync -a --delete --exclude='.git' docs/wiki/ wiki/
+          if [[ -z "$(git -C wiki status --porcelain)" ]]; then
+            echo "Wiki already up to date; skipping commit."
+            exit 0
+          fi
+          git -C wiki config user.name "github-actions[bot]"
+          git -C wiki config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C wiki add -A
+          git -C wiki commit -m "docs(wiki): sync from ${GITHUB_SHA::7}"
+          git -C wiki push origin HEAD
