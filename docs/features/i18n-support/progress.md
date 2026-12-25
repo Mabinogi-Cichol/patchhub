@@ -1,6 +1,6 @@
 # 多语言（i18n）支持施工记录
 
-> 状态：**进行中**（`feature/i18n-support`，阶段 1～4 已完成并提交，正在推进阶段 5）
+> 状态：**已实现**（`feature/i18n-support`，阶段 1～6 全部完成并分阶段提交；Windows / Steam Deck 实机界面待实机终验）
 
 ## 进展日志
 
@@ -38,6 +38,13 @@
   - 新建 `apps/decky/src/i18n.ts`（`useSyncExternalStore` 订阅共享 i18n，`auto` 按浏览器语言解析），在全局设置 → 关于页新增语言下拉选择器。
   - 在 `packages/i18n/locales/{zh-CN,zh-TW,en,ja}.json` 新增 343 条 `decky` 命名空间文案并同步生成 `generated_strings.dart`。
   - 全量替换 `apps/decky/src/` 下 15 个文件中的硬编码中文，更新 `apps/decky/tests/` 覆盖语言读取、切换、失败保留与反馈联动。
+- **阶段 5 完成**（提交 `2bb59ec`，Codex `gpt-6.2-sol`，`thread_id`: `01a2ac67-1e50-70d1-be3b-b6827d1067ae`）：
+  - 新建 `apps/windows-flutter/lib/i18n/app_i18n.dart`（四语言规范化、`auto` 解析、`%APPDATA%/PatchHub/preferences.json` 原子持久化与词典查表）。
+  - 改造 `lib/app.dart`、`lib/main.dart`（动态 `locale`、`supportedLocales` 扩展至四语言、繁中/日文字体回退）并在 `lib/pages/settings_page.dart`（设置 → 关于）新增语言选择器。
+  - 在 `packages/i18n/locales/{zh-CN,zh-TW,en,ja}.json` 补齐 `windows` 命名空间，同步生成 `apps/windows-flutter/lib/i18n/generated_strings.dart`。
+  - 全量替换 `apps/windows-flutter/lib/` 下 27 个文件中的硬编码中文，`library_presentation.dart` 39 个状态码切至共享 `codes.*`（7 个缺键放 `windows.status`）。
+  - 新建 `apps/windows-flutter/test/i18n_test.dart`（7 项，含 `en`/`ja` 在 `850 × 560` 窗口下无溢出校验）并更新 18 个受影响测试。
+- **阶段 6 收尾完成**：完成跨端契约复核、工作区清洁核对与文档索引更新。
 
 ---
 
@@ -47,8 +54,8 @@
 - [x] **阶段 2（Core / CLI）**：实现 `crates/core/src/i18n.rs` 与 Steam 语言映射；清理 `app_update.rs` 与 `cli/src/remote.rs` 硬编码中文。
 - [x] **阶段 3（Web 端）**：`apps/remote-web` 接入共享 i18n 与 Naive UI 语言包；支持宿主默认 `locale` 与 `localStorage` 持久化；新增语言切换控件；替换 8 个文件文案。
 - [x] **阶段 4（Decky 端）**：`plugin_settings.py` 增加 `locale` 读写与 RPC；前端响应式接入与全局设置页选择器；替换 15 个文件文案。
-- [ ] **阶段 5（Windows 端）**：`apps/windows-flutter` 接入生成 Dart 词典与 `PatchHubApp` 动态 `locale` + 持久化；设置页新增语言选择器；替换 27 个文件文案并消除状态码漂移。
-- [ ] **阶段 6（验收与文档收尾）**：完成跨端契约复核、长文案布局防溢出检查、更新本文档与功能索引。
+- [x] **阶段 5（Windows 端）**：`apps/windows-flutter` 接入生成 Dart 词典与 `PatchHubApp` 动态 `locale` + 持久化；设置页新增语言选择器；替换 27 个文件文案并消除状态码漂移。
+- [x] **阶段 6（验收与文档收尾）**：完成跨端契约复核、长文案布局防溢出检查、更新本文档与功能索引。
 
 ---
 
@@ -73,3 +80,9 @@
   - `node scripts/i18n.mjs --check`、`npm run typecheck -w apps/decky`、`npm test -w apps/decky`（30 项）、`npm run build -w apps/decky`：全部通过。
   - Windows `python -m unittest discover -s apps/decky/backend -p test_settings.py`（2 项）与 `scripts/test_package_artifacts.py`（2 项）：全部通过。
   - 注：当前 WSL 环境无 `.tools/remote-test-linux`、无 `pytest`、默认 Python 3.10 缺 `tomllib` 且默认以 root 运行触发 `state_owner_mismatch`；Steam Deck 真机待实机终验。
+- **阶段 5 验证**：
+  - `node scripts/i18n.mjs --check`、`npm run test:contracts`：全部通过。
+  - `flutter analyze --no-pub`：通过（零问题）。
+  - `flutter test --no-pub test/i18n_test.dart`：7 项通过。
+  - `flutter test --no-pub`：Codex 沙盒内 235 通过 / 3 跳过 / 2 失败；非沙盒补跑 `test/remote_native_test.dart` 与 `test/script_source_native_test.dart` 全部通过（2 passed, 0 failed），合计 **237 通过 / 3 跳过 / 0 失败**。
+  - Windows 原生窗口与 Steam Deck 真机界面视觉：**待实机终验**。
