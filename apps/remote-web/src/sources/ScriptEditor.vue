@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n'
 import { nextTick, ref, watch } from 'vue'
 import { NModal, NSpin } from 'naive-ui'
 import RemoteIcon from '../RemoteIcon.vue'
@@ -24,7 +25,7 @@ const code = ref(''),
   error = ref(''),
   readError = ref(''),
   fileError = ref(''),
-  promptMessage = ref('')
+  promptMessage = ref<() => string>()
 const loading = ref(false),
   saving = ref(false),
   promptLoading = ref(false),
@@ -44,7 +45,7 @@ watch(
     code.value = ''
     error.value = ''
     fileError.value = ''
-    promptMessage.value = ''
+    promptMessage.value = undefined
     promptOpen.value = false
     readError.value = ''
     if (props.source) void loadScript()
@@ -71,13 +72,13 @@ async function loadPrompt() {
   const current = version
   const operation = ++promptVersion
   promptLoading.value = true
-  promptMessage.value = ''
+  promptMessage.value = undefined
   try {
     const result = await props.api.request<ScriptSourcePromptResult>('/script-prompt')
     if (version === current && promptVersion === operation) prompt.value = result.prompt
   } catch (e) {
     if (version === current && promptVersion === operation) {
-      promptMessage.value = `提示词读取失败：${errorText(e)}`
+      promptMessage.value = () => t('script.promptReadError', { error: errorText(e) })
       promptOpen.value = true
     }
   } finally {
@@ -92,12 +93,12 @@ async function copyPrompt(event: MouseEvent) {
   const current = version
   const operation = ++promptVersion
   const button = event.currentTarget as HTMLButtonElement
-  promptMessage.value = ''
+  promptMessage.value = undefined
   button.focus({ preventScroll: true })
   try {
     if (navigator.clipboard) {
       await navigator.clipboard.writeText(prompt.value)
-      if (version === current && promptVersion === operation) promptMessage.value = '已复制'
+      if (version === current && promptVersion === operation) promptMessage.value = () => t('script.copied')
       return
     }
   } catch {
@@ -120,13 +121,13 @@ async function copyPrompt(event: MouseEvent) {
     if (document.execCommand('copy')) {
       promptOpen.value = wasOpen
       button.focus({ preventScroll: true })
-      promptMessage.value = '已复制'
+      promptMessage.value = () => t('script.copied')
       return
     }
   } catch {
     /* Selected text remains available. */
   }
-  promptMessage.value = '自动复制失败，已选中提示词。请按 Ctrl/Cmd+C，或使用系统的复制操作。'
+  promptMessage.value = () => t('script.copyFailed')
 }
 async function readFile(event: Event) {
   const input = event.target as HTMLInputElement
@@ -184,13 +185,13 @@ function close() {
       <div class="panel-head top">
         <div>
           <h3 id="script-dialog-title">
-            {{ !source ? '导入 Lua 脚本' : source.origin === 'builtin' ? '查看内置脚本' : '编辑 Lua 脚本' }}
+            {{ !source ? t('script.importLua') : source.origin === 'builtin' ? t('script.viewBuiltin') : t('script.editLua') }}
           </h3>
           <p class="muted small">
-            {{ !source ? '选择 .lua 文件，或粘贴完整 Lua 代码。' : source.name + (source.origin === 'builtin' ? ' · 只读' : '') }}
+            {{ !source ? t('script.importHelp') : source.origin === 'builtin' ? t('script.readOnly', { name: source.name }) : source.name }}
           </p>
         </div>
-        <button type="button" tabindex="0" class="btn icon-btn ghost" aria-label="关闭脚本窗口" :disabled="saving" @click="close">
+        <button type="button" tabindex="0" class="btn icon-btn ghost" :aria-label="t('script.closeEditor')" :disabled="saving" @click="close">
           <RemoteIcon name="close" />
         </button>
       </div>
@@ -199,37 +200,37 @@ function close() {
           <template v-if="!source">
             <div class="filebox">
               <RemoteIcon name="file" />
-              <span>从当前设备选择 .lua 文件</span>
+              <span>{{ t('script.chooseLocal') }}</span>
               <input ref="fileInput" class="file-input" type="file" accept=".lua,text/plain" @change="readFile" />
-              <button type="button" class="btn compact" :disabled="loading || saving" @click="fileInput?.click()">选择文件</button>
+              <button type="button" class="btn compact" :disabled="loading || saving" @click="fileInput?.click()">{{ t('shared.chooseFile') }}</button>
             </div>
             <div v-if="fileError" class="status bad" role="alert">
-              <RemoteIcon name="alert" /><div><strong>文件读取失败</strong><p>{{ fileError }}</p></div>
+              <RemoteIcon name="alert" /><div><strong>{{ t('script.fileReadError') }}</strong><p>{{ fileError }}</p></div>
             </div>
             <details
               class="disclosure"
               :open="promptOpen"
               @toggle="promptOpen = ($event.target as HTMLDetailsElement).open"
             >
-              <summary>AI 提示词</summary>
+              <summary>{{ t('script.aiPrompt') }}</summary>
               <div v-if="promptMessage && !prompt" class="status warn" role="alert">
                 <RemoteIcon name="alert" />
                 <div>
-                  <strong>无法读取提示词</strong>
-                  <p>{{ promptMessage }}。你仍然可以直接导入 Lua 脚本。</p>
+                  <strong>{{ t('script.promptUnavailable') }}</strong>
+                  <p>{{ t('script.promptErrorHelp', { message: promptMessage() }) }}</p>
                 </div>
               </div>
               <div class="action-row prompt-actions">
                 <button type="button" class="btn compact" :disabled="promptLoading" @click="copyPrompt">
-                  {{ promptLoading ? '读取中…' : !prompt ? '重新读取提示词' : '复制提示词' }}
+                  {{ promptLoading ? t('script.loading') : !prompt ? t('script.reloadPrompt') : t('script.copyPrompt') }}
                 </button>
               </div>
               <p v-if="prompt" ref="promptArea" class="copy prompt-text" tabindex="0">{{ prompt }}</p>
-              <p v-if="prompt && promptMessage" class="muted small prompt-note" role="status">{{ promptMessage }}</p>
-              <p v-else-if="prompt" class="muted small prompt-note">若浏览器限制自动复制，可选中文字后手动复制。</p>
+              <p v-if="prompt && promptMessage" class="muted small prompt-note" role="status">{{ promptMessage() }}</p>
+              <p v-else-if="prompt" class="muted small prompt-note">{{ t('script.copyHelp') }}</p>
             </details>
           </template>
-          <label class="label" for="lua-source">Lua 源码</label>
+          <label class="label" for="lua-source">{{ t('script.luaCode') }}</label>
           <textarea
             id="lua-source"
             v-model="code"
@@ -242,20 +243,20 @@ function close() {
           <div v-if="readError" class="status bad" role="alert">
             <RemoteIcon name="alert" />
             <div>
-              <strong>脚本读取失败</strong><p>{{ readError }}</p>
-              <button type="button" class="btn compact" @click="loadScript">重新读取脚本</button>
+              <strong>{{ t('script.readFailed') }}</strong><p>{{ readError }}</p>
+              <button type="button" class="btn compact" @click="loadScript">{{ t('script.reload') }}</button>
             </div>
           </div>
           <div v-if="error" id="script-error" class="status bad" role="alert">
             <RemoteIcon name="alert" />
-            <div><strong>脚本未保存</strong><p>{{ error }}</p></div>
+            <div><strong>{{ t('script.notSaved') }}</strong><p>{{ error }}</p></div>
           </div>
           <div class="action-row right">
-            <button v-if="source?.origin === 'builtin'" type="button" tabindex="0" class="btn primary" @click="close">关闭</button>
+            <button v-if="source?.origin === 'builtin'" type="button" tabindex="0" class="btn primary" @click="close">{{ t('script.close') }}</button>
             <template v-else>
-              <button type="button" tabindex="0" class="btn ghost" :disabled="saving" @click="close">取消</button>
+              <button type="button" tabindex="0" class="btn ghost" :disabled="saving" @click="close">{{ t('shared.cancel') }}</button>
               <button type="button" tabindex="0" class="btn primary" :disabled="saving || loading || !!readError" @click="save">
-                {{ saving ? '保存中…' : source ? '保存脚本' : '导入脚本' }}
+                {{ saving ? t('script.saving') : source ? t('script.saveScript') : t('sources.importScript') }}
               </button>
             </template>
           </div>

@@ -1,3 +1,4 @@
+import { t } from './i18n'
 export type RemoteError = { code: string; detail?: string | null }
 
 const cancellationCodes = ['cancelled', 'task_cancelled', 'user_cancelled']
@@ -41,10 +42,10 @@ export interface RemoteApi {
 }
 
 const errorLabels: Record<string, string> = {
-  unauthorized: '访问密钥错误或已失效',
-  installer_busy: '宿主正在安装或接收其他补丁',
-  upload_storage_full: '宿主暂存空间不足',
-  remote_closed: '宿主已结束 Remote 会话',
+  unauthorized: 'api.unauthorized',
+  installer_busy: 'api.installerBusy',
+  upload_storage_full: 'api.storageFull',
+  remote_closed: 'api.remoteClosed',
 }
 
 export class HttpError extends Error {
@@ -53,12 +54,17 @@ export class HttpError extends Error {
     readonly code: string,
     readonly detail?: string | null,
   ) {
-    const label = errorLabels[code] ?? code
-    super(detail && detail !== code ? `${label}：${detail}` : label)
+    super(formatHttpError(code, detail))
   }
 }
 
+function formatHttpError(code: string, detail?: string | null) {
+  const label = Object.hasOwn(errorLabels, code) ? t(errorLabels[code]) : code
+  return detail && detail !== code ? t('api.errorDetail', { label, detail }) : label
+}
+
 export function errorText(error: unknown): string {
+  if (error instanceof HttpError) return formatHttpError(error.code, error.detail)
   return error instanceof Error ? error.message : String(error)
 }
 
@@ -124,11 +130,11 @@ export function createRemoteApi(accessKey: string, onUnauthorized?: () => void):
           } else if (xhr.status === 401 || (xhr.status >= 400 && typeof data?.code === 'string')) {
             reject(rejectHttp(xhr.status, data))
           } else {
-            reject(new Error('无法确认宿主的上传响应'))
+            reject(new Error(t('api.unknownUploadResponse')))
           }
         }
-        xhr.onerror = () => reject(new Error('上传连接已中断'))
-        xhr.onabort = () => reject(new DOMException('已停止传输', 'AbortError'))
+        xhr.onerror = () => reject(new Error(t('api.uploadDisconnected')))
+        xhr.onabort = () => reject(new DOMException(t('api.transferStopped'), 'AbortError'))
         xhr.send(input.file)
         uploads.add(xhr)
       })

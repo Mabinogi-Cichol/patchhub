@@ -127,7 +127,7 @@ test('the production package works under a nonce CSP on desktop and phone', asyn
     if (req.headers.authorization !== `Bearer ${key}`)
       return json({ code: 'unauthorized' }, 401)
     if (url.pathname === '/api/sources' && req.method === 'GET')
-      return json({ sources: imported ? [source, addedSource] : [source] })
+      return json({ sources: imported ? [source, addedSource] : [source], locale: 'ja' })
     if (url.pathname === '/api/sources' && req.method === 'POST') {
       if (JSON.parse(await body()).code === 'bad lua') {
         return json({ code: 'invalid_lua', detail: '语法错误' }, 400)
@@ -243,6 +243,7 @@ test('the production package works under a nonce CSP on desktop and phone', asyn
     })
     const page = await browser.newPage({
       viewport: { width: 1440, height: 900 },
+      locale: 'zh-CN',
     })
     page.setDefaultTimeout(8000)
     await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin })
@@ -258,6 +259,24 @@ test('the production package works under a nonce CSP on desktop and phone', asyn
     })
     page.on('request', (request) => network.push(request.url()))
     await page.goto(origin)
+    const language = page.locator('select[aria-label]')
+    await page.getByRole('heading', { name: '连接到宿主' }).waitFor()
+    await language.selectOption('zh-TW')
+    await page.getByRole('heading', { name: '連線至主機' }).waitFor()
+    await language.selectOption('en')
+    await page.getByRole('heading', { name: 'Connect to host' }).waitFor()
+    await language.selectOption('ja')
+    await page.getByRole('heading', { name: 'ホストに接続' }).waitFor()
+    assert.equal(await page.locator('html').getAttribute('lang'), 'ja')
+    assert.equal(await page.evaluate(() => localStorage.getItem('patchhub.remote.locale')), 'ja')
+    await page.reload()
+    await page.getByRole('heading', { name: 'ホストに接続' }).waitFor()
+    assert.equal(await language.inputValue(), 'ja')
+    await language.selectOption('auto')
+    await page.getByRole('heading', { name: '连接到宿主' }).waitFor()
+    assert.equal(await page.evaluate(() => localStorage.getItem('patchhub.remote.locale')), 'auto')
+    await page.evaluate(() => localStorage.removeItem('patchhub.remote.locale'))
+    await page.reload()
     await page.evaluate(() => {
       window.cspViolations = []
       document.addEventListener('securitypolicyviolation', (event) =>
@@ -275,6 +294,11 @@ test('the production package works under a nonce CSP on desktop and phone', asyn
     await password.fill(key)
     await page.getByRole('button', { name: '连接', exact: true }).click()
 
+    await page.getByRole('heading', { name: 'パッチのインストール', exact: true }).waitFor()
+    await language.selectOption('en')
+    await page.getByRole('heading', { name: 'Install patch', exact: true }).waitFor()
+    assert.equal(await page.locator('html').getAttribute('lang'), 'en')
+    await language.selectOption('zh-CN')
     await page.getByRole('heading', { name: '安装补丁', exact: true }).waitFor()
     const activeNav = page.locator('.remote-nav-item[aria-current="page"]')
     assert.equal(await activeNav.locator('svg rect').count(), 4)

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n'
 import { computed, ref } from 'vue'
 import RemoteIcon from '../RemoteIcon.vue'
 import { bytes, type InstallationStatus, type RemoteGame } from './useInstallation'
@@ -17,12 +18,12 @@ const emit = defineEmits<{
   action: [StatusAction]
 }>()
 const actionLabels: Record<StatusAction, string> = {
-  'cancel-upload': '取消上传',
-  'cancel-install': '取消安装',
-  'recheck-receipt': '重查回执',
-  'recheck-task': '重查状态',
-  'review-file': '返回文件确认',
-  return: '返回海报墙',
+  'cancel-upload': 'install.cancelUpload',
+  'cancel-install': 'install.cancelInstall',
+  'recheck-receipt': 'install.recheckReceipt',
+  'recheck-task': 'install.recheckStatus',
+  'review-file': 'install.reviewFile',
+  return: 'install.backToGames',
 }
 const valid = computed(
   () => !!props.file && /\.(exe|zip|7z)$/i.test(props.file.name),
@@ -30,10 +31,10 @@ const valid = computed(
 const fileInput = ref<HTMLInputElement>()
 const fileLabel = computed(() => {
   if (props.file) return props.file.name
-  if (!props.status) return 'EXE、ZIP 或 7Z'
+  if (!props.status) return t('install.formats')
   return props.submittedFormat
-    ? `${props.submittedFormat.toUpperCase()} 补丁`
-    : '已提交补丁'
+    ? t('install.formatPatch', { format: props.submittedFormat.toUpperCase() })
+    : t('install.submittedPatch')
 })
 function choose(event: Event) {
   const input = event.target as HTMLInputElement
@@ -53,30 +54,30 @@ function choose(event: Event) {
     </div>
     <div class="stack">
       <div>
-        <span v-if="!status" class="label">补丁文件</span>
+        <span v-if="!status" class="label">{{ t('install.patchFile') }}</span>
         <div class="filebox">
           <RemoteIcon name="file" />
           <span>
             <strong>{{ fileLabel }}</strong>
-            <small v-if="file" class="muted">{{ valid ? bytes(file.size) : '不支持此格式' }}</small>
-            <small v-else-if="!status" class="muted">从当前设备上传</small>
+            <small v-if="file" class="muted">{{ valid ? bytes(file.size) : t('install.unsupportedFormat') }}</small>
+            <small v-else-if="!status" class="muted">{{ t('install.uploadHint') }}</small>
           </span>
           <template v-if="!status">
             <input ref="fileInput" hidden type="file" accept=".exe,.zip,.7z" @change="choose" />
-            <button type="button" class="btn compact" @click="fileInput?.click()">{{ file ? '更换' : '选择文件' }}</button>
+            <button type="button" class="btn compact" @click="fileInput?.click()">{{ file ? t('install.changeFile') : t('shared.chooseFile') }}</button>
           </template>
         </div>
       </div>
       <template v-if="!status">
         <div v-if="file && !valid" class="status bad" role="alert">
-          <RemoteIcon name="alert" /><div><strong>请选择 EXE、ZIP 或 7Z 文件。</strong></div>
+          <RemoteIcon name="alert" /><div><strong>{{ t('install.chooseSupportedFile') }}</strong></div>
         </div>
         <div class="status warn">
           <RemoteIcon name="alert" />
-          <div><strong>将覆盖同名文件</strong><p>覆盖发生在宿主的游戏目录。</p></div>
+          <div><strong>{{ t('install.overwrite') }}</strong><p>{{ t('install.overwriteDetail') }}</p></div>
         </div>
         <button class="btn primary block" :disabled="!valid || busy" @click="emit('submit')">
-          <RemoteIcon name="upload" />确认上传并安装
+          <RemoteIcon name="upload" />{{ t('install.confirmUpload') }}
         </button>
       </template>
       <template v-else>
@@ -103,8 +104,8 @@ function choose(event: Event) {
           <div class="progress-meta"><span>{{ status.progressText }}</span><span>{{ Math.round(status.progress) }}%</span></div>
         </template>
         <small v-else-if="status.progressText" class="muted">{{ status.progressText }}</small>
-        <button v-if="status.action" class="btn block" @click="emit('action', status.action)">{{ actionLabels[status.action] }}</button>
-        <button v-if="status.allowRetry" class="btn block" @click="emit('action', 'review-file')">返回文件确认</button>
+        <button v-if="status.action" class="btn block" @click="emit('action', status.action)">{{ t(actionLabels[status.action]) }}</button>
+        <button v-if="status.allowRetry" class="btn block" @click="emit('action', 'review-file')">{{ t('install.reviewFile') }}</button>
       </template>
     </div>
   </section>

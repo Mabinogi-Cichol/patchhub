@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n'
 import { computed, nextTick, onMounted, onUnmounted, ref, useId, watch } from 'vue'
 import { NDrawer, NDrawerContent } from 'naive-ui'
 import RemoteIcon from '../RemoteIcon.vue'
@@ -62,9 +63,9 @@ const taskInFilter = computed(() =>
 )
 const taskBadge = computed(() => {
   switch (activity.value?.stage) {
-    case 'uploading': return '上传中'
-    case 'installing': return '安装中'
-    case 'recheck': return '待重查'
+    case 'uploading': return t('install.uploadingBadge')
+    case 'installing': return t('install.installingBadge')
+    case 'recheck': return t('install.recheckBadge')
   }
 })
 let observer: IntersectionObserver | undefined,
@@ -203,7 +204,7 @@ onUnmounted(() => {
     <section
       ref="library"
       class="library"
-      aria-label="已安装 Steam 游戏"
+      :aria-label="t('install.games')"
       :aria-busy="loading"
     >
       <div class="toolbar">
@@ -213,30 +214,30 @@ onUnmounted(() => {
             ref="searchInput"
             v-model="query"
             class="field"
-            placeholder="搜索游戏名或 AppID"
-            aria-label="搜索游戏名或 AppID"
+            :placeholder="t('install.search')"
+            :aria-label="t('install.search')"
           />
         </label>
         <button class="btn" type="button" :disabled="loading" @click="refresh">
-          <RemoteIcon name="refresh" />刷新
+          <RemoteIcon name="refresh" />{{ t('shared.refresh') }}
         </button>
       </div>
       <div v-if="gamesError" class="box empty-wall" role="alert" :title="gamesError">
         <RemoteIcon name="alert" />
-        <h3>无法读取游戏</h3>
-        <p>请确认宿主上的 Steam 库可用。</p>
-        <button class="btn" @click="refresh">重新读取游戏</button>
+        <h3>{{ t('install.gamesFailed') }}</h3>
+        <p>{{ t('install.gamesFailedHelp') }}</p>
+        <button class="btn" @click="refresh">{{ t('install.retryGames') }}</button>
       </div>
       <div v-else-if="!loading && !matches.length" class="box empty-wall">
         <RemoteIcon :name="games.length ? 'search' : 'grid'" />
-        <h3>{{ games.length ? `找不到「${query}」` : '宿主上没有已安装游戏' }}</h3>
-        <p>{{ games.length ? '可尝试其他名称或 AppID。' : '在宿主 Steam 安装游戏后刷新列表。' }}</p>
-        <button v-if="games.length" class="btn" @click="clearSearch">清除搜索</button>
-        <button v-else class="btn" @click="refresh">刷新游戏</button>
+        <h3>{{ games.length ? t('install.noMatch', { query }) : t('install.noGames') }}</h3>
+        <p>{{ games.length ? t('install.searchHelp') : t('install.noGamesHelp') }}</p>
+        <button v-if="games.length" class="btn" @click="clearSearch">{{ t('install.clearSearch') }}</button>
+        <button v-else class="btn" @click="refresh">{{ t('install.refreshGames') }}</button>
       </div>
       <template v-else>
         <p v-if="!loading || games.length" class="count" role="status">
-          {{ matches.length }} 个{{ query.trim() ? '匹配的' : '已安装' }}实例
+          {{ t(query.trim() ? 'install.matchCount' : 'install.installedCount', { count: matches.length }) }}
         </p>
         <div class="wall-grid">
           <template v-if="loading && !games.length">
@@ -268,14 +269,14 @@ onUnmounted(() => {
               <span class="poster-missing" aria-hidden="true">
                 <RemoteIcon name="image" />
                 <strong>{{ game.name }}</strong>
-                <small>无海报</small>
+                <small>{{ t('install.noPoster') }}</small>
               </span>
               <span
                 v-if="highlighted === game.game_id"
                 class="selected-tag"
                 aria-hidden="true"
               >
-                <RemoteIcon name="check" />已选
+                <RemoteIcon name="check" />{{ t('install.selected') }}
               </span>
               <span v-if="taskBadge && taskGameId === game.game_id" class="task-tag">{{ taskBadge }}</span>
             </span>
@@ -305,11 +306,11 @@ onUnmounted(() => {
         <template #header>
           <div class="drawer-head">
             <h3 :id="titleId" ref="drawerTitle" tabindex="-1">
-              {{ panelActivity ? '安装状态' : '安装到所选游戏' }}
+              {{ panelActivity ? t('install.status') : t('install.target') }}
             </h3>
             <button
               class="btn icon-btn ghost"
-              aria-label="收起安装面板"
+              :aria-label="t('install.collapse')"
               @click="drawer = false"
             >
               <RemoteIcon name="close" />
@@ -334,18 +335,18 @@ onUnmounted(() => {
       v-if="activity"
       class="task-entry"
       :class="{ 'task-entry-hidden': !showTaskEntry }"
-      aria-label="最近安装任务"
+      :aria-label="t('install.recentTask')"
     >
       <div role="status" class="task-summary">
         <strong :title="activity.game.name">{{ activity.game.name }}</strong>
         <small>AppID {{ activity.game.appid }}<template v-if="activity.game.library"> · {{ activity.game.library }}</template></small>
         <span>{{ activity.status.label }}</span>
-        <small v-if="gamesError">游戏列表暂不可用。</small>
-        <small v-else-if="!loading && !taskInList">当前游戏列表中没有此实例。</small>
+        <small v-if="gamesError">{{ t('install.listUnavailable') }}</small>
+        <small v-else-if="!loading && !taskInList">{{ t('install.taskNotInList') }}</small>
       </div>
       <div class="task-actions">
         <button ref="taskEntry" type="button" class="btn compact" @click="openTask(taskEntry)">
-          查看任务 <RemoteIcon name="arrow" />
+          {{ t('install.viewTask') }} <RemoteIcon name="arrow" />
         </button>
         <button
           v-if="taskInList"
@@ -353,13 +354,13 @@ onUnmounted(() => {
           class="btn compact ghost"
           @click="locateGame(activity.game.game_id, !taskInFilter)"
         >
-          {{ taskInFilter ? '定位游戏' : '清除搜索并定位' }}
+          {{ taskInFilter ? t('install.locateGame') : t('install.clearAndLocate') }}
         </button>
         <button
           v-if="activity.stage === 'finished'"
           type="button"
           class="btn ghost icon-btn"
-          aria-label="关闭任务提示"
+          :aria-label="t('install.dismissTask')"
           @click="dismissTask"
         >
           <RemoteIcon name="close" />

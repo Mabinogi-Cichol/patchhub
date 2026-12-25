@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useI18n } from '../i18n'
 import { computed, nextTick, ref } from 'vue'
 import { NDrawer, NModal } from 'naive-ui'
 import type { SourceSummary } from '../../../../packages/contracts/generated/protocol'
@@ -7,13 +8,15 @@ import RemoteIcon from '../RemoteIcon.vue'
 import ScriptEditor from './ScriptEditor.vue'
 import { lastCheck, sourceWarning, useSources } from './useSources'
 
+const { locale, t } = useI18n()
+const domainList = computed(() => new Intl.ListFormat(locale.value, { type: 'unit' }))
 const props = defineProps<{ api: RemoteApi; initialSources: SourceSummary[] }>()
 const { sources, feedback, notice, loading, updatingAll, listError, refreshList, mutate, act, updateAll, saved, clear } = useSources(props.api, props.initialSources)
 const managedId = ref<string | null>(null)
 const drawer = ref(false), editor = ref(false), deleting = ref(false), settingBusy = ref(false)
 const drawerCovered = ref(false)
 const editorSource = ref<SourceSummary | null>(null)
-const name = ref(''), interval = ref<number | null>(0), enabled = ref(false), settingError = ref('')
+const name = ref(''), interval = ref<number | null>(0), enabled = ref(false), settingError = ref<() => string>()
 const partialSave = ref(false)
 const deleteError = ref('')
 const deleteTarget = ref('')
@@ -50,10 +53,10 @@ const invalidInterval = computed(() =>
   managed.value?.role === 'publisher' &&
   (interval.value === null || !Number.isInteger(interval.value) || interval.value < 0),
 )
-const fieldNames = { name: '来源名称', interval: '自动更新间隔', enabled: '启用状态' }
+const fieldNames = { name: 'sources.name', interval: 'sources.interval', enabled: 'sources.enabled' }
 const groups = computed(() => [
-  { role: 'publisher', title: '索引源', entries: sources.value.filter((s) => s.role === 'publisher') },
-  { role: 'fallback_indexer', title: '补查源', entries: sources.value.filter((s) => s.role === 'fallback_indexer') },
+  { role: 'publisher', title: t('sources.index'), entries: sources.value.filter((s) => s.role === 'publisher') },
+  { role: 'fallback_indexer', title: t('sources.fallback'), entries: sources.value.filter((s) => s.role === 'fallback_indexer') },
 ])
 function manage(source: SourceSummary, event: MouseEvent) {
   manageOpener = event.currentTarget as HTMLButtonElement
@@ -61,7 +64,7 @@ function manage(source: SourceSummary, event: MouseEvent) {
   name.value = source.name
   interval.value = source.interval_hours
   enabled.value = source.enabled
-  settingError.value = ''
+  settingError.value = undefined
   partialSave.value = false
   drawer.value = true
 }
@@ -83,7 +86,7 @@ async function saveSettings() {
   const source = managed.value
   const base = `/sources/${encodeURIComponent(source.id)}`
   settingBusy.value = true
-  settingError.value = ''
+  settingError.value = undefined
   partialSave.value = false
   const changes = []
   if (name.value !== source.name) changes.push(['name', { name: name.value }] as const)
@@ -97,7 +100,7 @@ async function saveSettings() {
         if (!refreshed && managed.value) Object.assign(managed.value, body)
         partialSave.value = true
       } catch (e) {
-        settingError.value = `${fieldNames[field]}未保存。 ${errorText(e)}`
+        settingError.value = () => t('sources.fieldNotSaved', { field: t(fieldNames[field]), error: errorText(e) })
         return
       }
     }
@@ -146,19 +149,19 @@ function stateClass(source: SourceSummary) {
 }
 function rowAction(source: SourceSummary) {
   const action = feedback[source.id]?.action
-  if (action && action !== '更新') return action
-  return sourceWarning(source.status) ? '重查' : '更新'
+  if (action && action !== 'update') return t(action === 'cancel' ? 'shared.cancel' : 'sources.recheck')
+  return sourceWarning(source.status) ? t('sources.recheck') : t('sources.update')
 }
 </script>
 <template>
   <section class="sources">
     <div class="sources-toolbar">
       <button ref="toolbar" class="btn" :disabled="loading" @click="refreshList">
-        <RemoteIcon name="refresh" />刷新
+        <RemoteIcon name="refresh" />{{ t('shared.refresh') }}
       </button>
-      <button class="btn" :disabled="updatingAll" @click="updateAll">{{ updatingAll ? '正在启动更新' : '更新全部' }}</button>
+      <button class="btn" :disabled="updatingAll" @click="updateAll">{{ updatingAll ? t('sources.startingUpdates') : t('sources.updateAll') }}</button>
       <button v-if="sources.length" class="btn primary" @click="script(null, $event)">
-        <RemoteIcon name="plus" />导入脚本
+        <RemoteIcon name="plus" />{{ t('sources.importScript') }}
       </button>
     </div>
     <div
@@ -173,23 +176,23 @@ function rowAction(source: SourceSummary) {
         <p v-if="notice.detail">{{ notice.detail }}</p>
       </div>
     </div>
-    <div v-if="loading" class="source-table" aria-label="正在读取来源" aria-busy="true">
+    <div v-if="loading" class="source-table" :aria-label="t('sources.loading')" aria-busy="true">
       <div v-for="n in 3" :key="n" class="source-row">
         <div v-for="column in 3" :key="column" class="source-sk"></div>
       </div>
     </div>
     <div v-else-if="listError" class="box empty-wall" role="alert" :title="listError">
       <RemoteIcon name="alert" />
-      <h3>无法读取来源</h3>
-      <p>检查宿主连接后重新读取列表。</p>
-      <button class="btn" @click="refreshList">重新读取来源</button>
+      <h3>{{ t('sources.loadFailed') }}</h3>
+      <p>{{ t('sources.loadFailedHelp') }}</p>
+      <button class="btn" @click="refreshList">{{ t('sources.reload') }}</button>
     </div>
     <div v-else-if="!sources.length" class="box empty-wall">
       <RemoteIcon name="list" />
-      <h3>还没有订阅源</h3>
-      <p>导入 Lua 脚本添加一个来源。</p>
+      <h3>{{ t('sources.noSources') }}</h3>
+      <p>{{ t('sources.noSourcesHelp') }}</p>
       <button class="btn primary" @click="script(null, $event)">
-        <RemoteIcon name="plus" />导入脚本
+        <RemoteIcon name="plus" />{{ t('sources.importScript') }}
       </button>
     </div>
     <div v-else class="source-groups">
@@ -197,20 +200,20 @@ function rowAction(source: SourceSummary) {
         <h3>{{ group.title }}</h3>
         <div class="source-table">
           <div class="source-row header" aria-hidden="true">
-            <span>来源</span><span>启用状态</span><span>最近状态</span><span>操作</span>
+            <span>{{ t('sources.source') }}</span><span>{{ t('sources.enabled') }}</span><span>{{ t('sources.latestStatus') }}</span><span>{{ t('sources.actions') }}</span>
           </div>
-          <div v-if="!group.entries.length" class="group-empty muted small">暂无{{ group.title }}</div>
+          <div v-if="!group.entries.length" class="group-empty muted small">{{ t('sources.emptyGroup', { group: group.title }) }}</div>
           <div v-for="source in group.entries" :key="source.id" class="source-row">
             <div class="source-name">
               <strong>{{ source.name }}</strong>
               <small>
-                {{ source.origin === 'builtin' ? '内置' : '自定义' }} ·
-                {{ source.role === 'publisher' ? '官方发布者' : '补查源' }}
+                {{ source.origin === 'builtin' ? t('sources.builtin') : t('sources.custom') }} ·
+                {{ source.role === 'publisher' ? t('sources.publisher') : t('sources.fallback') }}
               </small>
             </div>
             <span class="status-text">
               <span class="dot" :class="{ off: !source.enabled }"></span>
-              {{ source.enabled ? '已启用' : '已停用' }}
+              {{ source.enabled ? t('sources.active') : t('sources.inactive') }}
             </span>
             <div class="status-text state" :class="stateClass(source)" role="status">
               <span>{{ feedback[source.id]?.label || sourceWarning(source.status) || lastCheck(source.checked_at) }}</span>
@@ -221,12 +224,12 @@ function rowAction(source: SourceSummary) {
                 v-if="source.role === 'publisher'"
                 class="btn compact"
                 :disabled="feedback[source.id]?.locked"
-                :aria-label="`${rowAction(source)}：${source.name}`"
+                :aria-label="t('sources.actionNamed', { action: rowAction(source), name: source.name })"
                 @click="act(source.id)"
               >
                 {{ rowAction(source) }}
               </button>
-              <button class="btn compact ghost" :data-manage-id="source.id" :aria-label="`管理：${source.name}`" @click="manage(source, $event)">管理</button>
+              <button class="btn compact ghost" :data-manage-id="source.id" :aria-label="t('sources.manageNamed', { name: source.name })" @click="manage(source, $event)">{{ t('sources.manage') }}</button>
             </div>
           </div>
         </div>
@@ -250,13 +253,13 @@ function rowAction(source: SourceSummary) {
           <div>
             <h3 id="source-drawer-title">{{ managed.name }}</h3>
             <p class="muted small">
-              {{ managed.origin === 'builtin' ? '内置' : '自定义' }} ·
-              {{ managed.role === 'publisher' ? '索引源' : '补查源' }}
+              {{ managed.origin === 'builtin' ? t('sources.builtin') : t('sources.custom') }} ·
+              {{ managed.role === 'publisher' ? t('sources.index') : t('sources.fallback') }}
             </p>
           </div>
           <button
             class="btn icon-btn ghost"
-            aria-label="关闭来源管理"
+            :aria-label="t('sources.closeManage')"
             :disabled="settingBusy"
             @click="drawer = false"
           >
@@ -265,20 +268,20 @@ function rowAction(source: SourceSummary) {
         </div>
         <div class="stack">
           <div class="box small muted source-info">
-            <p>页面域名　{{ managed.page_hosts.join('、') || '无' }}</p>
-            <p>下载域名　{{ managed.download_hosts.join('、') || '无' }}</p>
-            <p>索引条目　{{ managed.entry_count }}</p>
+            <p>{{ t('sources.pageHosts', { hosts: domainList.format(managed.page_hosts) || t('sources.none') }) }}</p>
+            <p>{{ t('sources.downloadHosts', { hosts: domainList.format(managed.download_hosts) || t('sources.none') }) }}</p>
+            <p>{{ t('sources.entries', { count: managed.entry_count }) }}</p>
           </div>
           <label class="switch-row">
-            启用来源
+            {{ t('sources.enableSource') }}
             <input v-model="enabled" class="switch" type="checkbox" role="switch" :disabled="settingBusy" />
           </label>
           <label class="label">
-            来源名称
+            {{ t('sources.name') }}
             <input v-model="name" class="field" type="text" :disabled="settingBusy" />
           </label>
           <div v-if="managed.role === 'publisher'" class="interval-field">
-            <label class="label" for="source-interval">自动更新间隔（小时）</label>
+            <label class="label" for="source-interval">{{ t('sources.intervalHours') }}</label>
             <input
               id="source-interval"
               v-model.number="interval"
@@ -290,15 +293,15 @@ function rowAction(source: SourceSummary) {
               :aria-invalid="invalidInterval"
               :aria-describedby="invalidInterval ? 'source-interval-error' : 'source-interval-hint'"
             />
-            <span v-if="invalidInterval" id="source-interval-error" class="small field-error" role="alert">请输入大于或等于 0 的整数。</span>
-            <span v-else id="source-interval-hint" class="small muted">填 0 关闭自动更新</span>
+            <span v-if="invalidInterval" id="source-interval-error" class="small field-error" role="alert">{{ t('sources.invalidInterval') }}</span>
+            <span v-else id="source-interval-hint" class="small muted">{{ t('sources.intervalHint') }}</span>
           </div>
           <div v-if="settingError" class="status bad" role="alert">
             <RemoteIcon name="alert" />
             <div>
-              <strong>{{ partialSave ? '部分设置已保存' : '设置未保存' }}</strong>
-              <p>{{ settingError }}</p>
-              <p>表单内容已保留。</p>
+              <strong>{{ partialSave ? t('sources.partialSave') : t('sources.saveFailed') }}</strong>
+              <p>{{ settingError() }}</p>
+              <p>{{ t('sources.formKept') }}</p>
             </div>
           </div>
           <button
@@ -306,13 +309,13 @@ function rowAction(source: SourceSummary) {
             :disabled="settingBusy || invalidInterval"
             @click="saveSettings"
           >
-            {{ settingBusy ? '正在保存' : '保存设置' }}
+            {{ settingBusy ? t('sources.saving') : t('sources.saveSettings') }}
           </button>
         </div>
         <div class="stack">
           <div class="action-row">
             <button v-if="managed.script" ref="scriptButton" class="btn" :disabled="settingBusy" @click="script(managed, $event)">
-              <RemoteIcon name="code" />{{ managed.origin === 'builtin' ? '查看脚本' : '编辑脚本' }}
+              <RemoteIcon name="code" />{{ managed.origin === 'builtin' ? t('sources.viewScript') : t('sources.editScript') }}
             </button>
             <button
               v-if="managed.origin !== 'builtin'"
@@ -321,7 +324,7 @@ function rowAction(source: SourceSummary) {
               :disabled="settingBusy"
               @click="askDelete(managed.name)"
             >
-              删除来源
+              {{ t('sources.deleteSource') }}
             </button>
           </div>
         </div>
@@ -330,19 +333,19 @@ function rowAction(source: SourceSummary) {
     <NModal v-model:show="deleting" :mask-closable="!settingBusy" :close-on-esc="!settingBusy" @after-enter="cancelDelete?.focus()" @after-leave="focusAfterDelete">
       <div class="confirm box overlay-panel stack" role="alertdialog" aria-modal="true" aria-labelledby="delete-title" aria-describedby="delete-detail">
         <div class="panel-head top">
-          <h3 id="delete-title">删除「{{ deleteTarget }}」？</h3>
-          <button class="btn icon-btn ghost" tabindex="0" aria-label="关闭删除确认" :disabled="settingBusy" @click="deleting = false">
+          <h3 id="delete-title">{{ t('sources.confirmDelete', { name: deleteTarget }) }}</h3>
+          <button class="btn icon-btn ghost" tabindex="0" :aria-label="t('sources.closeDelete')" :disabled="settingBusy" @click="deleting = false">
             <RemoteIcon name="close" />
           </button>
         </div>
-        <p id="delete-detail" class="muted">将从此宿主移除该来源及其设置。</p>
+        <p id="delete-detail" class="muted">{{ t('sources.deleteHelp') }}</p>
         <div v-if="deleteError" class="status bad" role="alert">
-          <RemoteIcon name="alert" /><div><strong>来源未删除</strong><p>{{ deleteError }}</p></div>
+          <RemoteIcon name="alert" /><div><strong>{{ t('sources.deleteFailed') }}</strong><p>{{ deleteError }}</p></div>
         </div>
         <div class="action-row right">
-          <button ref="cancelDelete" class="btn" tabindex="0" :disabled="settingBusy" @click="deleting = false">取消</button>
+          <button ref="cancelDelete" class="btn" tabindex="0" :disabled="settingBusy" @click="deleting = false">{{ t('shared.cancel') }}</button>
           <button ref="confirmDelete" class="btn danger" tabindex="0" :disabled="settingBusy" @click="remove">
-            {{ settingBusy ? '正在删除' : '删除来源' }}
+            {{ settingBusy ? t('sources.deleting') : t('sources.deleteSource') }}
           </button>
         </div>
       </div>

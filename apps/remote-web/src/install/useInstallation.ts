@@ -1,3 +1,4 @@
+import { t } from '../i18n'
 import { computed, ref, onUnmounted } from 'vue'
 import { HttpError, errorText, isCancellation, taskPath, type RemoteApi, type TaskSnapshot } from '../remote-api'
 import type { InstallProgressEvent, InstallerOutcome } from '../../../../packages/contracts/generated/protocol'
@@ -40,17 +41,16 @@ type InstallationActivity = {
   status: InstallationStatus
 }
 const stages: Partial<Record<string, string>> = {
-  connecting: '正在连接',
-  downloading: '正在读取',
-  validating: '正在校验',
-  reading_archive: '正在读取压缩包',
-  extracting: '正在解压',
-  planning: '正在准备安装',
-  applying: '正在写入文件',
-  rolling_back: '正在恢复',
-  cleanup: '正在清理',
+  connecting: 'app.connecting',
+  downloading: 'install.reading',
+  validating: 'install.validating',
+  reading_archive: 'install.readingArchive',
+  extracting: 'install.extracting',
+  planning: 'install.planning',
+  applying: 'install.applying',
+  rolling_back: 'install.rollingBack',
+  cleanup: 'install.cleanup',
 }
-const cancellingDetail = '等待宿主完成取消操作。'
 
 export function bytes(value: number) {
   if (value < 1024) return `${value} B`
@@ -178,21 +178,20 @@ export function useInstallation(api: RemoteApi, onCompleted: () => void) {
       const p = task.progress
       const failure = task.control_error
       const cancelling = task.cancel_requested && !failure
-      const label = stages[p?.stage || ''] || '正在安装'
-      const detail = p?.stage === 'applying' ? '正在应用补丁文件。' : undefined
+      const label = stages[p?.stage || ''] ?? 'install.installing'
       const progress = p?.total_bytes
         ? p.bytes_done / p.total_bytes
         : p?.total_files
           ? p.files_done / p.total_files
           : undefined
       status.value = {
-        label: failure ? '取消失败' : cancelling ? '正在取消安装' : label,
+        get label() { return failure ? t('shared.cancelFailed') : cancelling ? t('install.cancelling') : t(label) },
         tone: failure ? 'warning' : 'info',
-        detail: failure ? failure.detail || failure.code : cancelling ? cancellingDetail : detail,
-        progressText: [
+        get detail() { return failure ? failure.detail || failure.code : cancelling ? t('install.cancellingDetail') : p?.stage === 'applying' ? t('install.applyingDetail') : undefined },
+        get progressText() { return [
           p?.total_bytes != null && `${bytes(p.bytes_done)} / ${bytes(p.total_bytes)}`,
-          p?.total_files != null && `文件 ${p.files_done} / ${p.total_files}`,
-        ].filter(Boolean).join(' · '),
+          p?.total_files != null && t('install.fileCount', { done: p.files_done, total: p.total_files }),
+        ].filter(Boolean).join(' · ') },
         progress: progress === undefined ? undefined : Math.min(100, progress * 100),
         action: cancelling ? undefined : 'cancel-install',
       }
@@ -208,20 +207,19 @@ export function useInstallation(api: RemoteApi, onCompleted: () => void) {
       : task.error && isCancellation(task.error)
     const completed = result?.disposition === 'completed'
     status.value = {
-      label: completed ? '安装完成' : cancelled ? '安装已取消' : '安装失败',
+      get label() { return completed ? t('install.completed') : cancelled ? t('install.cancelled') : t('install.failed') },
       tone: completed ? 'success' : cancelled ? 'warning' : 'error',
-      detail: completed
-        ? '补丁已写入宿主游戏目录。'
+      get detail() { return completed
+        ? t('install.completedDetail')
         : [
-            cancelled ? '任务已停止。' : '',
+            cancelled ? t('install.stopped') : '',
             result?.error || task.error?.detail || task.error?.code,
             result?.state === 'rolled_back'
-              ? '已写入的文件已回滚。'
-              : '若已开始写入，已写入的文件可能保留。',
+              ? t('install.rolledBack')
+              : t('install.filesMayRemain'),
           ]
             .filter((message): message is string => !!message)
-            .map((message) => /[。！？.!?]$/.test(message) ? message : `${message}。`)
-            .join(''),
+            .join(' ') },
       action: 'return',
     }
     if (completed && wasTracking) onCompleted()
@@ -241,8 +239,8 @@ export function useInstallation(api: RemoteApi, onCompleted: () => void) {
     } catch (error) {
       if (!isCurrent()) return
       status.value = {
-        label: cancelTask ? '取消失败' : '无法读取安装状态',
-        detail: cancelTask ? errorText(error) : `宿主可能仍在安装，请重查状态。 ${errorText(error)}`,
+        get label() { return cancelTask ? t('shared.cancelFailed') : t('install.taskReadFailed') },
+        get detail() { return cancelTask ? errorText(error) : t('install.taskReadHelp', { error: errorText(error) }) },
         tone: 'warning',
         action: 'recheck-task',
       }
@@ -262,8 +260,8 @@ export function useInstallation(api: RemoteApi, onCompleted: () => void) {
         if (expected) {
           busy.value = false
           status.value = {
-            label: '未找到本次上传回执',
-            detail: '请确认宿主状态后再手动重新提交。',
+            get label() { return t('install.missingReceipt') },
+            get detail() { return t('install.missingReceiptHelp') },
             tone: 'warning',
             action: 'recheck-receipt',
             allowRetry: !!file.value,
@@ -278,7 +276,7 @@ export function useInstallation(api: RemoteApi, onCompleted: () => void) {
         // The first poll may return a historical result.
         taskId = installation.task_id
         busy.value = true
-        status.value = { label: '正在读取安装状态' }
+        status.value = { get label() { return t('install.readingTask') } }
         void poll()
         return
       }
@@ -286,7 +284,7 @@ export function useInstallation(api: RemoteApi, onCompleted: () => void) {
         tracking.value = false
         busy.value = false
         status.value = {
-          label: '上传未完成',
+          get label() { return t('install.uploadIncomplete') },
           detail: installation.error.detail || installation.error.code,
           tone: 'error',
           action: 'review-file',
@@ -296,16 +294,16 @@ export function useInstallation(api: RemoteApi, onCompleted: () => void) {
       tracking.value = true
       busy.value = true
       status.value = {
-        label: '正在恢复上传状态',
-        detail: '正在确认宿主是否接收成功。',
+        get label() { return t('install.recoveringUpload') },
+        get detail() { return t('install.checkingUpload') },
         action: 'recheck-receipt',
       }
       schedule(() => void reconcile(installation.submission_id))
     } catch (error) {
       if (current === generation && sequence === reconcileRequest)
         status.value = {
-          label: '无法确认上传状态',
-          detail: errorText(error),
+          get label() { return t('install.unknownUpload') },
+          get detail() { return errorText(error) },
           tone: 'warning',
           action: 'recheck-receipt',
         }
@@ -327,8 +325,8 @@ export function useInstallation(api: RemoteApi, onCompleted: () => void) {
     tracking.value = true
     busy.value = true
     status.value = {
-      label: '正在上传',
-      detail: '上传完成后自动安装。',
+      get label() { return t('install.uploading') },
+      get detail() { return t('install.autoInstall') },
       progressText: `0 B / ${bytes(chosen.size)}`,
       progress: 0,
       action: 'cancel-upload',
@@ -340,8 +338,8 @@ export function useInstallation(api: RemoteApi, onCompleted: () => void) {
           if (current !== generation) return
           const sent = p.total !== null && p.sent === p.total
           status.value = {
-            label: sent ? '等待宿主确认' : '正在上传',
-            detail: sent ? '补丁文件传输完毕，正在等待安装回执。' : '上传完成后自动安装。',
+            get label() { return sent ? t('install.awaitingHost') : t('install.uploading') },
+            get detail() { return sent ? t('install.awaitingReceipt') : t('install.autoInstall') },
             progressText: `${bytes(p.sent)} / ${bytes(p.total ?? chosen.size)}`,
             progress: sent ? 100 : p.total ? (p.sent / p.total) * 100 : undefined,
             action: 'cancel-upload',
@@ -354,7 +352,7 @@ export function useInstallation(api: RemoteApi, onCompleted: () => void) {
         if (current !== generation) return
         upload = undefined
         taskId = result.task_id
-        status.value = { label: '正在安装', action: 'cancel-install' }
+        status.value = { get label() { return t('install.installing') }, action: 'cancel-install' }
         void poll()
       })
       .catch((error) => {
@@ -365,16 +363,16 @@ export function useInstallation(api: RemoteApi, onCompleted: () => void) {
           busy.value = false
           const installerBusy = error.code === 'installer_busy'
           status.value = {
-            label: installerBusy ? '宿主正在处理其他补丁' : '上传未完成',
-            detail: installerBusy ? '等宿主的当前任务结束，再重新提交文件。' : errorText(error),
+            get label() { return installerBusy ? t('install.hostBusy') : t('install.uploadIncomplete') },
+            get detail() { return installerBusy ? t('install.hostBusyHelp') : errorText(error) },
             tone: installerBusy ? 'warning' : 'error',
             action: 'review-file',
           }
           return
         }
         status.value = {
-          label: errorText(error),
-          detail: '还没有确认宿主是否接收成功。',
+          get label() { return errorText(error) },
+          get detail() { return t('install.uploadUnconfirmed') },
           tone: 'warning',
           action: 'recheck-receipt',
         }
@@ -389,7 +387,7 @@ export function useInstallation(api: RemoteApi, onCompleted: () => void) {
     if (!taskId) return
     window.clearTimeout(timer)
     generation++
-    status.value = { label: '正在取消安装', detail: cancellingDetail }
+    status.value = { get label() { return t('install.cancelling') }, get detail() { return t('install.cancellingDetail') } }
     return poll(true)
   }
   function recheck() {
