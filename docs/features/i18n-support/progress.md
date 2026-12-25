@@ -1,6 +1,6 @@
 # 多语言（i18n）支持施工记录
 
-> 状态：**进行中**（`feature/i18n-support`，阶段 1～3 已完成并提交，正在推进阶段 4）
+> 状态：**进行中**（`feature/i18n-support`，阶段 1～4 已完成并提交，正在推进阶段 5）
 
 ## 进展日志
 
@@ -33,6 +33,11 @@
   - 在 `packages/i18n/locales/{zh-CN,zh-TW,en,ja}.json` 新增 225 条 `web` 命名空间文案，并同步生成 `generated_strings.dart`。
   - 全量替换 `apps/remote-web/src/` 下 8 个文件（`App.vue`、`remote-api.ts`、`InstallView.vue`、`PatchPanel.vue`、`useInstallation.ts`、`ScriptEditor.vue`、`SourcesView.vue`、`useSources.ts`）的硬编码中文，在登录页与主导航提供语言切换控件。
   - 扩展 `apps/remote-web/test/browser.test.mjs` 覆盖四语切换、宿主语言、跟随系统与刷新持久化。
+- **阶段 4 完成**（提交 `45e86db`，Codex `gpt-6.2-sol`，`thread_id`: `01a2ac58-abd9-7c71-a33c-b7adce13f076`）：
+  - 后端 `apps/decky/backend/plugin_settings.py` 增加 `locale` 字段原子持久化与旧版 `settings.json` 自动补全 `"auto"`，`apps/decky/main.py` 暴露 `set_locale` RPC，`test_settings.py` 补充单测。
+  - 新建 `apps/decky/src/i18n.ts`（`useSyncExternalStore` 订阅共享 i18n，`auto` 按浏览器语言解析），在全局设置 → 关于页新增语言下拉选择器。
+  - 在 `packages/i18n/locales/{zh-CN,zh-TW,en,ja}.json` 新增 343 条 `decky` 命名空间文案并同步生成 `generated_strings.dart`。
+  - 全量替换 `apps/decky/src/` 下 15 个文件中的硬编码中文，更新 `apps/decky/tests/` 覆盖语言读取、切换、失败保留与反馈联动。
 
 ---
 
@@ -41,7 +46,7 @@
 - [x] **阶段 1（共享词典与 `@patchhub/ui`）**：建立 `packages/i18n/locales/{zh-CN,zh-TW,en,ja}.json` 与 `scripts/i18n.mjs`（`--check` / `--generate`），接入 `npm run test:contracts`；改造 `packages/ui` i18n 运行时与映射函数；更新 `test-flutter-presentation.mjs`。
 - [x] **阶段 2（Core / CLI）**：实现 `crates/core/src/i18n.rs` 与 Steam 语言映射；清理 `app_update.rs` 与 `cli/src/remote.rs` 硬编码中文。
 - [x] **阶段 3（Web 端）**：`apps/remote-web` 接入共享 i18n 与 Naive UI 语言包；支持宿主默认 `locale` 与 `localStorage` 持久化；新增语言切换控件；替换 8 个文件文案。
-- [ ] **阶段 4（Decky 端）**：`plugin_settings.py` 增加 `locale` 读写与 RPC；前端响应式接入与全局设置页选择器；替换 15 个文件文案。
+- [x] **阶段 4（Decky 端）**：`plugin_settings.py` 增加 `locale` 读写与 RPC；前端响应式接入与全局设置页选择器；替换 15 个文件文案。
 - [ ] **阶段 5（Windows 端）**：`apps/windows-flutter` 接入生成 Dart 词典与 `PatchHubApp` 动态 `locale` + 持久化；设置页新增语言选择器；替换 27 个文件文案并消除状态码漂移。
 - [ ] **阶段 6（验收与文档收尾）**：完成跨端契约复核、长文案布局防溢出检查、更新本文档与功能索引。
 
@@ -64,3 +69,7 @@
   - `node scripts/i18n.mjs --generate` 与 `node scripts/i18n.mjs --check`：通过。
   - `npm run typecheck -w apps/remote-web`：通过。
   - `npm test -w apps/remote-web`（`PATCHHUB_CHROMIUM` 指定本机 Edge）：通过（生产构建成功，浏览器测试 1 项通过）。
+- **阶段 4 验证**：
+  - `node scripts/i18n.mjs --check`、`npm run typecheck -w apps/decky`、`npm test -w apps/decky`（30 项）、`npm run build -w apps/decky`：全部通过。
+  - Windows `python -m unittest discover -s apps/decky/backend -p test_settings.py`（2 项）与 `scripts/test_package_artifacts.py`（2 项）：全部通过。
+  - 注：当前 WSL 环境无 `.tools/remote-test-linux`、无 `pytest`、默认 Python 3.10 缺 `tomllib` 且默认以 root 运行触发 `state_owner_mismatch`；Steam Deck 真机待实机终验。
