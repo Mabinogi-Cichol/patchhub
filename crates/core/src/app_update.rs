@@ -1,6 +1,8 @@
 //! Official application release selection shared by the desktop and Decky hosts.
 
 use crate::catalog::Platform;
+use crate::i18n::{current_locale, t};
+use crate::projection::DomainError;
 use reqwest::blocking::Client;
 use reqwest::header::HeaderMap;
 use semver::Version;
@@ -27,8 +29,16 @@ struct Release {
     assets: Vec<Value>,
 }
 
-fn version(value: &str) -> Result<Version, String> {
-    Version::parse(value.strip_prefix('v').unwrap_or(value)).map_err(|_| "无法识别版本".to_owned())
+fn update_error(code: &str, params: &[(&str, &str)]) -> DomainError {
+    DomainError::new(
+        code,
+        t(current_locale(), &format!("core.app_update.{code}"), params),
+    )
+}
+
+fn version(value: &str) -> Result<Version, DomainError> {
+    Version::parse(value.strip_prefix('v').unwrap_or(value))
+        .map_err(|_| update_error("invalid_version", &[]))
 }
 
 fn select(
@@ -37,11 +47,11 @@ fn select(
     local: &Version,
     platform: Platform,
     source: Option<&str>,
-) -> Result<Value, String> {
+) -> Result<Value, DomainError> {
     let tag = &release.tag_name;
     let remote = version(tag)?;
     if release.draft || release.prerelease || !remote.pre.is_empty() {
-        return Err("Release 不是正式版".into());
+        return Err(update_error("release_not_stable", &[]));
     }
     let newer = remote.cmp_precedence(local) == Ordering::Greater;
     let mut result = json!({
@@ -69,7 +79,7 @@ fn select(
             return Ok(None);
         };
         if item["browser_download_url"] != format!("{source}/download/{tag}/{name}") {
-            return Err("附件不属于官方冻结版本".to_owned());
+            return Err(update_error("unofficial_asset", &[]));
         }
         Ok(Some(item))
     };
@@ -78,13 +88,15 @@ fn select(
         result["sums"] = sums.clone();
         result["state"] = json!("available");
     } else {
+        let error = update_error("platform_package_unavailable", &[]);
         result["state"] = json!("unavailable");
-        result["error"] = json!("新版已发布，当前平台更新包尚不可用");
+        result["code"] = json!(error.code);
+        result["error"] = json!(error.detail);
     }
     Ok(result)
 }
 
-fn validate_debug_source(source: &str) -> Result<(), String> {
+fn validate_debug_source(source: &str) -> Result<(), DomainError> {
     let valid = Url::parse(source).is_ok_and(|url| {
         let session = url.path().strip_prefix('/').unwrap_or_default();
         url.scheme() == "http"
@@ -100,7 +112,7 @@ fn validate_debug_source(source: &str) -> Result<(), String> {
                 .all(|c| c.is_ascii_alphanumeric() || c == b'-')
     });
     if !valid {
-        return Err("debug 更新源必须是设备 loopback 的独立会话 HTTP 地址".into());
+        return Err(update_error("invalid_debug_source", &[]));
     }
     Ok(())
 }
@@ -117,7 +129,11 @@ fn retry_at(headers: &HeaderMap, now: u64) -> Option<u64> {
         })
 }
 
-fn fetch(current: &str, platform: Platform, debug_source: Option<&str>) -> Result<Value, String> {
+fn fetch(
+    current: &str,
+    platform: Platform,
+    debug_source: Option<&str>,
+) -> Result<Value, DomainError> {
     let local = version(current)?;
     let url = if let Some(source) = debug_source {
         validate_debug_source(source)?;
@@ -142,7 +158,7 @@ fn fetch(current: &str, platform: Platform, debug_source: Option<&str>) -> Resul
                 .header("X-GitHub-Api-Version", "2022-11-28")
                 .send()
         })
-        .map_err(|error| format!("更新服务连接失败：{error}"))?;
+        .map_err(|error| update_error("connection_failed", &[("error", &error.to_string())]))?;
     let status = response.status().as_u16();
     if matches!(status, 403 | 429) {
         let now = SystemTime::now()
@@ -150,25 +166,42 @@ fn fetch(current: &str, platform: Platform, debug_source: Option<&str>) -> Resul
             .unwrap_or_default()
             .as_secs();
         if let Some(retry_at) = retry_at(response.headers(), now) {
+            let error = update_error("github_rate_limited", &[]);
             return Ok(json!({"state": "failed", "current": current,
-                "error": "GitHub 请求受限，请稍后重试", "retry_at": retry_at}));
+                "code": error.code, "error": error.detail, "retry_at": retry_at}));
         }
     }
     if status != 200 {
-        return Err(format!("GitHub HTTP {status}"));
+        return Err(DomainError::new(
+            "github_http_error",
+            format!("GitHub HTTP {status}"),
+        ));
     }
-    let release = serde_json::from_reader(response).map_err(|error| error.to_string())?;
+    let release = serde_json::from_reader(response)
+        .map_err(|error| DomainError::new("invalid_release_response", error.to_string()))?;
     select(release, current, &local, platform, debug_source)
 }
 
 pub fn check(current: &str, platform: Platform, debug_source: Option<&str>) -> Value {
-    fetch(current, platform, debug_source)
-        .unwrap_or_else(|error| json!({"state": "failed", "current": current, "error": error}))
+    fetch(current, platform, debug_source).unwrap_or_else(|error| {
+        json!({"state": "failed", "current": current, "code": error.code, "error": error.detail})
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_update_reports_a_code_and_message() {
+        let response = check("invalid", Platform::Windows, None);
+        assert_eq!(response["state"], "failed");
+        assert_eq!(response["code"], "invalid_version");
+        assert_eq!(
+            response["error"],
+            t(current_locale(), "core.app_update.invalid_version", &[])
+        );
+    }
 
     #[test]
     fn semver_uses_precedence_and_ignores_build_metadata() {
@@ -216,10 +249,9 @@ mod tests {
         );
         let duplicate = release["assets"][0].clone();
         release["assets"].as_array_mut().unwrap().push(duplicate);
-        assert_eq!(
-            select(&release, Platform::Steamos).unwrap()["state"],
-            "unavailable"
-        );
+        let unavailable = select(&release, Platform::Steamos).unwrap();
+        assert_eq!(unavailable["state"], "unavailable");
+        assert_eq!(unavailable["code"], "platform_package_unavailable");
         release["assets"][1]["browser_download_url"] =
             json!("https://example.com/patchhub-windows-portable.zip");
         assert!(select(&release, Platform::Windows).is_err());

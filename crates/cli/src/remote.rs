@@ -1,4 +1,5 @@
 use base64::Engine;
+use patchhub_core::i18n::{current_locale, t};
 use patchhub_core::installer::service::{LocalArchiveFormat, LocalArchiveInput};
 use patchhub_core::projection::DomainError;
 use patchhub_protocol::*;
@@ -199,7 +200,12 @@ impl Controller {
             .parse()
             .ok()
             .filter(|ip: &Ipv4Addr| !ip.is_multicast() && !ip.is_unspecified())
-            .ok_or_else(|| DomainError::new("invalid_address", "请选择本机 IPv4 地址"))?;
+            .ok_or_else(|| {
+                DomainError::new(
+                    "invalid_address",
+                    t(current_locale(), "core.remote.invalid_address", &[]),
+                )
+            })?;
         for name in ["index.html", "app.js", "style.css"] {
             if !assets.join(name).is_file() {
                 return Err(DomainError::new("remote_asset_missing", name));
@@ -455,7 +461,11 @@ fn read_json(
         .map_err(|e| HttpErr::msg(400, "invalid_request", e.to_string()))?
     {
         Value::Object(m) => Ok(m),
-        _ => Err(HttpErr::msg(400, "invalid_request", "需要 JSON 对象")),
+        _ => Err(HttpErr::msg(
+            400,
+            "invalid_request",
+            t(current_locale(), "core.remote.json_object_required", &[]),
+        )),
     }
 }
 
@@ -591,12 +601,22 @@ fn f_str(m: &serde_json::Map<String, Value>, k: &str) -> Result<String, HttpErr>
     m.get(k)
         .and_then(Value::as_str)
         .map(Into::into)
-        .ok_or_else(|| HttpErr::msg(400, "invalid_request", format!("无效字段：{k}")))
+        .ok_or_else(|| {
+            HttpErr::msg(
+                400,
+                "invalid_request",
+                t(current_locale(), "core.remote.invalid_field", &[("k", k)]),
+            )
+        })
 }
 fn f_bool(m: &serde_json::Map<String, Value>, k: &str) -> Result<bool, HttpErr> {
-    m.get(k)
-        .and_then(Value::as_bool)
-        .ok_or_else(|| HttpErr::msg(400, "invalid_request", format!("无效字段：{k}")))
+    m.get(k).and_then(Value::as_bool).ok_or_else(|| {
+        HttpErr::msg(
+            400,
+            "invalid_request",
+            t(current_locale(), "core.remote.invalid_field", &[("k", k)]),
+        )
+    })
 }
 fn exec(p: RequestParams) -> Result<Value, HttpErr> {
     runtime::execute(&p, "").map_err(HttpErr::domain)
@@ -987,7 +1007,15 @@ fn check_dir_safe(dir: &Path) -> Result<(), HttpErr> {
                 #[cfg(not(windows))]
                 let linked = m.file_type().is_symlink();
                 if linked || !m.file_type().is_dir() {
-                    return Err(HttpErr::msg(500, "storage_error", "暂存路径不是普通目录"));
+                    return Err(HttpErr::msg(
+                        500,
+                        "storage_error",
+                        t(
+                            current_locale(),
+                            "core.remote.invalid_staging_directory",
+                            &[],
+                        ),
+                    ));
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => (),

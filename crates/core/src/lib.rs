@@ -8,6 +8,7 @@ pub mod catalog;
 pub mod clock;
 pub mod detection;
 pub mod download;
+pub mod i18n;
 pub mod install;
 pub mod installer;
 pub mod keyvalues;
