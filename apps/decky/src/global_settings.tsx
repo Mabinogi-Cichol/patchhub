@@ -1,10 +1,11 @@
+import { t, type LocalePreference, type SourceSubscription } from "@patchhub/ui";
 import { toaster } from "@decky/api";
 import { Button, DropdownItem, Focusable, PanelSection, ToggleField } from "@decky/ui";
-import type { SourceSubscription } from "@patchhub/ui";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ScriptSourceDocument } from "../../../packages/contracts/generated/protocol";
 import { AppUpdatePanel } from './app-update';
 import { autoCleanupNote, backupClearNote, backupSummary, cacheClearNote, cacheSummary, gameCacheClearNote, type BackupInventory, type CacheInventory, type Settings } from "./cache";
+import { useI18n } from "./i18n";
 import { ScriptSourceEditor } from "./script-source-editor";
 import { scriptSourceError } from "./script-source-error";
 import { feedbackFor } from "./session";
@@ -29,54 +30,81 @@ export function GlobalCache() {
   useEffect(() => {
     let live = true;
     getSettings().then(v => live && setSettings(v)).catch(() => live && setFailed(true));
-    cacheStatus().then(v => live && setCache(v)).catch(() => live && setCacheError("读取下载缓存占用失败。"));
-    gameCacheStatus().then(v => live && setGameCache(v)).catch(() => live && setGameCacheError("读取本地游戏数据缓存占用失败。"));
-    backupStatus().then(v => live && setBackups(v)).catch(() => live && setBackupError("读取安装备份占用失败。"));
+    cacheStatus().then(v => live && setCache(v)).catch(() => live && setCacheError("decky.settings.downloadSizeFailed"));
+    gameCacheStatus().then(v => live && setGameCache(v)).catch(() => live && setGameCacheError("decky.settings.gameSizeFailed"));
+    backupStatus().then(v => live && setBackups(v)).catch(() => live && setBackupError("decky.settings.backupSizeFailed"));
     return () => { live = false; };
   }, []);
 
-  const toggle = (enabled: boolean) => void session.work(enabled ? "正在开启自动清理…" : "正在关闭自动清理…",
-    () => setAutoCleanup(enabled), v => { setSettings(v); session.update({ note: autoCleanupNote(v.auto_cleanup) }); });
+  const toggle = (enabled: boolean) => void session.work(() => t(enabled ? "decky.settings.enablingCleanup" : "decky.settings.disablingCleanup"),
+    () => setAutoCleanup(enabled), v => { setSettings(v); session.update({ note: () => autoCleanupNote(v.auto_cleanup) }); });
   function runCleanup<R, I>(label: string, cleanFn: () => Promise<R>, statusFn: () => Promise<I>,
     setInv: (v: I | null) => void, setErr: (e: string) => void, errMsg: string, noteFn: (r: R) => string, after?: () => void) {
     let ok = false;
-    void session.work(label, async () => {
+    void session.work(() => t(label), async () => {
       const res = await cleanFn();
       ok = true;
       try { setInv(await statusFn()); setErr(""); } catch { setInv(null); setErr(errMsg); }
       return res;
-    }, v => session.update({ note: noteFn(v) })).then(() => { if (ok) after?.(); });
+    }, v => session.update({ note: () => noteFn(v) })).then(() => { if (ok) after?.(); });
   }
 
   return <div className="patch-page">
     <div>{busy && <Status>{busy}</Status>}{error && <Status warning>{error}</Status>}{state.sourceReadError && <Status warning>{state.sourceReadError}</Status>}{note && <Status>{note}</Status>}</div>
-    <Status>全局设置，对所有游戏生效。</Status>
-    <PanelSection title="下载缓存">
+    <Status>{t("decky.settings.globalHint")}</Status>
+    <PanelSection title={t("decky.settings.downloadCache")}>
       {settings ? <>
-        <Row><ToggleField label="安装成功后自动删除下载缓存" checked={settings.auto_cleanup} disabled={!!busy} onChange={toggle} /></Row>
-        <InfoRow label="当前占用">{cache ? cacheSummary(cache) : cacheError || "正在统计下载缓存…"}</InfoRow>
-        <Row><Status>{settings.auto_cleanup ? "安装成功后删除本次下载的补丁包。" : "缓存将保留直至手动清理。"}</Status></Row>
+        <Row><ToggleField label={t("decky.settings.autoCleanup")} checked={settings.auto_cleanup} disabled={!!busy} onChange={toggle} /></Row>
+        <InfoRow label={t("decky.settings.usage")}>{cache ? cacheSummary(cache) : t(cacheError || "decky.settings.readingDownloadSize")}</InfoRow>
+        <Row><Status>{settings.auto_cleanup ? t("decky.settings.autoCleanupHint") : t("decky.settings.manualCleanupHint")}</Status></Row>
         {cache?.diagnostics.map((f, i) => <Row key={i}><Status warning>{f.detail || f.code}</Status></Row>)}
-        <Row><Action disabled={!!busy} onClick={() => runCleanup("正在清理下载缓存…", clearCache, cacheStatus, setCache, setCacheError, "清理已返回，但刷新下载缓存占用失败，请重开页面查看。", cacheClearNote)}>清理下载缓存</Action></Row>
-      </> : <Row><Status warning={failed}>{failed ? "读取缓存设置失败。" : "正在读取缓存设置…"}</Status></Row>}
+        <Row><Action disabled={!!busy} onClick={() => runCleanup("decky.settings.clearingDownload", clearCache, cacheStatus, setCache, setCacheError, "decky.settings.downloadRefreshFailed", cacheClearNote)}>{t("decky.settings.clearDownload")}</Action></Row>
+      </> : <Row><Status warning={failed}>{failed ? t("decky.settings.readFailed") : t("decky.settings.reading")}</Status></Row>}
     </PanelSection>
-    <PanelSection title="本地游戏数据缓存">
-      <InfoRow label="当前占用">{gameCache ? cacheSummary(gameCache) : gameCacheError || "正在统计本地游戏数据缓存…"}</InfoRow>
-      <Row><Status>清理本地缓存的订阅源索引、游戏详情、匹配结果和更新状态记录；清理后需要重新刷新订阅源或匹配游戏。游戏文件、已安装补丁、订阅配置及自定义导入脚本会保留。</Status></Row>
-      {sourceBusy && <Row><Status warning>有订阅源更新或游戏匹配任务正在进行，请任务结束后重试。</Status></Row>}
+    <PanelSection title={t("decky.settings.gameCache")}>
+      <InfoRow label={t("decky.settings.usage")}>{gameCache ? cacheSummary(gameCache) : t(gameCacheError || "decky.settings.readingGameSize")}</InfoRow>
+      <Row><Status>{t("decky.settings.gameCacheHint")}</Status></Row>
+      {sourceBusy && <Row><Status warning>{t("decky.settings.sourceBusy")}</Status></Row>}
       {gameCache?.diagnostics.map((f, i) => <Row key={i}><Status warning>{f.detail || f.code}</Status></Row>)}
-      <Row><Action disabled={!!busy || sourceBusy} onClick={() => runCleanup("正在清理本地游戏数据缓存…", cleanupGameCache, gameCacheStatus, setGameCache, setGameCacheError, "清理已返回，但刷新本地游戏数据缓存占用失败，请重开页面查看。", gameCacheClearNote, () => void session.refreshAfterCacheCleanup())}>清理游戏缓存</Action></Row>
+      <Row><Action disabled={!!busy || sourceBusy} onClick={() => runCleanup("decky.settings.clearingGame", cleanupGameCache, gameCacheStatus, setGameCache, setGameCacheError, "decky.settings.gameRefreshFailed", gameCacheClearNote, () => void session.refreshAfterCacheCleanup())}>{t("decky.settings.clearGame")}</Action></Row>
     </PanelSection>
-    <PanelSection title="安装备份">
-      <InfoRow label="当前占用">{backups ? backupSummary(backups) : backupError || "正在统计安装备份…"}</InfoRow>
-      <Row><Status>删除所有安装备份，包括中断任务留下的备份；清理后无法用这些备份恢复原文件。</Status></Row>
+    <PanelSection title={t("decky.settings.backups")}>
+      <InfoRow label={t("decky.settings.usage")}>{backups ? backupSummary(backups) : t(backupError || "decky.settings.readingBackupSize")}</InfoRow>
+      <Row><Status>{t("decky.settings.backupHint")}</Status></Row>
       {backups?.failures.map((f, i) => <Row key={i}><Status warning>{f.detail || f.code}</Status></Row>)}
-      <Row><Action disabled={!!busy} onClick={() => runCleanup("正在清理全部安装备份…", cleanupBackups, backupStatus, setBackups, setBackupError, "清理已返回，但刷新备份占用失败，请重开页面查看。", backupClearNote)}>清理全部安装备份</Action></Row>
+      <Row><Action disabled={!!busy} onClick={() => runCleanup("decky.settings.clearingBackups", cleanupBackups, backupStatus, setBackups, setBackupError, "decky.settings.backupRefreshFailed", backupClearNote)}>{t("decky.settings.clearBackups")}</Action></Row>
     </PanelSection>
   </div>;
 }
 
-export const GlobalAbout = () => <div className="patch-page"><Status>全局设置，对所有游戏生效。</Status><AppUpdatePanel /></div>;
+export function GlobalAbout() {
+  const { preference, t, setLanguage } = useI18n();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const languages: { data: LocalePreference; label: string }[] = [
+    { data: "auto", label: t("decky.language.auto") },
+    { data: "zh-CN", label: t("decky.language.zh-CN") },
+    { data: "zh-TW", label: t("decky.language.zh-TW") },
+    { data: "en", label: t("decky.language.en") },
+    { data: "ja", label: t("decky.language.ja") },
+  ];
+  async function changeLanguage(next: LocalePreference) {
+    setSaving(true);
+    setError(null);
+    try { await setLanguage(next); }
+    catch (failure) { setError(String(failure)); }
+    finally { setSaving(false); }
+  }
+  return <div className="patch-page">
+    <Status>{t("decky.settings.globalHint")}</Status>
+    <PanelSection>
+      <Row><DropdownItem label={t("decky.language.label")} layout="below" rgOptions={languages} selectedOption={preference}
+        disabled={saving} onChange={option => void changeLanguage(option.data)} /></Row>
+      {error !== null && <Row><Status warning>{t("decky.language.saveFailed", { detail: error })}</Status></Row>}
+    </PanelSection>
+    <AppUpdatePanel />
+  </div>;
+}
 
 export function GlobalRemote() {
   const [status, setStatus] = useState<RemoteStatus | null>(null);
@@ -87,7 +115,7 @@ export function GlobalRemote() {
   async function changeRemote(enabled?: boolean) {
     setBusy(true);
     setError("");
-    const action = enabled === undefined ? "读取 Remote 状态" : enabled ? "Remote 启动" : "Remote 关闭";
+    const action = enabled === undefined ? t("decky.settings.readRemote") : enabled ? t("decky.settings.startRemote") : t("decky.settings.stopRemote");
     try {
       const v = await (enabled === undefined ? getRemoteStatus() : enabled ? startRemote(address) : stopRemote());
       if (!live.current) return;
@@ -95,35 +123,35 @@ export function GlobalRemote() {
       if (enabled === undefined)
         setAddress(prev => v.enabled && v.url ? new URL(v.url).hostname : v.addresses.includes(prev) ? prev : v.addresses[0] ?? "");
     } catch (f) {
-      if (live.current) setError(`${action}失败：${String(f)}`);
+      if (live.current) setError(t("decky.settings.remoteFailed", { action, detail: String(f) }));
     } finally {
       if (live.current) setBusy(false);
     }
   }
   useEffect(() => { live.current = true; void changeRemote(); return () => { live.current = false; }; }, []);
-  const openRemote = (u: string) => { setError(""); try { SteamClient.System.OpenInSystemBrowser(u); } catch (f) { setError(`无法打开 Remote 网页：${String(f)}`); } };
+  const openRemote = (u: string) => { setError(""); try { SteamClient.System.OpenInSystemBrowser(u); } catch (f) { setError(t("decky.settings.openRemoteFailed", { detail: String(f) })); } };
   const copyKey = async (k: string) => {
     setError("");
-    try { await navigator.clipboard.writeText(k); toaster.toast({ title: "PatchHub Remote", body: "已复制密钥" }); }
-    catch (f) { if (live.current) setError(`复制密钥失败：${String(f)}`); }
+    try { await navigator.clipboard.writeText(k); toaster.toast({ title: "PatchHub Remote", body: t("decky.settings.keyCopied") }); }
+    catch (f) { if (live.current) setError(t("decky.settings.copyKeyFailed", { detail: String(f) })); }
   };
   return <div className="patch-page">
-    <Status>在可信局域网中的电脑或手机打开访问地址，输入访问密钥即可管理这台设备的全局来源。HTTP 连接以明文传输。</Status>
+    <Status>{t("decky.settings.remoteHint")}</Status>
     {error && <Status warning>{error}</Status>}
     <PanelSection title="Remote">
-      <Row><Action disabled={busy} onClick={() => changeRemote()}>刷新状态与网络地址</Action></Row>
+      <Row><Action disabled={busy} onClick={() => changeRemote()}>{t("decky.settings.refreshRemote")}</Action></Row>
       {status && <>
-        {status.addresses.length ? <Row><DropdownItem label="局域网 IPv4 地址" layout="below" disabled={busy || status.enabled} rgOptions={status.addresses.map(v => ({ data: v, label: v }))} selectedOption={address} onChange={o => setAddress(o.data)} /></Row> : <Row><Status>未找到可用的局域网 IPv4 地址。</Status></Row>}
-        <Row><ToggleField label="启用 Remote" checked={status.enabled} disabled={busy || (!status.enabled && !address)} onChange={e => void changeRemote(e)} /></Row>
+        {status.addresses.length ? <Row><DropdownItem label={t("decky.settings.lanAddress")} layout="below" disabled={busy || status.enabled} rgOptions={status.addresses.map(v => ({ data: v, label: v }))} selectedOption={address} onChange={o => setAddress(o.data)} /></Row> : <Row><Status>{t("decky.settings.noLanAddress")}</Status></Row>}
+        <Row><ToggleField label={t("decky.settings.enableRemote")} checked={status.enabled} disabled={busy || (!status.enabled && !address)} onChange={e => void changeRemote(e)} /></Row>
         {status.enabled && status.url && status.access_key && <>
-          <section className="patch-remote-connection" aria-label="Remote 连接信息">
-            <dl><dt>访问地址</dt><dd className="patch-kv-value">{status.url}</dd><dt>本次访问密钥</dt><dd className="patch-remote-pin">{status.access_key}</dd></dl>
+          <section className="patch-remote-connection" aria-label={t("decky.settings.remoteConnection")}>
+            <dl><dt>{t("decky.settings.accessUrl")}</dt><dd className="patch-kv-value">{status.url}</dd><dt>{t("decky.settings.accessKey")}</dt><dd className="patch-remote-pin">{status.access_key}</dd></dl>
             <Focusable className="patch-actions" flow-children="right">
-              <Button disabled={busy} onClick={() => openRemote(status.url!)}>打开网页</Button>
-              <Button disabled={busy} onClick={() => copyKey(status.access_key!)}>复制密钥</Button>
+              <Button disabled={busy} onClick={() => openRemote(status.url!)}>{t("decky.settings.openPage")}</Button>
+              <Button disabled={busy} onClick={() => copyKey(status.access_key!)}>{t("decky.settings.copyKey")}</Button>
             </Focusable>
           </section>
-          <Row><Status>关闭设置页后仍可访问；停用或插件卸载后停止监听，再次启用将更换密钥。</Status></Row>
+          <Row><Status>{t("decky.settings.remoteLifecycle")}</Status></Row>
         </>}
       </>}
     </PanelSection>
@@ -142,30 +170,30 @@ export function GlobalSources() {
   async function editScript(sourceId?: string, readOnly = false) {
     if (session.getSnapshot().busy) return;
     if (!sourceId) { setEditor({}); return; }
-    session.update({ busy: "正在读取脚本…", busySince: Date.now() });
+    session.update({ busy: () => t("decky.settings.readingScript"), busySince: Date.now() });
     try { setEditor({ document: await getScriptSource(sourceId), readOnly }); }
-    catch (f) { session.setFeedback({ error: `读取脚本失败：${scriptSourceError(f)}`, note: null }); }
+    catch (f) { session.setFeedback({ error: () => t("decky.settings.scriptReadFailed", { detail: scriptSourceError(f) }), note: null }); }
     finally { session.update({ busy: null, busySince: null }); }
   }
   async function saveScript(code: string, sourceId: string | null, apiVersion: number) {
-    if (session.getSnapshot().busy) throw Error("其他操作正在进行，请稍后保存");
-    session.update({ busy: "正在保存脚本…", busySince: Date.now() });
+    if (session.getSnapshot().busy) throw Error(t("decky.settings.saveBusy"));
+    session.update({ busy: () => t("decky.settings.savingScript"), busySince: Date.now() });
     try {
       const result = await importScriptSource(code, sourceId, apiVersion);
       session.commitScriptSource(session.getSnapshot().report?.sources ?? [], result.settings_revision);
       const initialUpdate = sourceId === null && result.rule.role === "publisher" && result.rule.enabled;
-      let refreshError: string | null = null;
+      let refreshError: (() => string) | null = null;
       try {
         await session.refreshSources();
         await session.projectRows(session.getSnapshot().report?.installs.map(r => r.game.instance_id) ?? []);
-      } catch (f) { refreshError = `脚本已保存，但刷新来源或游戏状态失败：${scriptSourceError(f)}`; }
+      } catch (f) { refreshError = () => t("decky.settings.scriptRefreshFailed", { detail: scriptSourceError(f) }); }
       if (initialUpdate) await session.updateSource(result.rule.id, true);
       session.setFeedback(refreshError ? { error: refreshError, note: null }
-        : { note: initialUpdate ? "脚本已导入，正在进行初次订阅更新。" : "脚本已保存，尚未执行。请更新来源或重新匹配游戏。", error: null });
+        : { note: () => t(initialUpdate ? "decky.settings.scriptImported" : "decky.settings.scriptSaved"), error: null });
     } finally { session.update({ busy: null, busySince: null }); }
   }
   const tasks = Object.values(sourceTasks).filter(t => !sourceTaskTerminal(t.state));
-  const changeSources = (action: () => Promise<SourceSubscription[]>, affectsMatching = true) => void session.work("正在更新补丁源…", async () => {
+  const changeSources = (action: () => Promise<SourceSubscription[]>, affectsMatching = true) => void session.work(() => t("decky.settings.updatingSources"), async () => {
     const sources = await action();
     if (affectsMatching) session.invalidateDiscovery();
     await session.refreshSourceSettings();
@@ -173,7 +201,7 @@ export function GlobalSources() {
   }, () => {});
 
   return <><div>{busy && <Status>{busy}</Status>}{error && <Status warning>{error}</Status>}{state.sourceReadError && <Status warning>{state.sourceReadError}</Status>}{note && <Status>{note}</Status>}</div>
-    <Row><Action disabled={!!busy} onClick={() => void session.work("正在刷新来源…", () => session.refreshSourceSettings(), () => {})}>刷新来源</Action></Row>
+    <Row><Action disabled={!!busy} onClick={() => void session.work(() => t("decky.settings.refreshingSources"), () => session.refreshSourceSettings(), () => {})}>{t("decky.settings.refreshSources")}</Action></Row>
     {editor && <div ref={editorSection}><ScriptSourceEditor document={editor.document} readOnly={editor.readOnly}
       onLoadPrompt={editor.document || editor.readOnly ? undefined : async () => (await getScriptSourcePrompt()).prompt}
       onSave={saveScript} onClose={() => setEditor(null)} /></div>}

@@ -1,15 +1,29 @@
-import { reason, type Install, type MatchGamesResult, type ProjectInstancesResult, type ScanResult, type SourceSubscription, type SourceUpdateResult, type TransactionRecord } from "@patchhub/ui";
+import { t, reason, type Install, type MatchGamesResult, type ProjectInstancesResult, type ScanResult, type SourceSubscription, type SourceUpdateResult, type TransactionRecord } from "@patchhub/ui";
 import type { SourceTaskApi, SourceTaskSnapshot } from "./source-tasks";
 
 export type RowDiscovery = NonNullable<Install["discovery"]>;
 type Snapshot = { report: ScanResult; transactions: TransactionRecord[] };
 type Diagnostics = Array<{ code: string; detail?: string | null; source_id?: string | null }>;
+type Message = string | (() => string) | null;
 type SessionState = {
-  report: ScanResult | null; transactions: TransactionRecord[]; busy: string | null; busySince: number | null;
-  error: string | null; note: string | null; installationReadError: string | null; sourceReadError: string | null;
+  report: ScanResult | null; transactions: TransactionRecord[]; busy: Message; busySince: number | null;
+  error: Message; note: Message; installationReadError: Message; sourceReadError: Message;
   errorInstance: string | null; noteInstance: string | null;
   sourceTasks: Record<string, SourceTaskSnapshot>; expandedSources: Record<string, boolean>;
 };
+const renderMessage = (message: Message) => typeof message === "function" ? message() : message;
+
+function sessionSnapshot(state: SessionState) {
+  return {
+    ...state,
+    // Translate retained task messages when read, including after a language change.
+    get busy() { return renderMessage(state.busy); },
+    get error() { return renderMessage(state.error); },
+    get note() { return renderMessage(state.note); },
+    get installationReadError() { return renderMessage(state.installationReadError); },
+    get sourceReadError() { return renderMessage(state.sourceReadError); },
+  };
+}
 
 const ACTIVE_POLL_MS = 1000, IDLE_POLL_MS = 3000;
 const sourceTaskTerminal = (s: SourceTaskSnapshot["state"]) => s === "completed" || s === "cancelled" || s === "failed";
@@ -44,8 +58,8 @@ function invalidateRowDiscovery(row: Install, sourceId?: string): Install {
 
 export function feedbackFor(state: Pick<SessionState, "error" | "note" | "errorInstance" | "noteInstance">, instance: string | null = null) {
   return {
-    error: state.errorInstance === null || state.errorInstance === instance ? state.error : null,
-    note: state.noteInstance === null || state.noteInstance === instance ? state.note : null,
+    error: state.errorInstance === null || state.errorInstance === instance ? renderMessage(state.error) : null,
+    note: state.noteInstance === null || state.noteInstance === instance ? renderMessage(state.note) : null,
   };
 }
 
@@ -53,6 +67,7 @@ export function createManagerSession(readSnapshot: () => Promise<Snapshot>, sour
   readInstallationRevision?: () => Promise<{ epoch: string; revision: number }>) {
   let state: SessionState = { report: null, transactions: [], busy: null, busySince: null, error: null, note: null,
     installationReadError: null, sourceReadError: null, errorInstance: null, noteInstance: null, sourceTasks: {}, expandedSources: {} };
+  let snapshot = sessionSnapshot(state);
   let attemptedInitialScan = false, pollSubscribers = 0, installationSubscribers = 0, installationRecheck = false;
   let visibilityGeneration = 0, observedSettings = 0, readSequence = 0, sourcesSequence = 0, pendingSources = false;
   let pollTimer: ReturnType<typeof setTimeout> | null = null, installationTimer: ReturnType<typeof setTimeout> | null = null;
@@ -65,16 +80,17 @@ export function createManagerSession(readSnapshot: () => Promise<Snapshot>, sour
     if ("error" in value && !("errorInstance" in value)) value = { ...value, errorInstance: null };
     if ("note" in value && !("noteInstance" in value)) value = { ...value, noteInstance: null };
     state = { ...state, ...value };
+    snapshot = sessionSnapshot(state);
     listeners.forEach(fn => fn());
   };
-  const setFeedback = (value: { error?: string | null; note?: string | null }, instance: string | null = null) =>
+  const setFeedback = (value: { error?: Message; note?: Message }, instance: string | null = null) =>
     update({ ...value, ...("error" in value ? { errorInstance: instance } : {}), ...("note" in value ? { noteInstance: instance } : {}) });
 
-  async function work<T>(label: string, action: () => Promise<T>, onSuccess: (v: T) => void | Promise<void>, instance: string | null = null) {
+  async function work<T>(label: NonNullable<Message>, action: () => Promise<T>, onSuccess: (v: T) => void | Promise<void>, instance: string | null = null) {
     if (state.busy) return;
     update({ busy: label, busySince: Date.now(), error: null, note: null });
     try { await onSuccess(await action()); }
-    catch (error) { setFeedback({ error: reason(String(error)) }, instance); }
+    catch (error) { setFeedback({ error: () => reason(String(error)) }, instance); }
     finally { update({ busy: null, busySince: null }); }
   }
 
@@ -103,11 +119,11 @@ export function createManagerSession(readSnapshot: () => Promise<Snapshot>, sour
 
   function refresh() {
     if (snapshotFlight || state.busy) return Promise.resolve();
-    update({ busy: "正在扫描…", busySince: Date.now(), error: null, note: null });
+    update({ busy: () => t("decky.session.scanning"), busySince: Date.now(), error: null, note: null });
     const seq = ++readSequence;
     return snapshotFlight = (async () => {
       try { acceptSnapshot(await readSnapshot(), seq); }
-      catch (error) { setFeedback({ error: `刷新安装状态失败：${reason(String(error))}` }); }
+      catch (error) { setFeedback({ error: () => t("decky.session.installRefreshFailed", { detail: reason(String(error)) }) }); }
     })().finally(() => { snapshotFlight = null; update({ busy: null, busySince: null }); });
   }
 
@@ -139,7 +155,7 @@ export function createManagerSession(readSnapshot: () => Promise<Snapshot>, sour
           if (state.installationReadError) update({ installationReadError: null });
         }
       } catch (error) {
-        if (installationSubscribers && visible === visibilityGeneration) update({ installationReadError: `刷新安装状态失败：${reason(String(error))}` });
+        if (installationSubscribers && visible === visibilityGeneration) update({ installationReadError: () => t("decky.session.installRefreshFailed", { detail: reason(String(error)) }) });
       }
     })().finally(() => { installationPoll = null; });
   }
@@ -269,8 +285,8 @@ export function createManagerSession(readSnapshot: () => Promise<Snapshot>, sour
         ids.forEach(id => pendingRows.delete(id));
         try { await projectRows(ids); } catch (e) { ids.forEach(id => pendingRows.add(id)); failure ??= e; }
       }
-      const sourceReadError = failure == null ? null : `刷新来源状态失败：${reason(String(failure))}`;
-      if (state.sourceReadError !== sourceReadError) update({ sourceReadError });
+      const sourceReadError = failure == null ? null : () => t("decky.session.sourceRefreshFailed", { detail: reason(String(failure)) });
+      if (snapshot.sourceReadError !== renderMessage(sourceReadError)) update({ sourceReadError });
     })().finally(() => { pendingSourceRead = null; });
   }
 
@@ -281,7 +297,7 @@ export function createManagerSession(readSnapshot: () => Promise<Snapshot>, sour
       if (rev > observedSettings) advanceSettings(rev);
       pendingSources = true;
       await retrySourceReads();
-    } catch (e) { update({ sourceReadError: `刷新来源状态失败：${reason(String(e))}` }); }
+    } catch (e) { update({ sourceReadError: () => t("decky.session.sourceRefreshFailed", { detail: reason(String(e)) }) }); }
   }
 
   async function refreshAfterCacheCleanup() {
@@ -289,7 +305,7 @@ export function createManagerSession(readSnapshot: () => Promise<Snapshot>, sour
     const seq = ++readSequence;
     snapshotFlight = (async () => {
       try { acceptSnapshot(await readSnapshot(), seq); }
-      catch (e) { update({ sourceReadError: `刷新游戏状态失败：${reason(String(e))}` }); }
+      catch (e) { update({ sourceReadError: () => t("decky.session.gameRefreshFailed", { detail: reason(String(e)) }) }); }
     })().finally(() => { snapshotFlight = null; });
     await snapshotFlight;
   }
@@ -320,7 +336,7 @@ export function createManagerSession(readSnapshot: () => Promise<Snapshot>, sour
       const val = await sourceApi.taskStatus();
       await acceptSourceTasks(Array.isArray(val) ? val : [val]);
       await retrySourceReads();
-    } catch (e) { update({ sourceReadError: `刷新来源状态失败：${reason(String(e))}` }); }
+    } catch (e) { update({ sourceReadError: () => t("decky.session.sourceRefreshFailed", { detail: reason(String(e)) }) }); }
     schedulePoll();
   }
 
@@ -344,7 +360,7 @@ export function createManagerSession(readSnapshot: () => Promise<Snapshot>, sour
           await updateSource(s.source_id, s.force);
         }
       }
-    } catch (e) { setFeedback({ error: `检查未更新订阅源失败：${reason(String(e))}` }); }
+    } catch (e) { setFeedback({ error: () => t("decky.session.staleCheckFailed", { detail: reason(String(e)) }) }); }
   }
 
   async function beginSourceTask(scope: string | null, action: () => Promise<SourceTaskSnapshot>) {
@@ -376,7 +392,7 @@ export function createManagerSession(readSnapshot: () => Promise<Snapshot>, sour
   async function setSourceInterval(sourceId: string, intervalHours: number) {
     if (!sourceApi) return;
     try { await sourceApi.setInterval(sourceId, intervalHours); await refreshSourceSettings(); }
-    catch (e) { setFeedback({ error: reason(String(e)) }); }
+    catch (e) { setFeedback({ error: () => reason(String(e)) }); }
   }
 
   function invalidateDiscovery(sourceId?: string, appid?: number) {
@@ -385,7 +401,7 @@ export function createManagerSession(readSnapshot: () => Promise<Snapshot>, sour
   }
 
   return {
-    getSnapshot: () => state,
+    getSnapshot: () => snapshot,
     subscribe(fn: () => void) { listeners.add(fn); return () => { listeners.delete(fn); }; },
     update,
     toggleSourceExpanded: (id: string) => update({ expandedSources: { ...state.expandedSources, [id]: !state.expandedSources[id] } }),

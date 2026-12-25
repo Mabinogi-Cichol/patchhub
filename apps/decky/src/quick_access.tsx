@@ -1,7 +1,8 @@
 import { DropdownItem, PanelSection, TextField } from "@decky/ui";
-import { filterInstalls, gameDisplayName, installSummary, reason, type Install } from "@patchhub/ui";
+import { t, filterInstalls, gameDisplayName, installSummary, reason, type Install } from "@patchhub/ui";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { FaGamepad } from "react-icons/fa";
+import { useI18n } from "./i18n";
 import { getListPreferences, setListPreferences, subscribeListPreferences } from "./preferences";
 import { feedbackFor } from "./session";
 import { sourceTaskTargets, sourceTaskTerminal } from "./source-tasks";
@@ -25,7 +26,7 @@ function GameButton({ item }: { item: Install }) {
   }, [name]);
   const state = matchSummary(item);
   return <div className="patch-game" data-instance={item.game.instance_id}><Action onClick={() => { lastGame = item.game.instance_id; openManager(item.game.instance_id); }}>
-    <span className="patch-game-row" aria-label={`${name}，${state}`}>
+    <span className="patch-game-row" aria-label={t("decky.quickAccess.gameLabel", { name, status: state })}>
       {icon && !badIcon ? <img className="patch-game-icon" src={icon} alt="" onError={() => setBadIcon(true)} /> : <span className="patch-game-icon patch-game-fallback"><FaGamepad aria-hidden="true" /></span>}
       <span className="patch-game-text"><span className="patch-game-name" data-overflow={travel > 0} ref={nameRef} style={{ "--travel": `${travel}px`, "--duration": `${Math.max(4, travel / 30 + 2)}s` } as React.CSSProperties}><span aria-hidden="true">{name}</span></span>
         <span className="patch-game-status">{state}</span></span>
@@ -33,6 +34,7 @@ function GameButton({ item }: { item: Install }) {
 }
 
 export function QuickAccess() {
+  const { t } = useI18n();
   useInstallationPolling();
   const state = useSyncExternalStore(session.subscribe, session.getSnapshot);
   const { report, busy, sourceTasks } = state;
@@ -51,24 +53,24 @@ export function QuickAccess() {
   }, [shown]);
   return <div className="patch-qam"><style>{css}</style>
     <div className="patch-qam-controls"><PanelSection title="PatchHub">
-      <Row><TextField label="搜索游戏名称或编号" value={query} onChange={e => setListPreferences({ query: e.target.value })} /></Row>
-      <Row><DropdownItem label="筛选" layout="below" rgOptions={filterOptions} selectedOption={filter} onChange={o => setListPreferences({ filter: o.data })} /></Row>
+      <Row><TextField label={t("decky.quickAccess.search")} value={query} onChange={e => setListPreferences({ query: e.target.value })} /></Row>
+      <Row><DropdownItem label={t("decky.quickAccess.filter")} layout="below" rgOptions={filterOptions()} selectedOption={filter} onChange={o => setListPreferences({ filter: o.data })} /></Row>
       {busy && <Row><Status>{busy}</Status></Row>}{error && <Row><Status warning>{error}</Status></Row>}
       {state.installationReadError && <Row><Status warning>{state.installationReadError}</Status></Row>}{state.sourceReadError && <Row><Status warning>{state.sourceReadError}</Status></Row>}
-      {running.map(t => <Row key={t.task_id}><QueryProgress task={t} /><Action onClick={() => void session.cancelSourceTask(t.task_id)}>取消</Action></Row>)}
+      {running.map(task => <Row key={task.task_id}><QueryProgress task={task} /><Action onClick={() => void session.cancelSourceTask(task.task_id)}>{t("decky.quickAccess.cancel")}</Action></Row>)}
       {note && <Row><Status>{note}</Status></Row>}
     </PanelSection></div>
     <div className="patch-qam-list" ref={listRef} onScroll={e => { listScroll = e.currentTarget.scrollTop; }}>
-      <PanelSection title={`游戏列表 · ${shown.length}`}>
+      <PanelSection title={t("decky.quickAccess.gameList", { count: shown.length })}>
         {shown.map(item => <Row key={item.game.instance_id}><GameButton item={item} /></Row>)}
-        {report && report.installs.length > 0 && !shown.length && <Row><Status>没有符合条件的游戏。</Status><Action onClick={() => setListPreferences({ filter: "all", query: "" })}>清除筛选</Action></Row>}
-        {report && !report.installs.length && <Row><Status>未找到 Steam 游戏。请检查游戏库或 SD 卡。</Status></Row>}
+        {report && report.installs.length > 0 && !shown.length && <Row><Status>{t("decky.quickAccess.noMatches")}</Status><Action onClick={() => setListPreferences({ filter: "all", query: "" })}>{t("decky.quickAccess.clearFilters")}</Action></Row>}
+        {report && !report.installs.length && <Row><Status>{t("decky.quickAccess.noGames")}</Status></Row>}
         {report?.diagnostics.filter(d => d.code !== "library_unavailable" && !/^(source_|discovery_|invalid_source_)/.test(d.code)).map((d, i) => <Row key={i}><Status warning>{reason(d.code)}{d.path ? ` · ${d.path}` : ""}</Status></Row>)}
       </PanelSection>
     </div>
     <div className="patch-qam-controls"><PanelSection>
-      <Row><Action onClick={openSources}>全局设置 ›</Action></Row>
-      <Row><Action onClick={() => void session.refresh()} disabled={!!busy}>重新扫描</Action></Row>
+      <Row><Action onClick={openSources}>{t("decky.quickAccess.settings")}</Action></Row>
+      <Row><Action onClick={() => void session.refresh()} disabled={!!busy}>{t("decky.quickAccess.rescan")}</Action></Row>
     </PanelSection></div>
   </div>;
 }

@@ -4,6 +4,8 @@ from pathlib import Path
 
 MAX_SETTINGS_BYTES = 64 * 1024
 DEFAULT_AUTO_CLEANUP = True
+DEFAULT_LOCALE = "auto"
+LOCALES = {"auto", "zh-CN", "zh-TW", "en", "ja"}
 _no_links = lambda path: all(not p.is_symlink() and not (hasattr(p, "is_junction") and p.is_junction()) for p in (path, *path.parents))
 
 
@@ -28,6 +30,7 @@ def _write_json(path, data):
 class Settings:
     def __init__(self, state_dir):
         self.path, self.auto_cleanup, self.diagnostics = Path(state_dir).absolute() / "settings.json", DEFAULT_AUTO_CLEANUP, []
+        self.locale = DEFAULT_LOCALE
         self._load()
 
     def _load(self):
@@ -37,15 +40,25 @@ class Settings:
                 raise ValueError("invalid_settings")
             data = json.loads(self.path.read_text(encoding="utf-8"))
             ac = data.get("auto_cleanup", DEFAULT_AUTO_CLEANUP)
-            if not isinstance(ac, bool): raise ValueError("invalid_settings")
+            locale = data.get("locale", DEFAULT_LOCALE)
+            if not isinstance(ac, bool) or not isinstance(locale, str) or locale not in LOCALES:
+                raise ValueError("invalid_settings")
             self.auto_cleanup = ac
-            if data.get("schema_version") != 4 or set(data) != {"schema_version", "auto_cleanup"}: self._save()
+            self.locale = locale
+            if data != self.snapshot(): self._save()
         except (OSError, ValueError, json.JSONDecodeError):
             self.auto_cleanup = DEFAULT_AUTO_CLEANUP
+            self.locale = DEFAULT_LOCALE
             self.diagnostics.append({"code": "settings_unavailable", "path": str(self.path)})
 
-    def _save(self): _write_json(self.path, {"schema_version": 4, "auto_cleanup": self.auto_cleanup})
-    def snapshot(self): return {"schema_version": 4, "auto_cleanup": self.auto_cleanup}
+    def _save(self): _write_json(self.path, self.snapshot())
+    def snapshot(self): return {"schema_version": 4, "auto_cleanup": self.auto_cleanup, "locale": self.locale}
     def set_auto_cleanup(self, enabled):
         if not isinstance(enabled, bool): raise ValueError("invalid_settings")
         self.auto_cleanup = enabled; self._save()
+
+    def set_locale(self, locale):
+        if not isinstance(locale, str) or locale not in LOCALES:
+            raise ValueError("invalid_settings")
+        _write_json(self.path, {**self.snapshot(), "locale": locale})
+        self.locale = locale

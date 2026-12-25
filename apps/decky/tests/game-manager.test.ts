@@ -50,6 +50,11 @@ function mount(item: Install, task?: sourceTasks.SourceTaskSnapshot) {
     "@decky/api": { callable: (method: string) => async (...args: unknown[]) => {
       methods.push(method);
       if (method === "get_remote_status") return state.remoteStatus;
+      if (method === "get_settings") return { locale: state.locale ?? "auto" };
+      if (method === "set_locale") {
+        if (state.rejectLocale) throw Error("locale write failed");
+        return { locale: state.locale = args[0] };
+      }
       if (method === "list_sources") { if (state.rejectRefresh) throw Error("列表读取失败"); return state.savedSources ?? []; }
       if (method === "get_script_source_prompt") return { prompt: "https://raw.githubusercontent.com/Mabinogi-Cichol/patchhub/main/docs/custom-subscription-sources.md" };
       if (method === "get_script_source") { if (state.rejectRead) throw Error("读取被拒绝"); return state.script; }
@@ -73,12 +78,12 @@ function mount(item: Install, task?: sourceTasks.SourceTaskSnapshot) {
     "./steam": { gamePresentation: (_a: number, name: string) => ({ name }), transactionGameName: () => "游戏", matchesGameQuery: () => true },
     "./game-artwork": { GameArtwork: (props: any) => { controls.push({ name: "GameArtwork", props }); return null; } },
     "./tasks": { tasks: { isBusy: () => false, startInstall: async (...a: unknown[]) => { installs.push(a); } } },
-    "./preferences": { getListPreferences: () => ({ filter: "all", query: "" }) }, "./app-update": {}, "./cache": {}, "./task-progress-view": {},
+    "./preferences": { getListPreferences: () => ({ filter: "all", query: "" }) }, "./app-update": { AppUpdatePanel: () => null }, "./cache": {}, "./task-progress-view": {},
     "./script-source-editor": { ScriptSourceEditor: (props: any) => { controls.push({ name: "ScriptSourceEditor", props }); return null; } },
   };
   const load = sourceLoader({ ...modules, "../../../docs/images/branding/logo.png": "logo" }, {
     crypto: { randomUUID: () => "request-1" }, URL, console,
-    navigator: { clipboard: { writeText: async (t: string) => { copies.push(t); } } },
+    navigator: { language: "ja-JP", clipboard: { writeText: async (t: string) => { copies.push(t); } } },
     SteamClient: { System: { OpenInSystemBrowser: (u: string) => { opened.push(u); } } },
   }, { index: "\nexport { Manager };" });
   const { Manager } = load("index"), { GameManager } = load("game_manager"), { QuickAccess } = load("quick_access"), { GlobalSources } = load("global_settings");
@@ -86,11 +91,49 @@ function mount(item: Install, task?: sourceTasks.SourceTaskSnapshot) {
   return {
     render: (panel?: string) => run(React.createElement(GameManager, { item, seg: "game", panel })),
     renderList: () => run(React.createElement(QuickAccess)), renderSources: () => run(React.createElement(GlobalSources)),
-    renderSettings: () => run(React.createElement(Manager)), controls,
+    renderSettings: () => run(React.createElement(Manager)), controls, initLocale: load("i18n").initLocale,
     button: (label: string) => controls.find(c => ["ButtonItem", "Button"].includes(c.name) && React.Children.toArray(c.props.children).join("") === label)!.props,
     installs, state, sourceWrites, scriptWrites, projections, copies, opened, methods, removals, sourceUpdates, settle: () => pending,
   };
 }
+
+test("language preference is loaded, persisted and reflected across settings and the game list", async () => {
+  const page = mount(game());
+  const changes: string[][] = [];
+  const stop = ui.subscribeLocale(() => changes.push([ui.getLocalePreference(), ui.getLocale()]));
+  try {
+    page.state.settingsPanel = "about";
+    await page.initLocale();
+    const language = () => page.controls.find(c => c.name === "DropdownItem")!.props;
+    assert.match(page.renderSettings(), /システム|言語/);
+    assert.equal(language().selectedOption, "auto");
+    assert.deepEqual(Array.from(language().rgOptions, (o: any) => o.data), ["auto", "zh-CN", "zh-TW", "en", "ja"]);
+    const change = async (data: string) => { language().onChange({ data }); await tick(); page.renderSettings(); };
+    await change("en");
+    assert.equal(language().label, "Language");
+    assert.equal(language().selectedOption, "en");
+    assert.equal(page.state.locale, "en");
+    assert.match(page.renderList(), /Search by game name or AppID/);
+    const filter = page.controls.find(c => c.props.label === "Filter")!.props;
+    assert.equal(filter.rgOptions[0].label, "All");
+
+    page.renderSettings();
+    await change("zh-TW");
+    assert.equal(language().label, "語言");
+    page.state.rejectLocale = true;
+    await change("zh-CN");
+    assert.equal(language().selectedOption, "zh-TW");
+    assert.match(page.renderSettings(), /locale write failed/);
+    delete page.state.rejectLocale;
+    await change("auto");
+    assert.equal(language().selectedOption, "auto");
+    assert.equal(ui.getLocale(), "ja");
+    assert.deepEqual(changes, [["auto", "ja"], ["en", "en"], ["zh-TW", "zh-TW"], ["auto", "ja"]]);
+  } finally {
+    stop();
+    ui.setLocale("zh-CN");
+  }
+});
 
 test("artwork, native sidebar pages, default layout, query animation and Remote", async () => {
   const page = mount(game());
@@ -139,7 +182,7 @@ test("sources page: script import/edit/read-only/delete/rename and game subscrip
   await assert.rejects(editor().onSave("return {", "example-com", 1), /script_source_syntax_error/);
   page.state.rejectScript = false; page.state.rejectRefresh = true;
   await editor().onSave("return { saved = true }", "example-com", 1);
-  assert.match(page.state.error, /脚本已保存，但刷新来源或游戏状态失败/);
+  assert.match(feedbackFor(page.state).error!, /脚本已保存，但刷新来源或游戏状态失败/);
   editor().onClose(); page.renderSources();
 
   const pFb = mount(game()); pFb.state.scriptRole = "fallback_indexer"; pFb.renderSources();

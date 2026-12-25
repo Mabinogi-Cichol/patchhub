@@ -1,4 +1,4 @@
-import { sourcePhaseLabel, sourceRefreshFailed } from "@patchhub/ui";
+import { t, sourcePhaseLabel, sourceRefreshFailed } from "@patchhub/ui";
 import type { MatchGamesResult, MatchUpdateEvent, ProjectInstancesResult, SourceListSnapshot, SourceSubscription, SourceUpdateResult } from "@patchhub/ui";
 
 export type SourceTaskKind = "update_source" | "match_games" | "rematch_game";
@@ -19,11 +19,11 @@ export type SourceTaskApi = {
 export const sourceTaskTerminal = (s: SourceTaskState) => s === "completed" || s === "cancelled" || s === "failed";
 export const sourceTaskPercent = (t: SourceTaskSnapshot) =>
   !t.progress || t.progress.total == null || t.progress.total <= 0 || t.progress.completed == null ? null : Math.min(100, Math.max(0, t.progress.completed / t.progress.total * 100));
-export const sourceTaskLabel = (t: SourceTaskSnapshot) =>
-  t.kind === "update_source" ? `更新来源 ${t.key}` : t.kind === "match_games" ? "匹配游戏补丁" : "重新匹配此游戏";
+export const sourceTaskLabel = (task: SourceTaskSnapshot) =>
+  task.kind === "update_source" ? t("decky.sourceTask.update", { source: task.key }) : task.kind === "match_games" ? t("decky.sourceTask.match") : t("decky.sourceTask.rematch");
 export function sourceTaskStatusText(task: SourceTaskSnapshot): string {
   const pct = sourceTaskPercent(task);
-  const phase = task.progress?.phase ? sourcePhaseLabel(task.progress.phase) : "准备中";
+  const phase = task.progress?.phase ? sourcePhaseLabel(task.progress.phase) : t("decky.sourceTask.preparing");
   const counts = task.progress?.total != null ? ` ${task.progress.completed ?? 0}/${task.progress.total}` : "";
   return `${sourceTaskLabel(task)} · ${phase}${counts}${pct != null ? ` · ${Math.round(pct)}%` : ""}`;
 }
@@ -34,7 +34,7 @@ export function sourceTaskTargets(task: SourceTaskSnapshot, instanceId: string, 
   return task.instances.includes(instanceId) || (task.appid != null && task.appid === appid);
 }
 export function sourceCardSummary(source: Pick<SourceSubscription, "role" | "status">, task?: SourceTaskSnapshot): { text: string; warning: boolean } | null {
-  if (task && !sourceTaskTerminal(task.state)) return { text: task.state === "cancelling" ? "正在取消更新…" : sourceTaskStatusText(task), warning: false };
-  if (sourceRefreshFailed(source.status)) return { text: source.role === "fallback_indexer" ? "最近补查失败" : "最近更新失败", warning: true };
+  if (task && !sourceTaskTerminal(task.state)) return { text: task.state === "cancelling" ? t("decky.sourceTask.cancelling") : sourceTaskStatusText(task), warning: false };
+  if (sourceRefreshFailed(source.status)) return { text: source.role === "fallback_indexer" ? t("decky.sourceTask.fallbackFailed") : t("decky.sourceTask.updateFailed"), warning: true };
   return null;
 }

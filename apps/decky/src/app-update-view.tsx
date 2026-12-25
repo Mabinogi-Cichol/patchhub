@@ -1,11 +1,12 @@
+import { t } from "@patchhub/ui";
 export type UpdateExecution = { state: string; stage?: string; error?: string; percent?: number;
   version?: string; restart?: string; restart_error?: string; restart_context?: number };
 export const updateExecuting = (execution?: UpdateExecution | null) => ['preparing', 'applying'].includes(execution?.state ?? '');
 
 export function updateProgressLabel(execution: UpdateExecution): string {
   const labels: Record<string, string> = {
-    cancelling: '正在取消任务并收尾', downloading: '下载中', validating: '校验中', preparing: '准备安装', backing_up: '备份中',
-    installing: '安装中', verifying: '验证中', recovering: '恢复中', cleanup: '清理中', restarting: '正在重新加载界面',
+    cancelling: t("decky.updateProgress.cancelling"), downloading: t("decky.updateProgress.downloading"), validating: t("decky.updateProgress.validating"), preparing: t("decky.updateProgress.preparing"), backing_up: t("decky.updateProgress.backingUp"),
+    installing: t("decky.updateProgress.installing"), verifying: t("decky.updateProgress.verifying"), recovering: t("decky.updateProgress.recovering"), cleanup: t("decky.updateProgress.cleanup"), restarting: t("decky.updateProgress.restarting"),
   };
-  return `${Math.floor(execution.percent ?? 0)}% · ${labels[execution.stage ?? ''] ?? '准备更新'}`;
+  return `${Math.floor(execution.percent ?? 0)}% · ${labels[execution.stage ?? ''] ?? t("decky.updateProgress.pending")}`;
 }

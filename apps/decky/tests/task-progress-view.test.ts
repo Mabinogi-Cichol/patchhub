@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { installationResult, progressStageLabel } from "@patchhub/ui";
+import { installationResult, progressStageLabel, t } from "@patchhub/ui";
 import type { TaskSnapshot } from "../src/task-controller.ts";
 
 const controls: Record<string, any>[] = [];
@@ -15,7 +15,7 @@ const native = {
 
 const exports = sourceLoader({
   "@decky/ui": native,
-  "@patchhub/ui": { reason: (c: string) => `原因：${c}`, installationResult, progressStageLabel },
+  "@patchhub/ui": { reason: (c: string) => `原因：${c}`, installationResult, progressStageLabel, t },
   "./cache": { formatSize: (b: number) => `${b} B` },
   "./task-progress": { taskProgressPercent: (t: TaskSnapshot | null) => t ? 50 : null },
   "./game-artwork": { GameArtwork: ({ appid }: { appid: number }) => appid === 1 ? React.createElement("img", { "data-game-artwork": appid, alt: "" }) : null },

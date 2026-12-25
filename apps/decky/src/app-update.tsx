@@ -1,3 +1,4 @@
+import { t } from "@patchhub/ui";
 import { callable, toaster } from '@decky/api';
 import { DialogButton, Field, PanelSection, PanelSectionRow, Navigation } from '@decky/ui';
 import { useEffect, useRef, useState } from 'react';
@@ -32,7 +33,7 @@ export async function waitForAppUpdate() {
   while (true) {
     const v = await status();
     if (!['preparing', 'applying'].includes(v.execution?.state ?? '')) {
-      if (v.needs_recovery) throw new Error('应用更新尚需恢复，请在全局设置中恢复更新');
+      if (v.needs_recovery) throw new Error(t("decky.update.recoveryRequired"));
       return;
     }
     await new Promise(r => setTimeout(r, 500));
@@ -47,7 +48,7 @@ export function startAppUpdateNotifications() {
       if (!active) return;
       const v = await claimNotice();
       if (!active || !v) return;
-      toaster.toast({ title: `发现新版 ${v.tag}`, body: 'PatchHub · 点击查看更新', onClick: () => { Navigation.Navigate(settingsRoutes.about); Navigation.CloseSideMenus(); } });
+      toaster.toast({ title: t("decky.update.newVersion", { version: String(v.tag) }), body: t("decky.update.viewUpdate"), onClick: () => { Navigation.Navigate(settingsRoutes.about); Navigation.CloseSideMenus(); } });
     } catch (e) { console.warn('app_update_notice_failed', e); }
     finally { if (active) timer = setTimeout(() => void inspect(), 60000); }
   };
@@ -67,31 +68,31 @@ export function AppUpdatePanel() {
     try {
       const next = await action(); setValue(next);
       if (next.error) throw new Error(next.error);
-      if (next.state === 'up_to_date' && !installing) toaster.toast({ title: '应用更新', body: '当前已是最新正式版。' });
-    } catch (e) { toaster.toast({ title: '应用更新', body: String(e) }); }
+      if (next.state === 'up_to_date' && !installing) toaster.toast({ title: t("decky.update.title"), body: t("decky.update.upToDate") });
+    } catch (e) { toaster.toast({ title: t("decky.update.title"), body: String(e) }); }
     finally { inFlight.current = false; setBusy(false); setStarting(false); }
   };
   const ex = value.execution, executing = starting || updateExecuting(ex);
   const restarting = ex?.state === 'completed' && ex.restart === 'requested' && ex.restart_context === clientContext;
   const restartFailed = ex?.state === 'completed' && ex.restart === 'failed';
   const label = executing ? updateProgressLabel(starting ? { state: 'preparing', percent: 0 } : ex!)
-    : restarting ? '100% · 正在重新加载界面' : restartFailed ? '重新加载界面' : value.needs_recovery ? '恢复更新'
-    : busy ? '检查中…' : ex?.state === 'failed' ? '更新失败 · 重试' : statusError ? '读取失败 · 重试'
-    : value.error ? '检查失败 · 重试' : value.state === 'available' ? `更新至 ${value.tag}` : '检查更新';
+    : restarting ? t("decky.update.restarting") : restartFailed ? t("decky.update.reload") : value.needs_recovery ? t("decky.update.recover")
+    : busy ? t("decky.update.checking") : ex?.state === 'failed' ? t("decky.update.retryUpdate") : statusError ? t("decky.update.retryRead")
+    : value.error ? t("decky.update.retryCheck") : value.state === 'available' ? t("decky.update.updateTo", { version: String(value.tag) }) : t("decky.update.check");
   const act = () => {
     if (executing || restarting || busy) return;
-    const err = restartFailed ? `更新已安装，界面重新加载失败：${ex?.restart_error}` : ex?.state === 'failed' ? `更新未完成：${ex.error}` : statusError;
-    if (err) toaster.toast({ title: '应用更新', body: err });
+    const err = restartFailed ? t("decky.update.reloadFailed", { detail: String(ex.restart_error) }) : ex?.state === 'failed' ? t("decky.update.incomplete", { detail: String(ex.error) }) : statusError;
+    if (err) toaster.toast({ title: t("decky.update.title"), body: err });
     if (restartFailed) void work(() => restart(clientContext!), true);
     else if (value.needs_recovery) void work(recover, true);
     else if (value.state === 'available') void work(() => start(value.tag!, clientContext!), true);
     else void work(check);
   };
-  return <PanelSection title="应用更新"><PanelSectionRow>
-    <Field label={`当前版本 ${value.current ?? '…'}`} childrenLayout="inline" spacingBetweenLabelAndChild="none">
+  return <PanelSection title={t("decky.update.title")}><PanelSectionRow>
+    <Field label={t("decky.update.currentVersion", { version: value.current ?? '…' })} childrenLayout="inline" spacingBetweenLabelAndChild="none">
       <DialogButton style={{ width: '100%', minWidth: 0, minHeight: 44, whiteSpace: 'nowrap' }}
         ref={(b: HTMLDivElement | null) => { if (b) setClientContext(b.ownerDocument.defaultView!.performance.timeOrigin); }}
-        aria-label={executing || restarting ? label : `${label}，更新完成后自动重新加载界面`}
+        aria-label={executing || restarting ? label : t("decky.update.reloadHint", { action: label })}
         aria-disabled={busy || executing || restarting} onClick={act}>
         <span role="status" aria-live="polite">{label}</span>
       </DialogButton>

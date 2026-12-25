@@ -1,5 +1,5 @@
 import { Button, DropdownItem, Focusable, PanelSection, TextField, ToggleField } from "@decky/ui";
-import { sourceCoverageText, sourceIntervalOptions, sourceLastAttemptText, sourceLastSuccessText, sourceNextDueText, type ScanResult, type SourceSubscription } from "@patchhub/ui";
+import { t, sourceCoverageText, sourceIntervalOptions, sourceLastAttemptText, sourceLastSuccessText, sourceNextDueText, type ScanResult, type SourceSubscription } from "@patchhub/ui";
 import { useEffect, useState } from "react";
 import { sourceCardSummary, sourceTaskStatusText, sourceTaskTerminal, type SourceTaskSnapshot } from "./source-tasks";
 import { Action, InfoRow, Row, Status, setSourceEnabled, setSourceName } from "./ui_shared";
@@ -23,33 +23,33 @@ function SourceCard({ source, busy, expanded, onToggle, task, changeSources, onU
     <Focusable className="patch-source-header">
       <Button className="patch-source-heading" aria-expanded={expanded} aria-controls={contentId} onClick={onToggle}>
         <span className="patch-source-heading-main"><span className="patch-source-heading-name">{source.name}</span><span className="patch-source-heading-arrow" aria-hidden="true">{expanded ? "▾" : "▸"}</span></span>
-        <span className="patch-source-heading-state">{source.enabled ? "已启用" : "已停用"}</span>
+        <span className="patch-source-heading-state">{source.enabled ? t("decky.sources.enabled") : t("decky.sources.disabled")}</span>
         {summary && <span className={`patch-source-heading-task${summary.warning ? " patch-warning" : ""}`}>{summary.text}</span>}
       </Button>
-      {publisher && <Button className="patch-source-refresh" aria-label={`更新 ${source.name}`} disabled={busy || updating} onClick={() => onUpdateSource(source.id, false)}><span aria-hidden="true">↻</span></Button>}
+      {publisher && <Button className="patch-source-refresh" aria-label={t("decky.sources.update", { name: source.name })} disabled={busy || updating} onClick={() => onUpdateSource(source.id, false)}><span aria-hidden="true">↻</span></Button>}
     </Focusable>
     {expanded && <div id={contentId} className="patch-source-body" role="group" aria-label={source.name}>
-      <Row><TextField label="来源名称" value={name} disabled={busy} onChange={e => setName(e.target.value)} /></Row>
-      <Row><Action disabled={busy || !name.trim() || name.trim() === source.name} onClick={() => changeSources(() => setSourceName(source.id, name), false)}>保存名称</Action></Row>
+      <Row><TextField label={t("decky.sources.name")} value={name} disabled={busy} onChange={e => setName(e.target.value)} /></Row>
+      <Row><Action disabled={busy || !name.trim() || name.trim() === source.name} onClick={() => changeSources(() => setSourceName(source.id, name), false)}>{t("decky.sources.saveName")}</Action></Row>
       {source.script && (builtin
-        ? <><Row><Status>内置来源随版本更新，脚本只读。</Status></Row><Row><Action disabled={busy} onClick={() => onEditScript(source.id, true)}>查看脚本</Action></Row></>
-        : <><Row><Action disabled={busy} onClick={() => onEditScript(source.id)}>编辑脚本</Action></Row>
+        ? <><Row><Status>{t("decky.sources.bundled")}</Status></Row><Row><Action disabled={busy} onClick={() => onEditScript(source.id, true)}>{t("decky.sources.viewScript")}</Action></Row></>
+        : <><Row><Action disabled={busy} onClick={() => onEditScript(source.id)}>{t("decky.sources.editScript")}</Action></Row>
           {confirming
-            ? <Row><Status>删除后该来源不再参与更新和匹配；本机缓存文件保留但不再生效。</Status>
-              <Action disabled={busy} onClick={() => { setConfirming(false); onRemoveSource(source.id); }}>确认删除</Action>
-              <Action disabled={busy} onClick={() => setConfirming(false)}>取消</Action></Row>
-            : <Row><Action disabled={busy} onClick={() => setConfirming(true)}>删除来源</Action></Row>}</>)}
-      <InfoRow label="站点" below>{source.pages.join(" · ")}</InfoRow>
-      <InfoRow label="访问域名" below>{source.page_hosts?.length ? source.page_hosts.join(" · ") : "无"}</InfoRow>
-      <InfoRow label="下载域名" below>{source.download_hosts?.length ? source.download_hosts.join(" · ") : "无"}</InfoRow>
-      {publisher && <><InfoRow label="索引条目">{source.entry_count} 条 · 修订 {source.revision}</InfoRow><InfoRow label="索引覆盖">{sourceCoverageText(source)}</InfoRow><InfoRow label="最近成功">{sourceLastSuccessText(source)}</InfoRow><InfoRow label="自动更新">{sourceNextDueText(source)}</InfoRow></>}
-      <InfoRow label="最近尝试">{sourceLastAttemptText(source)}</InfoRow>
-      <Row><ToggleField label={`启用 ${source.name}`} checked={source.enabled} disabled={busy} onChange={en => changeSources(() => setSourceEnabled(source.id, en))} /></Row>
+            ? <Row><Status>{t("decky.sources.removeHint")}</Status>
+              <Action disabled={busy} onClick={() => { setConfirming(false); onRemoveSource(source.id); }}>{t("decky.sources.confirmRemove")}</Action>
+              <Action disabled={busy} onClick={() => setConfirming(false)}>{t("decky.sources.cancel")}</Action></Row>
+            : <Row><Action disabled={busy} onClick={() => setConfirming(true)}>{t("decky.sources.remove")}</Action></Row>}</>)}
+      <InfoRow label={t("decky.sources.website")} below>{source.pages.join(" · ")}</InfoRow>
+      <InfoRow label={t("decky.sources.pageDomains")} below>{source.page_hosts?.length ? source.page_hosts.join(" · ") : t("decky.sources.none")}</InfoRow>
+      <InfoRow label={t("decky.sources.downloadDomains")} below>{source.download_hosts?.length ? source.download_hosts.join(" · ") : t("decky.sources.none")}</InfoRow>
+      {publisher && <><InfoRow label={t("decky.sources.entries")}>{t("decky.sources.revision", { count: source.entry_count, revision: source.revision })}</InfoRow><InfoRow label={t("decky.sources.coverage")}>{sourceCoverageText(source)}</InfoRow><InfoRow label={t("decky.sources.lastSuccess")}>{sourceLastSuccessText(source)}</InfoRow><InfoRow label={t("decky.sources.autoUpdate")}>{sourceNextDueText(source)}</InfoRow></>}
+      <InfoRow label={t("decky.sources.lastAttempt")}>{sourceLastAttemptText(source)}</InfoRow>
+      <Row><ToggleField label={t("decky.sources.enable", { name: source.name })} checked={source.enabled} disabled={busy} onChange={en => changeSources(() => setSourceEnabled(source.id, en))} /></Row>
       {publisher ? <>
-        <Row><DropdownItem label="自动更新间隔" layout="below" rgOptions={sourceIntervalOptions()} selectedOption={source.interval_hours} onChange={o => onInterval(source.id, o.data)} /></Row>
-        {updating ? <Row><Status>{sourceTaskStatusText(task!)}</Status><Action onClick={() => onCancelTask(task!.task_id)}>取消更新</Action></Row>
-          : <Row><Action disabled={busy} onClick={() => onUpdateSource(source.id, false)}>手动更新</Action></Row>}
-      </> : <Row><Status>补查源：仅对单个游戏查询，不参与定时更新，也没有更新间隔。</Status></Row>}
+        <Row><DropdownItem label={t("decky.sources.interval")} layout="below" rgOptions={sourceIntervalOptions()} selectedOption={source.interval_hours} onChange={o => onInterval(source.id, o.data)} /></Row>
+        {updating ? <Row><Status>{sourceTaskStatusText(task!)}</Status><Action onClick={() => onCancelTask(task!.task_id)}>{t("decky.sources.cancelUpdate")}</Action></Row>
+          : <Row><Action disabled={busy} onClick={() => onUpdateSource(source.id, false)}>{t("decky.sources.manualUpdate")}</Action></Row>}
+      </> : <Row><Status>{t("decky.sources.fallbackHint")}</Status></Row>}
     </div>}
   </div>;
 }
@@ -64,14 +64,14 @@ export function SourcesPage(props: SourceHandlers & { expandedSources: Record<st
     <SourceCard key={s.id} {...props} source={s} expanded={expandedSources[s.id] === true} onToggle={() => onToggleSource(s.id)} task={withTask ? taskFor(s.id) : undefined} />
   );
   return <div className="patch-page">
-    <Status>全局设置，对所有游戏生效。索引源按间隔抓取目录并建立本地索引；补查源（包括 HGamer 与脚本来源）按游戏实时查询，不参与索引定时更新。</Status>
-    <PanelSection title="匹配游戏"><Row><Action disabled={busy} onClick={onMatchGames}>匹配全部游戏</Action></Row><Row><Status>来源更新后使用已更新的索引增量匹配当前游戏库；单个游戏可在游戏详情重新匹配。</Status></Row></PanelSection>
-    {!!tasks.length && <PanelSection title="来源任务">{tasks.map(t => <Row key={t.task_id}><Status>{sourceTaskStatusText(t)}</Status><Action onClick={() => onCancelTask(t.task_id)}>取消</Action></Row>)}</PanelSection>}
-    <PanelSection title="索引源">
-      {!!publishers.length && <Row><Action disabled={busy || !pendingIds.length} onClick={() => pendingIds.forEach(id => onUpdateSource(id, false))}>全部更新</Action></Row>}
-      {publishers.length ? publishers.map(s => renderCard(s, true)) : <Row><Status>尚未配置索引源。</Status></Row>}
+    <Status>{t("decky.sources.globalHint")}</Status>
+    <PanelSection title={t("decky.sources.matching")}><Row><Action disabled={busy} onClick={onMatchGames}>{t("decky.sources.matchAll")}</Action></Row><Row><Status>{t("decky.sources.matchHint")}</Status></Row></PanelSection>
+    {!!tasks.length && <PanelSection title={t("decky.sources.tasks")}>{tasks.map(task => <Row key={task.task_id}><Status>{sourceTaskStatusText(task)}</Status><Action onClick={() => onCancelTask(task.task_id)}>{t("decky.sources.cancel")}</Action></Row>)}</PanelSection>}
+    <PanelSection title={t("decky.sources.index")}>
+      {!!publishers.length && <Row><Action disabled={busy || !pendingIds.length} onClick={() => pendingIds.forEach(id => onUpdateSource(id, false))}>{t("decky.sources.updateAll")}</Action></Row>}
+      {publishers.length ? publishers.map(s => renderCard(s, true)) : <Row><Status>{t("decky.sources.noIndex")}</Status></Row>}
     </PanelSection>
-    <PanelSection title="补查源">{fallbacks.length ? fallbacks.map(s => renderCard(s, false)) : <Row><Status>尚未配置补查源。</Status></Row>}</PanelSection>
-    <PanelSection title="脚本来源"><Row><Action disabled={busy} onClick={() => onEditScript()}>导入脚本来源</Action></Row></PanelSection>
+    <PanelSection title={t("decky.sources.fallback")}>{fallbacks.length ? fallbacks.map(s => renderCard(s, false)) : <Row><Status>{t("decky.sources.noFallback")}</Status></Row>}</PanelSection>
+    <PanelSection title={t("decky.sources.scripts")}><Row><Action disabled={busy} onClick={() => onEditScript()}>{t("decky.sources.importScript")}</Action></Row></PanelSection>
   </div>;
 }

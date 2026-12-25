@@ -1,3 +1,4 @@
+import { t } from "@patchhub/ui";
 import { callable } from "@decky/api";
 import { ButtonItem, DialogButton, Field, Navigation, PanelSection, PanelSectionRow } from "@decky/ui";
 import type { Filter, Patch, Preview, ScanResult, SourceListSnapshot, SourceSubscription, Transaction, TransactionRecord } from "@patchhub/ui";
@@ -44,7 +45,7 @@ export const cacheStatus = callable<[], CacheInventory>("cache_status");
 export const clearCache = callable<[], CacheStatus>("clear_cache");
 export const gameCacheStatus = callable<[], CacheInventory>("game_cache_status");
 export const cleanupGameCache = callable<[], CacheStatus>("cleanup_game_cache");
-export const getSettings = callable<[], Settings>("get_settings");
+export { getSettings } from "./i18n";
 export const setAutoCleanup = callable<[boolean], Settings>("set_auto_cleanup");
 export const getRemoteStatus = callable<[], RemoteStatus>("get_remote_status");
 export const startRemote = callable<[string], RemoteStatus>("start_remote");
@@ -68,9 +69,9 @@ export function useInstallationPolling() {
 export const route = "/patchhub/:instance/:panel?";
 export const sourceRoute = "sources";
 export const panelKeys = ["patches", "records", "sources"] as const;
-export const filterOptions: { data: Filter; label: string }[] = [
-  { data: "all", label: "全部" }, { data: "matched", label: "有补丁" },
-  { data: "installed", label: "已安装补丁" }, { data: "attention", label: "需要处理" },
+export const filterOptions = (): { data: Filter; label: string }[] => [
+  { data: "all", label: t("decky.shared.all") }, { data: "matched", label: t("decky.shared.matched") },
+  { data: "installed", label: t("decky.shared.installed") }, { data: "attention", label: t("decky.shared.actionRequired") },
 ];
 export const pendingRequestIds = new Map<string, string>();
 export const openManager = (inst: string) => { Navigation.Navigate(`/patchhub/${encodeInstance(inst)}`); Navigation.CloseSideMenus(); };
@@ -85,13 +86,13 @@ export function PatchDetails({ children }: { children: ReactNode }) {
   const [expanded, setExpanded] = useState(false);
   const contentId = useId();
   return <PanelSection>
-    <Row><DialogButton style={{ width: "100%" }} aria-expanded={expanded} aria-controls={contentId} onClick={() => setExpanded(v => !v)}>补丁详情 <span aria-hidden="true">{expanded ? "▾" : "▸"}</span></DialogButton></Row>
+    <Row><DialogButton style={{ width: "100%" }} aria-expanded={expanded} aria-controls={contentId} onClick={() => setExpanded(v => !v)}>{t("decky.shared.details")} <span aria-hidden="true">{expanded ? "▾" : "▸"}</span></DialogButton></Row>
     <div id={contentId}>{expanded && children}</div>
   </PanelSection>;
 }
-export const sourceInfo = (patch: Patch, sources: SourceSubscription[] | null = []) => sources?.find(s => s.id === patch.source_id)?.name || "匹配源未知";
+export const sourceInfo = (patch: Patch, sources: SourceSubscription[] | null = []) => sources?.find(s => s.id === patch.source_id)?.name || t("decky.shared.unknownSource");
 export function openSource(url: string) {
-  if (!safeSourceUrl(url)) { session.update({ error: "来源地址不是可用的公开 HTTPS 网页，已阻止打开。" }); return; }
+  if (!safeSourceUrl(url)) { session.update({ error: () => t("decky.shared.unsafeUrl") }); return; }
   Navigation.NavigateToExternalWeb(url);
 }
 

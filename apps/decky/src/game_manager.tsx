@@ -1,5 +1,5 @@
 import { DropdownItem, Navigation, PanelSection, SidebarNavigation, TextField, ToggleField } from "@decky/ui";
-import { candidateMatched, displayPatches, downloadFileName, gameDisplayName, installSummary, installationResult, reason, workflowState, type GameInstall, type Install, type Preview, type SourceCandidate } from "@patchhub/ui";
+import { t, candidateMatched, displayPatches, downloadFileName, gameDisplayName, installSummary, installationResult, reason, workflowState, type GameInstall, type Install, type Preview, type SourceCandidate } from "@patchhub/ui";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
 import { installInput, manualDownloadInput, manualDownloadRequestKey, primaryActionBlockers, primaryInstallAction } from "./actions";
 import { cacheClearNote } from "./cache";
@@ -13,18 +13,18 @@ import { hideTask, showTask } from "./task_modal";
 import { Action, InfoRow, PatchDetails, QueryProgress, Row, Status, openSource, panelKeys, pendingRequestIds, previewRpc, recover, session, setGameSource, sourceInfo } from "./ui_shared";
 
 function CandidateDetails({ candidate, game }: { candidate: SourceCandidate; game?: GameInstall }) {
-  const fmt = candidate.format_observed && candidate.format_observed !== "unknown" ? candidate.format_observed : candidate.format_reported && candidate.format_reported !== "unknown" ? candidate.format_reported : "待确认";
+  const fmt = candidate.format_observed && candidate.format_observed !== "unknown" ? candidate.format_observed : candidate.format_reported && candidate.format_reported !== "unknown" ? candidate.format_reported : t("decky.game.unknownFormat");
   const conflict = !!candidate.format_reported && candidate.format_reported !== "unknown" && !!candidate.format_observed && candidate.format_observed !== "unknown" && candidate.format_reported !== candidate.format_observed;
   return <>
-    <InfoRow label="补丁">{candidate.patch_title}</InfoRow>
-    <InfoRow label="来源">{candidateSource(candidate)}</InfoRow>
-    <InfoRow label="补丁语言">{candidateLanguage(candidate)}</InfoRow>
-    <InfoRow label="补丁版本">{candidate.version_raw || "版本待确认"}</InfoRow>
-    <InfoRow label="适用条件" below>{candidateConditions(candidate, game)}</InfoRow>
-    <InfoRow label="文件格式">{fmt}{conflict ? `（页面标示 ${candidate.format_reported}，上游为 ${candidate.format_observed}）` : ""}</InfoRow>
-    {!!candidate.version_evidence?.length && candidate.warnings?.includes("version_conflict") && <InfoRow label="页面版本描述" below>{candidate.version_evidence.filter(v => typeof v === "string").join("、")}</InfoRow>}
-    <Row><Action onClick={() => openSource(candidate.source_page)}>{candidate.source_id === "hgamer" ? "打开补丁详情 ↗" : "打开补丁来源页 ↗"}</Action></Row>
-    {candidate.upstream_page && candidate.upstream_page !== candidate.source_page && <Row><Action onClick={() => openSource(candidate.upstream_page!)}>打开上游发布页 ↗</Action></Row>}
+    <InfoRow label={t("decky.game.patch")}>{candidate.patch_title}</InfoRow>
+    <InfoRow label={t("decky.game.source")}>{candidateSource(candidate)}</InfoRow>
+    <InfoRow label={t("decky.game.patchLanguage")}>{candidateLanguage(candidate)}</InfoRow>
+    <InfoRow label={t("decky.game.patchVersion")}>{candidate.version_raw || t("decky.game.versionUnknown")}</InfoRow>
+    <InfoRow label={t("decky.game.requirements")} below>{candidateConditions(candidate, game)}</InfoRow>
+    <InfoRow label={t("decky.game.fileFormat")}>{fmt}{conflict ? t("decky.game.formatConflict", { reported: candidate.format_reported, observed: candidate.format_observed }) : ""}</InfoRow>
+    {!!candidate.version_evidence?.length && candidate.warnings?.includes("version_conflict") && <InfoRow label={t("decky.game.versionEvidence")} below>{candidate.version_evidence.filter(v => typeof v === "string").join(t("decky.shared.listSeparator"))}</InfoRow>}
+    <Row><Action onClick={() => openSource(candidate.source_page)}>{candidate.source_id === "hgamer" ? t("decky.game.openDetails") : t("decky.game.openSource")}</Action></Row>
+    {candidate.upstream_page && candidate.upstream_page !== candidate.source_page && <Row><Action onClick={() => openSource(candidate.upstream_page!)}>{t("decky.game.openUpstream")}</Action></Row>}
   </>;
 }
 
@@ -65,7 +65,7 @@ export function GameManager({ item, seg, panel }: { item: Install; seg: string; 
       void tasks.resume().then(() => {
         const task = tasks.getSnapshot();
         if (!mounted.current || document.hidden || !task || task.instance_id !== item.game.instance_id) return;
-        const name = item.patches.find(p => p.selection_id ? p.selection_id === task.selection_id : p.release_id === task.release_id)?.name ?? task.selection_id ?? task.release_id ?? "补丁";
+        const name = item.patches.find(p => p.selection_id ? p.selection_id === task.selection_id : p.release_id === task.release_id)?.name ?? task.selection_id ?? task.release_id ?? t("decky.game.patch");
         showTask(item.game.appid, game, name, finishTask);
       }).catch(() => {});
     };
@@ -83,24 +83,24 @@ export function GameManager({ item, seg, panel }: { item: Install; seg: string; 
     const target = `${base}/${next}`;
     if (navigate.current) navigate.current(target); else Navigation.Navigate(target);
   };
-  const changeGameSource = (sourceId: string, subscribed: boolean) => void session.work("正在更新此游戏的订阅源…", async () => {
+  const changeGameSource = (sourceId: string, subscribed: boolean) => void session.work(() => t("decky.game.updatingSources"), async () => {
     await setGameSource(item.game.appid, sourceId, subscribed);
     session.invalidateDiscovery(sourceId, item.game.appid);
     await session.refreshSourceSettings();
-  }, () => session.setFeedback({ note: "此游戏的订阅源已更新。" }, item.game.instance_id), item.game.instance_id);
+  }, () => session.setFeedback({ note: () => t("decky.game.sourcesUpdated") }, item.game.instance_id), item.game.instance_id);
 
   function finishTask(task: TaskSnapshot) {
     const inst = task.instance_id ?? item.game.instance_id;
     if (task.result?.state === "needs_recovery" || task.result?.recovery?.required) {
       const diag = task.result?.recovery?.code ?? task.result?.error ?? task.error ?? "needs_recovery";
-      session.setFeedback({ error: `安装仍需恢复：${reason(diag)}${task.result?.recovery?.detail ? ` · ${task.result.recovery.detail}` : ""}` }, inst);
+      session.setFeedback({ error: () => t("decky.game.recoveryRequired", { reason: reason(diag), detail: task.result?.recovery?.detail ? ` · ${task.result.recovery.detail}` : "" }) }, inst);
     } else if (task.state === "completed") {
-      const msg = [task.result ? installationResult(task.result) : "文件已解压到目标目录，正在刷新状态。", task.result?.cleanup ? cacheClearNote(task.result.cleanup) : ""].filter(Boolean).join(" ");
+      const msg = () => [task.result ? installationResult(task.result) : t("decky.game.extractedRefreshing"), task.result?.cleanup ? cacheClearNote(task.result.cleanup) : ""].filter(Boolean).join(" ");
       session.setFeedback({ note: msg }, inst);
     } else if (task.state === "failed") {
-      session.setFeedback({ error: task.result ? installationResult(task.result) : `${reason(task.error ?? "任务失败，请检查操作记录。")}${task.error_detail ? ` · ${task.error_detail}` : ""}` }, inst);
+      session.setFeedback({ error: () => task.result ? installationResult(task.result) : `${reason(task.error ?? t("decky.game.taskFailed"))}${task.error_detail ? ` · ${task.error_detail}` : ""}` }, inst);
     } else if (task.state === "cancelled") {
-      session.setFeedback({ note: task.result ? installationResult(task.result) : "任务已取消。" }, inst);
+      session.setFeedback({ note: () => task.result ? installationResult(task.result) : t("decky.game.taskCancelled") }, inst);
     }
     void session.checkInstallation();
   }
@@ -114,7 +114,7 @@ export function GameManager({ item, seg, panel }: { item: Install; seg: string; 
       showTask(item.game.appid, game, label, finishTask);
       await pending;
       pendingRequestIds.delete(key);
-    } catch (e) { hideTask(); session.setFeedback({ error: reason(String(e)) }, item.game.instance_id); }
+    } catch (e) { hideTask(); session.setFeedback({ error: () => reason(String(e)) }, item.game.instance_id); }
   }
   const beginInstall = () => {
     const input = installInput(patch);
@@ -130,12 +130,12 @@ export function GameManager({ item, seg, panel }: { item: Install; seg: string; 
   };
   const copyPath = async (path: string) => {
     try { await navigator.clipboard.writeText(path); }
-    catch (e) { session.setFeedback({ error: `复制失败：${String(e)}` }, item.game.instance_id); }
+    catch (e) { session.setFeedback({ error: () => t("decky.game.copyFailed", { detail: String(e) }) }, item.game.instance_id); }
   };
   const viewPreview = () => {
     if (!patch || busy) return;
     setPreview(null);
-    void session.work("正在检查文件变更…", () => previewRpc(item.game.instance_id, patch.selection_id!), setPreview, item.game.instance_id);
+    void session.work(() => t("decky.game.checkingChanges"), () => previewRpc(item.game.instance_id, patch.selection_id!), setPreview, item.game.instance_id);
   };
   const gameTask = Object.values(sourceTasks).find(t => !sourceTaskTerminal(t.state) && sourceTaskTargets(t, item.game.instance_id, item.game.appid));
   const rematch = () => {
@@ -143,8 +143,8 @@ export function GameManager({ item, seg, panel }: { item: Install; seg: string; 
     void session.rematchGame(item.game.instance_id, item.game.appid, [...new Set(hints)].slice(0, 3));
   };
   const common = <>{busy && <Status>{busy}</Status>}{error && <Status warning>{error}</Status>}{state.installationReadError && <Status warning>{state.installationReadError}</Status>}{state.sourceReadError && <Status warning>{state.sourceReadError}</Status>}{note && <Status>{note}</Status>}</>;
-  const selection = entries.length > 1 ? <Row><DropdownItem label="选择补丁" layout="below"
-    rgOptions={entries.map(e => ({ data: e.key, label: e.kind === "installable" ? e.patch.name : `${e.candidate.patch_title} · ${e.candidate.version_raw || "版本待确认"} · ${candidateLanguage(e.candidate)} · ${candidateSource(e.candidate)}` }))}
+  const selection = entries.length > 1 ? <Row><DropdownItem label={t("decky.game.selectPatch")} layout="below"
+    rgOptions={entries.map(e => ({ data: e.key, label: e.kind === "installable" ? e.patch.name : `${e.candidate.patch_title} · ${e.candidate.version_raw || t("decky.game.versionUnknown")} · ${candidateLanguage(e.candidate)} · ${candidateSource(e.candidate)}` }))}
     selectedOption={selectedKey} onChange={o => { setSelectedKey(o.data); setSelectedDownload(""); setPreview(null); }} /></Row> : null;
   const patchCandidate = item.discovery?.candidates.find(v => v.candidate_id === patch?.candidate_id);
   const pageBox = (name: string, body: React.ReactNode) => (
@@ -155,94 +155,94 @@ export function GameManager({ item, seg, panel }: { item: Install; seg: string; 
     <PanelSection>
       <Row><GameArtwork key={item.game.instance_id} appid={item.game.appid} /></Row>
       <Row><Status>{installSummary(item, !!gameTask)}</Status></Row>
-      {owned.some(needsRecovery) && <Row><Status warning>有未完成的操作需要处理。</Status><Action onClick={() => navigatePanel("records")}>查看操作记录</Action></Row>}
+      {owned.some(needsRecovery) && <Row><Status warning>{t("decky.game.unfinished")}</Status><Action onClick={() => navigatePanel("records")}>{t("decky.game.viewRecords")}</Action></Row>}
     </PanelSection>
     {selection && <PanelSection>{selection}</PanelSection>}
-    {candidate ? <PanelSection title="安装补丁">
-      <Row><Status>未找到下载链接</Status></Row>
-      <Row><Action onClick={() => setManualLinkExpanded(v => !v)}>手动输入下载链接{manualLinkExpanded ? " ▴" : " ▾"}</Action></Row>
+    {candidate ? <PanelSection title={t("decky.game.installPatch")}>
+      <Row><Status>{t("decky.game.noDownload")}</Status></Row>
+      <Row><Action onClick={() => setManualLinkExpanded(v => !v)}>{t("decky.game.manualDownload")}{manualLinkExpanded ? " ▴" : " ▾"}</Action></Row>
       {manualLinkExpanded && <>
-        <Row><TextField label="ZIP / EXE 下载直链" value={manualUrl} onChange={e => setManualUrl(e.target.value)} /></Row>
-        <Row><Status>请输入可直接下载 ZIP / EXE 文件的 HTTP 或 HTTPS 链接；不支持网盘分享页和提取码。安装时请关闭游戏并暂停 Steam 更新。</Status></Row>
-        <Row><Action disabled={!manualDownloadInput(candidate, manualUrl) || !!busy || tasks.isBusy()} onClick={() => void beginManualInstall()}>下载安装补丁</Action></Row>
+        <Row><TextField label={t("decky.game.directLink")} value={manualUrl} onChange={e => setManualUrl(e.target.value)} /></Row>
+        <Row><Status>{t("decky.game.manualDownloadHint")}</Status></Row>
+        <Row><Action disabled={!manualDownloadInput(candidate, manualUrl) || !!busy || tasks.isBusy()} onClick={() => void beginManualInstall()}>{t("decky.game.downloadAndInstall")}</Action></Row>
       </>}
-    </PanelSection> : !patch ? <PanelSection><Row>{item.patch_installed && <Status>暂无可用来源</Status>}<Action onClick={() => navigatePanel("sources")}>游戏订阅</Action></Row></PanelSection> : <>
-      {selected?.kind === "installable" && selected.choices.length > 1 && <PanelSection title="下载文件与镜像"><Row><DropdownItem label="选择下载项" layout="below" selectedOption={patch.selection_id ?? patch.release_id} rgOptions={selected.choices.map(p => ({ data: p.selection_id ?? p.release_id, label: `${p.download_label || "来源下载"} · ${p.download_url ? downloadFileName(p.download_url) : p.name}` }))} onChange={o => { setSelectedDownload(o.data); setPreview(null); }} /></Row></PanelSection>}
-      <PanelSection title={primaryAction.label === "overwrite" ? "覆盖安装" : "安装补丁"}>
-        <Row><Status>安装时请关闭游戏并暂停 Steam 更新。</Status></Row>
+    </PanelSection> : !patch ? <PanelSection><Row>{item.patch_installed && <Status>{t("decky.game.noSources")}</Status>}<Action onClick={() => navigatePanel("sources")}>{t("decky.game.subscriptions")}</Action></Row></PanelSection> : <>
+      {selected?.kind === "installable" && selected.choices.length > 1 && <PanelSection title={t("decky.game.mirrors")}><Row><DropdownItem label={t("decky.game.selectDownload")} layout="below" selectedOption={patch.selection_id ?? patch.release_id} rgOptions={selected.choices.map(p => ({ data: p.selection_id ?? p.release_id, label: `${p.download_label || t("decky.game.sourceDownload")} · ${p.download_url ? downloadFileName(p.download_url) : p.name}` }))} onChange={o => { setSelectedDownload(o.data); setPreview(null); }} /></Row></PanelSection>}
+      <PanelSection title={primaryAction.label === "overwrite" ? t("decky.game.overwrite") : t("decky.game.installPatch")}>
+        <Row><Status>{t("decky.game.installHint")}</Status></Row>
         {actionBlockers.map((b, i) => <Row key={`action-${b.code}-${i}`}><Status warning>{reason(b.code)}{b.detail ? ` · ${b.detail}` : ""}</Status></Row>)}
         {previewAvailable && <>
-          <Row><Action disabled={!!busy || tasks.isBusy()} onClick={viewPreview}>查看文件变更（只读）</Action></Row>
-          {preview && <Row><Status>{preview.changes.length ? preview.changes.map(c => `${c.action}：${c.path}`).join("；") : preview.blockers.length ? preview.blockers.map(reason).join("；") : "暂无文件变更。"}</Status></Row>}
+          <Row><Action disabled={!!busy || tasks.isBusy()} onClick={viewPreview}>{t("decky.game.viewChanges")}</Action></Row>
+          {preview && <Row><Status>{preview.changes.length ? preview.changes.map(c => t("decky.game.fileChange", { action: c.action, path: c.path })).join(t("decky.shared.detailSeparator")) : preview.blockers.length ? preview.blockers.map(reason).join(t("decky.shared.detailSeparator")) : t("decky.game.noChanges")}</Status></Row>}
         </>}
-        <Row><Action disabled={!primaryAction.available || !!busy || tasks.isBusy()} onClick={() => void beginInstall()}>{primaryAction.label === "overwrite" ? "覆盖安装补丁" : "安装补丁"}</Action></Row>
-        {!patch.download_url && !primaryAction.available && <Row><Status>未找到下载链接</Status></Row>}
+        <Row><Action disabled={!primaryAction.available || !!busy || tasks.isBusy()} onClick={() => void beginInstall()}>{primaryAction.label === "overwrite" ? t("decky.game.overwritePatch") : t("decky.game.installPatch")}</Action></Row>
+        {!patch.download_url && !primaryAction.available && <Row><Status>{t("decky.game.noDownload")}</Status></Row>}
       </PanelSection>
     </>}
     {entries.length > 0 && <PatchDetails key={item.game.instance_id}>
       {candidate ? <CandidateDetails candidate={candidate} game={item.game} /> : patch && <>
-        <InfoRow label="补丁">{patch.name}</InfoRow>
-        <InfoRow label="匹配源">{sourceInfo(patch, report?.sources)}</InfoRow>
-        <InfoRow label="兼容性">{workflowState(patch.compatibility)}</InfoRow>
-        <InfoRow label="安装方式">{workflowState(patch.support_level)}</InfoRow>
+        <InfoRow label={t("decky.game.patch")}>{patch.name}</InfoRow>
+        <InfoRow label={t("decky.game.matchedSource")}>{sourceInfo(patch, report?.sources)}</InfoRow>
+        <InfoRow label={t("decky.game.compatibility")}>{workflowState(patch.compatibility)}</InfoRow>
+        <InfoRow label={t("decky.game.installMethod")}>{workflowState(patch.support_level)}</InfoRow>
         {(patch.support_level === "publisher_exe" || patch.compatibility === "manual_selection_required") && patchCandidate && <>
-          <InfoRow label="补丁语言">{candidateLanguage(patchCandidate)}</InfoRow>
-          <InfoRow label="补丁版本">{patchCandidate.version_raw || "请核对来源说明"}</InfoRow>
-          <InfoRow label="适用条件" below>{candidateConditions(patchCandidate, item.game)}</InfoRow>
+          <InfoRow label={t("decky.game.patchLanguage")}>{candidateLanguage(patchCandidate)}</InfoRow>
+          <InfoRow label={t("decky.game.patchVersion")}>{patchCandidate.version_raw || t("decky.game.checkSourceInstructions")}</InfoRow>
+          <InfoRow label={t("decky.game.requirements")} below>{candidateConditions(patchCandidate, item.game)}</InfoRow>
         </>}
         {patch.download_url && <>
-          <InfoRow label="下载文件" below>{downloadFileName(patch.download_url)}</InfoRow>
-          {patch.download_label && <InfoRow label="下载项">{patch.download_label}</InfoRow>}
-          <InfoRow label="下载地址" below>{patch.download_url}</InfoRow>
+          <InfoRow label={t("decky.game.downloadFile")} below>{downloadFileName(patch.download_url)}</InfoRow>
+          {patch.download_label && <InfoRow label={t("decky.game.downloadOption")}>{patch.download_label}</InfoRow>}
+          <InfoRow label={t("decky.game.downloadAddress")} below>{patch.download_url}</InfoRow>
         </>}
-        <Row><Action onClick={() => openSource(patch.source_page)}>打开来源网页 ↗</Action></Row>
+        <Row><Action onClick={() => openSource(patch.source_page)}>{t("decky.game.openSourceWebsite")}</Action></Row>
       </>}
     </PatchDetails>}
-    <PanelSection title="查找补丁">
-      {gameTask && <Row><QueryProgress task={gameTask} /><Action onClick={() => void session.cancelSourceTask(gameTask.task_id)}>取消查询</Action></Row>}
-      <Row><Action disabled={!!busy || !!gameTask} onClick={rematch}>重新查询</Action></Row>
+    <PanelSection title={t("decky.game.findPatch")}>
+      {gameTask && <Row><QueryProgress task={gameTask} /><Action onClick={() => void session.cancelSourceTask(gameTask.task_id)}>{t("decky.game.cancelSearch")}</Action></Row>}
+      <Row><Action disabled={!!busy || !!gameTask} onClick={rematch}>{t("decky.game.searchAgain")}</Action></Row>
     </PanelSection>
-    <PanelSection title="游戏信息">
+    <PanelSection title={t("decky.game.gameInfo")}>
       <InfoRow label="AppID">{item.game.appid}</InfoRow>
-      <InfoRow label="Build">{item.game.buildid ?? "未知"}</InfoRow>
-      <Row><Action onClick={() => setPathsExpanded(v => !v)}>安装路径与游戏库{pathsExpanded ? " ▴" : " ▾"}</Action></Row>
+      <InfoRow label="Build">{item.game.buildid ?? t("decky.game.unknown")}</InfoRow>
+      <Row><Action onClick={() => setPathsExpanded(v => !v)}>{t("decky.game.paths")}{pathsExpanded ? " ▴" : " ▾"}</Action></Row>
       {pathsExpanded && <>
-        <InfoRow label="安装路径" below>{item.game.install_path}</InfoRow>
-        <Row><Action onClick={() => void copyPath(item.game.install_path)}>复制安装路径</Action></Row>
-        <InfoRow label="游戏库" below>{item.game.library_path}</InfoRow>
-        <Row><Action onClick={() => void copyPath(item.game.library_path)}>复制游戏库路径</Action></Row>
+        <InfoRow label={t("decky.game.installPath")} below>{item.game.install_path}</InfoRow>
+        <Row><Action onClick={() => void copyPath(item.game.install_path)}>{t("decky.game.copyInstallPath")}</Action></Row>
+        <InfoRow label={t("decky.game.library")} below>{item.game.library_path}</InfoRow>
+        <Row><Action onClick={() => void copyPath(item.game.library_path)}>{t("decky.game.copyLibraryPath")}</Action></Row>
       </>}
     </PanelSection>
   </>);
 
   const records = pageBox("records", <>
-    {unfinished.length > 0 && <PanelSection title="未完成的操作">
-      <Row><Status warning>以下解压记录已中断；整理记录不会恢复或删除游戏文件，历史记录保持只读。</Status></Row>
+    {unfinished.length > 0 && <PanelSection title={t("decky.game.unfinishedOperations")}>
+      <Row><Status warning>{t("decky.game.interruptedHint")}</Status></Row>
       {unfinished.map(tx => <Row key={tx.transaction_id}><Status>{transactionGameName(report?.installs ?? [], tx.instance_id)} · {workflowState(tx.state)}</Status></Row>)}
-      <Row><Action disabled={!!busy} onClick={() => void session.work("正在整理中断记录…", async () => {
+      <Row><Action disabled={!!busy} onClick={() => void session.work(() => t("decky.game.finalizing"), async () => {
         try { return await recover(); } finally { void session.checkInstallation(); }
-      }, () => session.setFeedback({ note: "中断记录已整理，请检查结果；已写入文件保持原样。" }, item.game.instance_id), item.game.instance_id)}>整理中断记录</Action></Row>
+      }, () => session.setFeedback({ note: () => t("decky.game.finalized") }, item.game.instance_id), item.game.instance_id)}>{t("decky.game.finalize")}</Action></Row>
     </PanelSection>}
-    <PanelSection title="当前游戏记录">{owned.length ? owned.map(tx => <Row key={tx.transaction_id}><Status>{tx.selection_id ?? tx.release_id ?? tx.content_id ?? tx.transaction_id} · {workflowState(tx.state)}{tx.direct ? "" : " · 历史记录（只读）"}{tx.error ? ` · ${reason(tx.error)}` : ""}</Status></Row>) : <Row><Status>没有本工具的操作记录。</Status></Row>}</PanelSection>
+    <PanelSection title={t("decky.game.currentRecords")}>{owned.length ? owned.map(tx => <Row key={tx.transaction_id}><Status>{tx.selection_id ?? tx.release_id ?? tx.content_id ?? tx.transaction_id} · {workflowState(tx.state)}{tx.direct ? "" : t("decky.game.historySuffix")}{tx.error ? ` · ${reason(tx.error)}` : ""}</Status></Row>) : <Row><Status>{t("decky.game.noRecords")}</Status></Row>}</PanelSection>
   </>);
 
   const sources = pageBox("sources", <>
-    <Status>选择用于此游戏的订阅源。关闭后不再从该源匹配补丁；选择按游戏编号保存。</Status>
-    {item.discovery?.status === "fallback_match" && <Row><Status>索引源未命中，补丁由 HGamer 补查得到。</Status></Row>}
-    {item.discovery?.status === "no_match" && <Row><Status>已启用来源中未找到补丁。</Status></Row>}
+    <Status>{t("decky.game.subscriptionHint")}</Status>
+    {item.discovery?.status === "fallback_match" && <Row><Status>{t("decky.game.fallbackHit")}</Status></Row>}
+    {item.discovery?.status === "no_match" && <Row><Status>{t("decky.game.noMatch")}</Status></Row>}
     {item.sources?.length ? item.sources.map(src => <PanelSection key={src.id} title={report?.sources?.find(c => c.id === src.id)?.name ?? src.name}>
-      <Row><ToggleField label="用于此游戏" checked={src.subscribed} disabled={!!busy} onChange={s => changeGameSource(src.id, s)} /></Row>
-      <InfoRow label="游戏匹配">{src.matched || item.discovery?.candidates.some(c => c.source_id === src.id && candidateMatched(c)) ? "已找到此游戏的补丁" : src.role === "fallback_indexer" ? "本次未在此来源找到候选" : "未在此来源找到候选"}</InfoRow>
-      {src.role === "fallback_indexer" && <Row><Status>补查源：仅在重新匹配时按游戏查询，不参与自动更新。</Status></Row>}
-      {!src.enabled && <Row><Status warning>此源已在全局设置中停用，当前不会参与匹配。</Status></Row>}
-      <Row><Action onClick={() => openSource(src.pages[0])}>打开来源网页 ↗</Action></Row>
-    </PanelSection>) : <PanelSection><Row><Status>尚未配置订阅源，请从主面板的全局设置添加。</Status></Row></PanelSection>}
+      <Row><ToggleField label={t("decky.game.useForGame")} checked={src.subscribed} disabled={!!busy} onChange={s => changeGameSource(src.id, s)} /></Row>
+      <InfoRow label={t("decky.game.matching")}>{src.matched || item.discovery?.candidates.some(c => c.source_id === src.id && candidateMatched(c)) ? t("decky.game.matched") : src.role === "fallback_indexer" ? t("decky.game.noCandidateNow") : t("decky.game.noCandidate")}</InfoRow>
+      {src.role === "fallback_indexer" && <Row><Status>{t("decky.game.fallbackHint")}</Status></Row>}
+      {!src.enabled && <Row><Status warning>{t("decky.game.disabledGlobally")}</Status></Row>}
+      <Row><Action onClick={() => openSource(src.pages[0])}>{t("decky.game.openSourceWebsite")}</Action></Row>
+    </PanelSection>) : <PanelSection><Row><Status>{t("decky.game.noSubscriptions")}</Status></Row></PanelSection>}
   </>);
 
   const navPages: ComponentProps<typeof SidebarNavigation>["pages"] = [
-    { identifier: `${base}/patches`, route: `${base}/patches`, title: "补丁管理", hideTitle: true, visible: true, content: patches },
-    { identifier: `${base}/records`, route: `${base}/records`, title: "操作记录", hideTitle: true, visible: true, content: records },
-    "separator", { identifier: `${base}/sources`, route: `${base}/sources`, title: "游戏订阅", hideTitle: true, visible: true, content: sources },
+    { identifier: `${base}/patches`, route: `${base}/patches`, title: t("decky.game.patchManagement"), hideTitle: true, visible: true, content: patches },
+    { identifier: `${base}/records`, route: `${base}/records`, title: t("decky.game.activityLog"), hideTitle: true, visible: true, content: records },
+    "separator", { identifier: `${base}/sources`, route: `${base}/sources`, title: t("decky.game.subscriptions"), hideTitle: true, visible: true, content: sources },
   ];
   const navigation = {
     title: <div className="patch-nav-header"><span className="patch-nav-tool">PatchHub</span><span className="patch-nav-game" title={game}>{game}</span></div>,

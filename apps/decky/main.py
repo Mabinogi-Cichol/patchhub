@@ -115,6 +115,10 @@ class Plugin:
     async def set_auto_cleanup(self, enabled):
         self.settings.set_auto_cleanup(enabled)
         return await self.get_settings()
+
+    async def set_locale(self, locale):
+        self.settings.set_locale(locale)
+        return await self.get_settings()
     async def cache_status(self): return await self.bridge.cache_status()
     async def game_cache_status(self): return await self.bridge.game_cache_status()
     async def backup_status(self): return await self.bridge.backup_status()

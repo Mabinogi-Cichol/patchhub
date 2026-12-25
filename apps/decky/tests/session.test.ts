@@ -1,7 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
-import type { GameMatch, Install, ProjectInstancesResult, ScanResult, SourceSubscription, SourceUpdateResult, Transaction } from "@patchhub/ui";
+import { setLocale, type GameMatch, type Install, type ProjectInstancesResult, type ScanResult, type SourceSubscription, type SourceUpdateResult, type Transaction } from "@patchhub/ui";
+
+test("retained scan feedback uses the current language", async () => {
+  const session = createManagerSession(async () => { throw Error("upstream detail"); });
+  setLocale("zh-CN");
+  try {
+    await session.refresh();
+    assert.match(session.getSnapshot().error!, /刷新安装状态失败.*upstream detail/);
+    setLocale("en");
+    assert.match(session.getSnapshot().error!, /Could not refresh installation status.*upstream detail/);
+  } finally {
+    setLocale("zh-CN");
+  }
+});
 import { createManagerSession, feedbackFor, needsRecovery } from "../src/session.ts";
 import type { SourceTaskApi, SourceTaskSnapshot } from "../src/source-tasks.ts";
 import { setListPreferences } from "../src/preferences.ts";
