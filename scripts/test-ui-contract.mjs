@@ -14,6 +14,37 @@ assert.deepEqual(success("get_capabilities").methods, [...protocol.METHODS]);
 for (const id of ["", "a".repeat(129), "\u0001", "界".repeat(43)]) assert.equal(protocol.validId(id, protocol.MAX_REQUEST_ID_BYTES), false);
 assert.equal(protocol.validId("界".repeat(42), protocol.MAX_REQUEST_ID_BYTES), true);
 assert.equal(ui.reason("unknown_future_code"), "unknown_future_code");
+assert.equal(ui.getLocale(), "zh-CN");
+assert.equal(ui.getLocalePreference(), "zh-CN");
+assert.deepEqual(ui.SUPPORTED_LOCALES, ["zh-CN", "zh-TW", "en", "ja"]);
+for (const [alias, locale] of [
+  ["SCHINESE", "zh-CN"], ["zh_Hans", "zh-CN"], ["zh-SG", "zh-CN"],
+  ["tchinese", "zh-TW"], ["zh-Hant", "zh-TW"], ["zh_HK", "zh-TW"], ["zh-MO", "zh-TW"],
+  ["english", "en"], ["en_GB", "en"], ["fr-FR", "en"], ["ja_JP", "ja"], ["japanese", "ja"],
+]) assert.equal(ui.normalizeLocale(alias), locale);
+assert.equal(ui.reason("Error: discovery_http_429"), "来源网页返回 HTTP 429，请稍后重试。");
+assert.equal(ui.progressStageLabel("applying", "unknown_substage"), "applying");
+assert.equal(ui.sourcePhaseLabel("unknown_phase"), "准备中");
+const localeChanges = [];
+const unsubscribe = ui.subscribeLocale(() => localeChanges.push([ui.getLocalePreference(), ui.getLocale()]));
+ui.setLocale("en");
+ui.setLocale("en");
+assert.equal(ui.reason("Error: discovery_http_429"), "The source page returned HTTP 429. Try again later.");
+assert.equal(ui.workflowState("committed"), "Installation complete");
+assert.equal(ui.t("core.remote.invalid_field", { k: "$value{other}" }), "Invalid field: $value{other}");
+assert.equal(ui.t("core.remote.invalid_field", {}), "Invalid field: {k}");
+assert.equal(ui.t("missing.{k}", { k: "value" }), "missing.{k}");
+assert.equal(ui.SOURCE_INTERVAL_PRESETS[1].label, "6 hours");
+assert.equal(ui.sourceIntervalLabel(1), "1 hour");
+assert.equal(ui.sourceNextDueText({}), "Automatic updates are off");
+assert.equal(ui.sourceNextDueText({ interval_hours: 24 }), "Every 24 hours, awaiting first successful update");
+ui.setLocale("auto", "zh_Hant");
+assert.equal(ui.sourceIntervalOptions()[1].label, "6 小時");
+ui.setLocale("ja");
+assert.equal(ui.progressStageLabel("applying"), "ファイルに書き込み中");
+unsubscribe();
+ui.setLocale("zh-CN");
+assert.deepEqual(localeChanges, [["en", "en"], ["auto", "zh-TW"], ["ja", "ja"]]);
 const patch = success("scan").installs[0].patches[0];
 assert.equal(ui.primaryInstallAction(patch).available, true);
 const blocked = structuredClone(patch);

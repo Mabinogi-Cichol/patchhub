@@ -6,9 +6,12 @@ const require = createRequire(import.meta.url);
 const ts = require('typescript');
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const source = readFileSync(resolve(root, 'packages/ui/src/index.ts'), 'utf8');
+const i18n = await import('../packages/ui/src/i18n.ts');
 const module = { exports: {} };
-new Function('exports', 'module', ts.transpileModule(source, {compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022}}).outputText)(module.exports, module);
+new Function('exports', 'module', 'require', ts.transpileModule(source, {compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022}}).outputText)(
+  module.exports, module, specifier => specifier === './i18n.ts' ? i18n : require(specifier));
 const ui = module.exports;
+ui.setLocale('zh-CN');
 const corpus = JSON.parse(readFileSync(resolve(root, 'packages/contracts/fixtures/v5/cases.json'), 'utf8'));
 const original = corpus.responses.find(c => c.name === 'scan-success').response.result.installs[0];
 const localArchiveRow = corpus.responses.find(c => c.name === 'scan-local-archive').response.result.installs[0];
