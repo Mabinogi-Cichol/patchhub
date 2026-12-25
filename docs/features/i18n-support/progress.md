@@ -1,6 +1,6 @@
 # 多语言（i18n）支持施工记录
 
-> 状态：**进行中**（`feature/i18n-support`，阶段 1 已完成并提交，正在推进阶段 2）
+> 状态：**进行中**（`feature/i18n-support`，阶段 1～2 已完成并提交，正在推进阶段 3）
 
 ## 进展日志
 
@@ -23,13 +23,18 @@
   - 新建 `packages/ui/src/i18n.ts` 并改造 `packages/ui/src/index.ts` 将共享展示文案迁移至 `t(...)`（默认 `zh-CN`，保持签名向后兼容）。
   - 更新 `package.json` 将词典校验接入 `npm run test:contracts`，并更新 `scripts/test-ui-contract.mjs`、`scripts/test-flutter-presentation.mjs` 及 `apps/{decky,remote-web}/tsconfig.json`。
   - 质检与补装 `apps/remote-web` 既有锁定依赖（`npm ci -w apps/remote-web`）后，全量验收通过。
+- **阶段 2 完成**（提交 `e1fe4d0`，Codex `gpt-6.2-sol`，`thread_id`: `01a2ac3f-e084-7020-9184-d976d376b053`）：
+  - 新建 `crates/core/src/i18n.rs`：编译期 `include_str!` 内嵌并缓存四语言 `codes`/`core` 词典，实现 `Locale` 规范化（含 Steam 语言映射）、`resolve_locale` 优先级与 `t` 插值回退，并附单元测试。
+  - 更新 `crates/core/src/lib.rs` 导出 `pub mod i18n`。
+  - 迁移 `crates/core/src/app_update.rs`（7 处）与 `crates/cli/src/remote.rs`（5 处）生产代码中的硬编码中文错误文案为 `i18n::t`，保留既有错误码、HTTP 状态码与 JSON 字段。
+  - 本地拉齐 `.tools/cargo` 锁定依赖（`cargo fetch --locked`）后，离线完成 Clippy 与工作区全量测试。
 
 ---
 
 ## 后续施工待办
 
 - [x] **阶段 1（共享词典与 `@patchhub/ui`）**：建立 `packages/i18n/locales/{zh-CN,zh-TW,en,ja}.json` 与 `scripts/i18n.mjs`（`--check` / `--generate`），接入 `npm run test:contracts`；改造 `packages/ui` i18n 运行时与映射函数；更新 `test-flutter-presentation.mjs`。
-- [ ] **阶段 2（Core / CLI）**：实现 `crates/core/src/i18n.rs` 与 Steam 语言映射；清理 `app_update.rs` 与 `cli/src/remote.rs` 硬编码中文。
+- [x] **阶段 2（Core / CLI）**：实现 `crates/core/src/i18n.rs` 与 Steam 语言映射；清理 `app_update.rs` 与 `cli/src/remote.rs` 硬编码中文。
 - [ ] **阶段 3（Web 端）**：`apps/remote-web` 接入共享 i18n 与 Naive UI 语言包；支持宿主默认 `locale` 与 `localStorage` 持久化；新增语言切换控件；替换 8 个文件文案。
 - [ ] **阶段 4（Decky 端）**：`plugin_settings.py` 增加 `locale` 读写与 RPC；前端响应式接入与全局设置页选择器；替换 15 个文件文案。
 - [ ] **阶段 5（Windows 端）**：`apps/windows-flutter` 接入生成 Dart 词典与 `PatchHubApp` 动态 `locale` + 持久化；设置页新增语言选择器；替换 27 个文件文案并消除状态码漂移。
@@ -45,3 +50,8 @@
   - `npm test -w apps/decky`：通过；`npm run typecheck -w apps/decky` 与 `npm run typecheck -w apps/remote-web` 均通过。
   - `dart analyze apps/windows-flutter/lib/i18n/generated_strings.dart`：通过。
   - `git diff --check`：通过。
+- **阶段 2 验证**：
+  - `node scripts/i18n.mjs --check`：通过（4 locales, 302 strings）。
+  - `pwsh -NoProfile -File scripts/cargo.ps1 fmt --all -- --check`：通过。
+  - `pwsh -NoProfile -File scripts/cargo.ps1 clippy --offline --workspace --all-targets -- -D warnings`：通过。
+  - `pwsh -NoProfile -File scripts/cargo.ps1 test --offline --workspace`：通过。
