@@ -1,3 +1,4 @@
+import '../i18n/app_i18n.dart';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -114,12 +115,12 @@ class _LibraryPageState extends State<LibraryPage> with SingleTickerProviderStat
       if (selectedKey != null && !entries.any((e) => e.selectionKey == selectedKey)) {
         selectedKey = entries.firstOrNull?.selectionKey;
         mirror = null;
-        selectionNotice = '原补丁已不在当前来源结果中，请重新核对选择。';
+        selectionNotice = 'windows.library.selection_missing';
       }
       final entry = entries.where((e) => e.selectionKey == selectedKey).firstOrNull;
       if (mirror != null && entry != null && !entry.choices.any((p) => patchKey(p) == mirror)) {
         mirror = null;
-        selectionNotice = '原下载项已变化，请重新核对选择。';
+        selectionNotice = 'windows.library.download_changed';
       }
     }
     if (mounted) setState(() {});
@@ -274,7 +275,7 @@ class _LibraryPageState extends State<LibraryPage> with SingleTickerProviderStat
       return;
     }
     returnToOverview(animate: false);
-    showSnack(context, '该游戏已不在当前游戏库');
+    showSnack(context, tr('windows.library.game_missing'));
   }
 
   KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
@@ -294,7 +295,7 @@ class _LibraryPageState extends State<LibraryPage> with SingleTickerProviderStat
   Future<void> showIssues(List<(String, Object)> issues) => showDialog<void>(
     context: context,
     builder: (ctx) => AlertDialog(
-      title: const Text('读取与刷新详情'),
+      title: Text(tr('windows.library.refresh_details')),
       content: SizedBox(
         width: 600,
         child: SingleChildScrollView(
@@ -311,16 +312,17 @@ class _LibraryPageState extends State<LibraryPage> with SingleTickerProviderStat
           ),
         ),
       ),
-      actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('关闭'))],
+      actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: Text(tr('windows.library.close')))],
     ),
   );
 
   @override
   Widget build(BuildContext context) {
+    Localizations.localeOf(context);
     final model = widget.model;
     final issues = <(String, Object)>[
-      if (model.stateRefreshError case final f?) ('状态刷新失败', f),
-      if (model.error case final f?) ('游戏库读取失败', f),
+      if (model.stateRefreshError case final f?) (tr('windows.library.refresh_failed'), f),
+      if (model.error case final f?) (tr('windows.library.read_failed'), f),
     ];
     final rows = model.snapshot?.rows ?? <GameRow>[];
     final searched = filterGames(rows, GameFilter.all, query);
@@ -350,11 +352,11 @@ class _LibraryPageState extends State<LibraryPage> with SingleTickerProviderStat
                   onPressed: _toggleSettings,
                 ),
                 PopupMenuButton<ThemeMode>(
-                  tooltip: '外观',
+                  tooltip: tr('windows.library.appearance'),
                   icon: _themeIcon(PatchHubApp.themeModeOf(context)),
                   onSelected: (mode) => setState(() => PatchHubApp.setThemeMode(context, mode)),
                   itemBuilder: (ctx) => [
-                    for (final e in const {ThemeMode.system: '跟随系统', ThemeMode.light: '浅色', ThemeMode.dark: '深色'}.entries)
+                    for (final e in {ThemeMode.system: tr('windows.library.theme_system'), ThemeMode.light: tr('windows.library.theme_light'), ThemeMode.dark: tr('windows.library.theme_dark')}.entries)
                       CheckedPopupMenuItem(
                         value: e.key,
                         checked: PatchHubApp.themeModeOf(ctx) == e.key,
@@ -369,8 +371,8 @@ class _LibraryPageState extends State<LibraryPage> with SingleTickerProviderStat
               MaterialBanner(
                 content: Text(issues.map((i) => i.$1).join('；')),
                 actions: [
-                  TextButton(onPressed: () => showIssues(issues), child: const Text('查看原因')),
-                  TextButton(onPressed: model.scanning ? null : model.refresh, child: const Text('重新读取')),
+                  TextButton(onPressed: () => showIssues(issues), child: Text(tr('windows.library.view_reason'))),
+                  TextButton(onPressed: model.scanning ? null : model.refresh, child: Text(tr('windows.library.retry_read'))),
                 ],
               ),
             Expanded(
@@ -408,8 +410,8 @@ class _LibraryPageState extends State<LibraryPage> with SingleTickerProviderStat
                 child: Card(
                   child: ListTile(
                     leading: const Icon(Icons.info_outline),
-                    title: const Text('此游戏存在未完成操作'),
-                    trailing: TextButton(onPressed: () => _changeTab(1), child: const Text('查看异常记录')),
+                    title: Text(tr('windows.library.unfinished')),
+                    trailing: TextButton(onPressed: () => _changeTab(1), child: Text(tr('windows.library.view_issues'))),
                   ),
                 ),
               ),
@@ -486,7 +488,7 @@ class _LibraryPageState extends State<LibraryPage> with SingleTickerProviderStat
                                   style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 13),
                                 ),
                               ],
-                              if (selectionNotice != null) Text(selectionNotice!, style: TextStyle(color: scheme.error)),
+                              if (selectionNotice != null) Text(tr(selectionNotice!), style: TextStyle(color: scheme.error)),
                             ],
                           ),
                         ),
@@ -536,16 +538,16 @@ class _LibraryPageState extends State<LibraryPage> with SingleTickerProviderStat
         key: widget.model.queryRunning(row) ? const ValueKey('empty-management-querying') : null,
         child: Column(
           children: widget.model.queryRunning(row)
-              ? const [
+              ? [
                   SizedBox(width: 28, height: 28, child: CircularProgressIndicator(strokeWidth: 2.5)),
                   SizedBox(height: 12),
-                  Text('正在查询补丁与下载项…'),
+                  Text(tr('windows.library.searching_patches')),
                 ]
               : [
                   const Icon(Icons.search, size: 40),
                   const SizedBox(height: 12),
-                  Text(row.patchInstalled ? '暂无可用来源' : '暂无补丁结果'),
-                  TextButton(onPressed: () => _changeTab(2), child: const Text('查看游戏订阅')),
+                  Text(row.patchInstalled ? tr('windows.library.no_sources') : tr('windows.library.no_result')),
+                  TextButton(onPressed: () => _changeTab(2), child: Text(tr('windows.library.view_subscriptions'))),
                 ],
         ),
       ),
@@ -566,9 +568,9 @@ class _SettingsEntryButton extends StatelessWidget {
     final dark = theme.brightness == Brightness.dark;
     final accent = dark ? scheme.secondary : scheme.primary;
     final fg = updating ? (dark ? scheme.secondary : scheme.onPrimaryContainer) : scheme.primary;
-    final label = settingsOpen ? '返回游戏' : updating ? '订阅更新中' : '设置';
+    final label = settingsOpen ? tr('windows.library.back_game') : updating ? tr('windows.library.updating') : tr('windows.library.settings');
     return Tooltip(
-      message: settingsOpen ? '返回游戏' : updating ? '订阅源正在后台更新，点击打开设置' : '设置',
+      message: settingsOpen ? tr('windows.library.back_game') : updating ? tr('windows.library.updating_hint') : tr('windows.library.settings'),
       child: TextButton(
         onPressed: onPressed,
         style: TextButton.styleFrom(

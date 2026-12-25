@@ -8,6 +8,7 @@ import 'package:patchhub_windows/pages/settings_page.dart';
 import 'support/test_harness.dart';
 
 void main() {
+  useChineseStrings();
   testWidgets('settings navigation, download cache cleanup, busy error, and partial retry', (tester) async {
     var cacheBytes = 2048;
     var cleanupStatus = 'partial';

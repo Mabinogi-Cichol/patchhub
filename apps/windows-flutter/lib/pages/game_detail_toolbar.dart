@@ -28,10 +28,10 @@ class _GameDetailToolbar extends StatelessWidget {
           visualDensity: VisualDensity.compact,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         ),
-        segments: const [
-          ButtonSegment(value: 0, icon: Icon(Icons.build_outlined, size: 18), label: Text('补丁管理')),
-          ButtonSegment(value: 1, icon: Icon(Icons.receipt_long_outlined, size: 18), label: Text('操作记录')),
-          ButtonSegment(value: 2, icon: Icon(Icons.bookmark_outline, size: 18), label: Text('游戏订阅')),
+        segments: [
+          ButtonSegment(value: 0, icon: const Icon(Icons.build_outlined, size: 18), label: Text(tr('windows.gameDetail.patches'))),
+          ButtonSegment(value: 1, icon: const Icon(Icons.receipt_long_outlined, size: 18), label: Text(tr('windows.gameDetail.records'))),
+          ButtonSegment(value: 2, icon: const Icon(Icons.bookmark_outline, size: 18), label: Text(tr('windows.gameDetail.subscriptions'))),
         ],
         selected: {tab},
         onSelectionChanged: (v) => onTabChanged(v.single),
@@ -50,7 +50,7 @@ class _GameDetailToolbar extends StatelessWidget {
           icon: running
               ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
               : const Icon(Icons.refresh, size: 18),
-          label: Text(running ? '正在匹配' : '重新匹配'),
+          label: Text(tr(running ? 'windows.gameDetail.matching' : 'windows.gameDetail.rematch')),
         ),
       ),
     );

@@ -41,7 +41,7 @@ class _PatchActionPanel extends StatelessWidget {
                   size: 20,
                 ),
                 const SizedBox(width: 10),
-                const Flexible(child: Text('安装时请关闭游戏并暂停 Steam 更新', style: TextStyle(fontSize: 13))),
+                Flexible(child: Text(tr('windows.patch.closeGameNotice'), style: const TextStyle(fontSize: 13))),
               ],
             );
             final buttons = Wrap(
@@ -53,7 +53,7 @@ class _PatchActionPanel extends StatelessWidget {
                 OutlinedButton.icon(
                   onPressed: openDirectory,
                   icon: const Icon(Icons.folder_open_outlined, size: 18),
-                  label: const Text('打开游戏目录'),
+                  label: Text(tr('windows.patch.openDirectory')),
                 ),
                 FilledButton.icon(
                   focusNode: installFocus,

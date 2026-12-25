@@ -14,6 +14,7 @@ class _SpyDesktop extends DesktopServices {
 }
 
 void main() {
+  useChineseStrings();
   testWidgets('preview read, open source URL, open directory, and mirror switching', (tester) async {
     final client = StubCoreClient(
       onCall: (m, args) {

@@ -24,6 +24,7 @@ class _LibrarySidebar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    Localizations.localeOf(context);
     final scheme = Theme.of(context).colorScheme;
     final appCounts = countGamesByAppId(rows);
     return SizedBox(
@@ -41,7 +42,7 @@ class _LibrarySidebar extends StatelessWidget {
                     focusNode: backFocus,
                     onPressed: onReturnToOverview,
                     icon: const Icon(Icons.arrow_back, size: 18),
-                    label: const Text('返回游戏库'),
+                    label: Text(tr('windows.library.back')),
                   ),
                 ),
               ),
@@ -55,7 +56,7 @@ class _LibrarySidebar extends StatelessWidget {
                         padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
                         child: TextField(
                           controller: search,
-                          decoration: const InputDecoration(hintText: '搜索名称或 AppID', prefixIcon: Icon(Icons.search, size: 20)),
+                          decoration: InputDecoration(hintText: tr('windows.library.search'), prefixIcon: Icon(Icons.search, size: 20)),
                           onChanged: onQueryChanged,
                         ),
                       ),
@@ -99,9 +100,9 @@ class _LibrarySidebar extends StatelessWidget {
                           children: [
                             const Icon(Icons.videogame_asset_off_outlined, size: 32),
                             const SizedBox(height: 12),
-                            Text(model.snapshot == null ? (model.scanning ? '正在扫描游戏库' : '尚未扫描') : rows.isEmpty ? '未发现已安装游戏' : '没有符合条件的游戏'),
+                            Text(model.snapshot == null ? (model.scanning ? tr('windows.library.scanning_library') : tr('windows.library.not_scanned')) : rows.isEmpty ? tr('windows.library.no_installed') : tr('windows.library.no_matches')),
                             if (filter != GameFilter.all && rows.isNotEmpty)
-                              TextButton(onPressed: () => onFilterChanged(GameFilter.all), child: const Text('查看全部游戏')),
+                              TextButton(onPressed: () => onFilterChanged(GameFilter.all), child: Text(tr('windows.library.show_all'))),
                           ],
                         ),
                       )
@@ -159,7 +160,7 @@ class _LibrarySidebar extends StatelessWidget {
                 padding: const EdgeInsets.all(12),
                 child: refreshActionButton(
                   onPressed: model.scanning ? null : model.refresh,
-                  label: model.scanning ? '正在扫描' : '重新扫描游戏库',
+                  label: model.scanning ? tr('windows.library.scanning') : tr('windows.library.rescan'),
                   textStyle: const TextStyle(fontSize: 13),
                 ),
               ),

@@ -1,3 +1,4 @@
+import '../i18n/app_i18n.dart';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -60,10 +61,10 @@ class SteamArtworkStore {
     } on MissingPluginException {
       return (root: null, user: null, diagnostics: diagnostics);
     } on PlatformException catch (e) {
-      diagnostics.add('Steam 图片位置读取失败：${e.message}');
+      diagnostics.add(tr('windows.library.location_error', {'error': e.message}));
       return (root: null, user: null, diagnostics: diagnostics);
     } on FileSystemException catch (e) {
-      diagnostics.add('Steam 最近账号读取失败：$e');
+      diagnostics.add(tr('windows.library.account_error', {'error': e}));
       return (root: root, user: null, diagnostics: diagnostics);
     }
   }
@@ -79,7 +80,7 @@ class SteamArtworkStore {
         if (entity is File && _imageExt.hasMatch(_basename(entity))) files.add(entity);
       }
     } on FileSystemException catch (e) {
-      diagnostics.add('Steam 图片目录读取失败：$e');
+      diagnostics.add(tr('windows.library.directory_error', {'error': e}));
     }
     return files;
   }

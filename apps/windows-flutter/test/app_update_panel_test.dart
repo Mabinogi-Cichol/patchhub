@@ -10,6 +10,7 @@ import 'package:patchhub_windows/pages/settings_page.dart';
 import 'support/test_harness.dart';
 
 void main() {
+  useChineseStrings();
   testWidgets('banner, dialog states, skip, download progress and previous outcome', (tester) async {
     final dir = tempTestDir('update-panel-');
     final stateFile = File('${dir.path}/state.json');

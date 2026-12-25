@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import '../i18n/app_i18n.dart';
 import 'core_paths.dart';
 
 const updateRepository = 'Mabinogi-Cichol/patchhub';
@@ -12,9 +13,9 @@ const windowsUpdateAsset = 'patchhub-windows-portable.zip';
 String appUpdateErrorText(Object? error) {
   final d = '$error';
   if (d.contains('Application still running in target directory')) {
-    return '更新目录中还有 PatchHub 进程在运行，请关闭其他 PatchHub 窗口后重试。\n$d';
+    return tr('windows.appUpdate.running', {'value': d});
   }
-  if (d.contains('HandshakeException')) return '连接更新服务时 TLS 握手中断，请检查网络连接后重试。\n$d';
+  if (d.contains('HandshakeException')) return tr('windows.appUpdate.tls', {'value': d});
   return d;
 }
 
@@ -30,7 +31,9 @@ class AppUpdate extends ChangeNotifier {
   HttpClient? _download;
   bool cancelled = false;
   int bytes = 0, total = 0;
-  String downloadLabel = '正在下载更新包…';
+  String Function() _downloadLabel = () => tr('windows.appUpdate.downloadingPackage');
+  String get downloadLabel => _downloadLabel();
+  set downloadLabel(String label) => _downloadLabel = () => label;
   File? package;
   Map<String, dynamic>? outcome;
 
@@ -54,7 +57,7 @@ class AppUpdate extends ChangeNotifier {
       try {
         data = jsonDecode(await stateFile.readAsString()) as Map<String, dynamic>;
       } catch (e) {
-        result = {'state': 'failed', 'error': '更新记录读取失败：$e'};
+        result = {'state': 'failed', 'error': tr('windows.appUpdate.readFailed', {'value': e})};
         notifyListeners();
         return;
       }
@@ -85,7 +88,7 @@ class AppUpdate extends ChangeNotifier {
 
   Future<Map<String, dynamic>> _queryCore() async {
     final p = await Process.run(CorePaths.resolve().binary, ['check_app_update', 'windows', current], stdoutEncoding: utf8, stderrEncoding: utf8);
-    if (p.exitCode != 0) throw StateError('更新检查失败：${p.stderr}');
+    if (p.exitCode != 0) throw StateError(tr('windows.appUpdate.checkFailed', {'value': p.stderr}));
     return jsonDecode(p.stdout as String) as Map<String, dynamic>;
   }
 
@@ -114,7 +117,7 @@ class AppUpdate extends ChangeNotifier {
       result = {...result, 'state': 'failed', 'current': current, 'error': '$e'};
     }
     data['candidate'] = result;
-    try { await _save(); } catch (e) { result = {...result, 'state': 'failed', 'error': '更新记录保存失败：$e'}; }
+    try { await _save(); } catch (e) { result = {...result, 'state': 'failed', 'error': tr('windows.appUpdate.saveFailed', {'value': e})}; }
     notifyListeners();
   }
 
@@ -135,9 +138,9 @@ class AppUpdate extends ChangeNotifier {
   }
 
   Future<Directory> prepare() async {
-    if (result['state'] != 'ready' || package == null) throw StateError('更新包尚未准备完成');
+    if (result['state'] != 'ready' || package == null) throw StateError(tr('windows.appUpdate.notReady'));
     final helper = File('${directory.path}/windows-update.ps1');
-    if (!await helper.exists()) throw StateError('此构建未包含更新助手，请先手动安装支持自更新的版本');
+    if (!await helper.exists()) throw StateError(tr('windows.appUpdate.helperMissing'));
     final work = await stateFile.parent.createTemp('transaction-'), downloadDir = package!.parent;
     await package!.rename('${work.path}/package.zip');
     package = null;
@@ -161,7 +164,7 @@ class AppUpdate extends ChangeNotifier {
         final saved = jsonDecode(await failure.readAsString()) as Map;
         if (saved['work'] == work.path) throw StateError('${saved['error']}');
       }
-      if (exitCode != null) throw StateError('更新助手启动失败：$exitCode\n${await diag}');
+      if (exitCode != null) throw StateError(tr('windows.appUpdate.helperFailed', {'code': exitCode, 'detail': await diag}));
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
     return work;
@@ -169,10 +172,10 @@ class AppUpdate extends ChangeNotifier {
 
   Future<void> download() async {
     final candidate = Map<String, dynamic>.from(result);
-    if (candidate['state'] != 'available') throw StateError('请重新检查更新');
+    if (candidate['state'] != 'available') throw StateError(tr('windows.appUpdate.recheckUpdate'));
     cancelled = false;
     bytes = total = 0;
-    downloadLabel = '正在核对发行信息…';
+    _downloadLabel = () => tr('windows.appUpdate.checkingReleaseInfo');
     package = null;
     result = {...candidate, 'state': 'downloading'};
     notifyListeners();
@@ -185,27 +188,27 @@ class AppUpdate extends ChangeNotifier {
       sums = File('${work.path}/SHA256SUMS.txt');
       _download = HttpClient();
       final refreshed = await _query();
-      if (refreshed['state'] != 'available') throw StateError(refreshed['error'] ?? 'Release 已变化，请重新检查');
-      if (['release_id', 'tag'].any((k) => candidate[k] != refreshed[k])) throw StateError('Release 已变化，请重新检查');
+      if (refreshed['state'] != 'available') throw StateError(refreshed['error'] ?? tr('windows.appUpdate.releaseChanged'));
+      if (['release_id', 'tag'].any((k) => candidate[k] != refreshed[k])) throw StateError(tr('windows.appUpdate.releaseChanged'));
       for (final k in ['asset', 'sums']) {
         if (['id', 'browser_download_url', 'digest', 'size', 'updated_at'].any((f) => candidate[k][f] != refreshed[k]?[f])) {
-          throw StateError('发行附件已变化，请重新检查');
+          throw StateError(tr('windows.appUpdate.assetChanged'));
         }
       }
-      for (final (meta, dest, label) in [(candidate['sums'], sums, '正在下载校验清单…'), (candidate['asset'], target, '正在下载更新包…')]) {
-        downloadLabel = label;
+      for (final (meta, dest, label) in [(candidate['sums'], sums, 'windows.appUpdate.downloadingSums'), (candidate['asset'], target, 'windows.appUpdate.downloadingPackage')]) {
+        _downloadLabel = () => tr(label);
         bytes = total = 0;
         notifyListeners();
         final res = await (await _download!.getUrl(Uri.parse(meta['browser_download_url'] as String))).close();
         if (res.statusCode != 200 || res.redirects.any((r) => r.location.hasScheme && r.location.scheme != 'https')) {
-          throw HttpException('附件下载失败：${res.statusCode}');
+          throw HttpException(tr('windows.appUpdate.assetFailed', {'value': res.statusCode}));
         }
         total = res.contentLength;
         notifyListeners();
         final sink = dest.openWrite();
         try {
           await for (final block in res) {
-            if (cancelled) throw StateError('已取消下载');
+            if (cancelled) throw StateError(tr('windows.appUpdate.downloadCancelled'));
             sink.add(block);
             bytes += block.length;
             notifyListeners();
@@ -214,21 +217,21 @@ class AppUpdate extends ChangeNotifier {
           await sink.close();
         }
       }
-      if (cancelled) throw StateError('已取消下载');
-      downloadLabel = '正在校验更新包…';
+      if (cancelled) throw StateError(tr('windows.appUpdate.downloadCancelled'));
+      _downloadLabel = () => tr('windows.appUpdate.verifying');
       notifyListeners();
       final pattern = RegExp(r'^([0-9a-fA-F]{64}) [ *]' + RegExp.escape(windowsUpdateAsset) + r'$');
       final hashes = const LineSplitter().convert(await sums.readAsString()).map(pattern.firstMatch).whereType<RegExpMatch>().map((m) => m[1]!.toLowerCase()).toList();
-      if (hashes.length != 1) throw const FormatException('校验清单缺少唯一 ZIP 哈希');
+      if (hashes.length != 1) throw FormatException(tr('windows.appUpdate.missingHash'));
       if (candidate['asset']['digest'] != null && candidate['asset']['digest'] != 'sha256:${hashes.single}') {
-        throw const FormatException('附件摘要与校验清单不一致');
+        throw FormatException(tr('windows.appUpdate.digestMismatch'));
       }
       final verified = await Process.run(
         'powershell.exe',
         ['-NoProfile', '-NonInteractive', '-Command', r'$s=[IO.File]::OpenRead($env:PATCHHUB_UPDATE_PACKAGE); $h=[Security.Cryptography.SHA256]::Create(); try { [BitConverter]::ToString($h.ComputeHash($s)).Replace("-", "") } finally { $s.Dispose(); $h.Dispose() }'],
         environment: {'PATCHHUB_UPDATE_PACKAGE': target.path},
       );
-      if (verified.exitCode != 0 || '${verified.stdout}'.trim().toLowerCase() != hashes.single) throw const FormatException('ZIP SHA-256 不匹配');
+      if (verified.exitCode != 0 || '${verified.stdout}'.trim().toLowerCase() != hashes.single) throw FormatException(tr('windows.appUpdate.hashMismatch'));
       package = target;
       result = {...candidate, 'state': 'ready', 'sha256': hashes.single};
     } catch (e) {

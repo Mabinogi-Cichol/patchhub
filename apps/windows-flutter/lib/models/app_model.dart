@@ -1,3 +1,4 @@
+import '../i18n/app_i18n.dart';
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
@@ -184,7 +185,7 @@ class AppModel extends ChangeNotifier {
               await scan.future;
               if (error != null) throw error!;
             } else if (!tasks.closing && !_disposed && !await refresh()) {
-              throw error ?? StateError('状态读取未完成');
+              throw error ?? StateError(tr('windows.library.state_incomplete'));
             }
           }
           if (tasks.closing || _disposed) break;
@@ -249,7 +250,7 @@ class AppModel extends ChangeNotifier {
       final value = await client.call('scan') as Map<String, dynamic>;
       if (tasks.closing || _disposed) return false;
       final rev = value['settings_revision'] as int?;
-      if (!_acceptRevision(rev)) throw StateError('来源设置已更新，请重新读取游戏列表');
+      if (!_acceptRevision(rev)) throw StateError(tr('windows.library.sources_changed_library'));
       final prev = {for (final r in snapshot?.rows ?? <GameRow>[]) r.id: r};
       final next = ScanSnapshot(value);
       for (var i = 0; i < next.rows.length; i++) {
@@ -291,7 +292,7 @@ class AppModel extends ChangeNotifier {
     final value = await client.call('list_sources') as Map<String, dynamic>;
     if (_disposed || tasks.closing) return;
     if (!_acceptRevision(value['settings_revision'] as int?) || seq < _sourceAppliedSequence) {
-      throw StateError('来源设置已更新，请重新读取来源');
+      throw StateError(tr('windows.library.sources_changed'));
     }
     _sourceAppliedSequence = seq;
     sources = (value['sources'] as List).cast<Map<String, dynamic>>();
@@ -345,7 +346,7 @@ class AppModel extends ChangeNotifier {
     notifyListeners();
     await _retrySourceReads();
     if (_sourceSummaryPending || _sourceRowsPending.isNotEmpty) {
-      stateRefreshError = CoreError('state_refresh_failed', '设置已保存（版本 $settingsRevision），状态刷新失败：${stateRefreshError ?? sourceError}');
+      stateRefreshError = CoreError('state_refresh_failed', tr('windows.library.saved_refresh_failed', {'revision': settingsRevision, 'error': stateRefreshError ?? sourceError}));
       notifyListeners();
     }
     final rule = value['rule'];
@@ -364,7 +365,7 @@ class AppModel extends ChangeNotifier {
     final seq = ++_readSequence;
     final value = await client.call('project_instances', {'instance_ids': instanceIds.toList()}) as Map<String, dynamic>;
     if (_disposed || tasks.closing) return;
-    if (!_acceptRevision(value['settings_revision'] as int?)) throw StateError('来源设置已更新，请重新读取游戏状态');
+    if (!_acceptRevision(value['settings_revision'] as int?)) throw StateError(tr('windows.library.sources_changed_state'));
     var stale = false;
     for (final raw in value['instances'] as List) {
       final row = GameRow(raw as Map<String, dynamic>), i = _rowIndex(row.id);
@@ -376,7 +377,7 @@ class AppModel extends ChangeNotifier {
     }
     if (stale) {
       notifyListeners();
-      throw StateError('来源索引已更新，请重新读取游戏状态');
+      throw StateError(tr('windows.library.index_changed'));
     }
     stateRefreshError = null;
     notifyListeners();
@@ -416,7 +417,7 @@ class AppModel extends ChangeNotifier {
     task.done.then((_) async {
       if (_disposed || tasks.closing) return;
       try {
-        if (task.error != null) debugPrint('来源查询：${task.error}');
+        if (task.error != null) debugPrint(tr('windows.library.source_query', {'error': task.error}));
         if (task.diagnostics.isNotEmpty) debugPrint(task.diagnostics);
         if (task.result case final Map res) {
           _acceptRevision(res['settings_revision'] as int?);
@@ -426,7 +427,7 @@ class AppModel extends ChangeNotifier {
         _invalidateSources(touched);
         await _retrySourceReads();
       } catch (f) {
-        debugPrint('来源任务结束后的状态刷新失败：$f');
+        debugPrint(tr('windows.library.source_refresh_failed', {'error': f}));
       } finally {
         _watched.remove(task);
         _notify();

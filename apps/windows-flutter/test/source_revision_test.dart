@@ -20,6 +20,7 @@ Map<String, dynamic> _game(int rev, {String marker = 'old', bool installed = fal
 );
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   test('settings save invalidates old candidates and rejects old in-flight projection', () async {
     final oldProject = Completer<Object?>();
     var projects = 0;

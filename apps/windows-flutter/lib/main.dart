@@ -10,6 +10,7 @@ import 'host/app_update.dart';
 import 'host/core_client.dart';
 import 'host/core_paths.dart';
 import 'host/source_tasks.dart';
+import 'i18n/app_i18n.dart';
 import 'models/app_model.dart';
 import 'pages/app_update_panel.dart';
 import 'pages/library_page.dart';
@@ -17,6 +18,10 @@ import 'presentation/desktop_toolbar.dart';
 
 Future<void> main(List<String> arguments) async {
   WidgetsFlutterBinding.ensureInitialized();
+  final appData = Platform.environment['APPDATA'];
+  AppI18n.current = AppI18n(
+    preferencesFile: appData == null ? null : File('$appData/PatchHub/preferences.json'),
+  );
   await windowManager.ensureInitialized();
   final directory = File(Platform.resolvedExecutable).parent;
   final isProbe = arguments.contains('--update-probe');
@@ -26,7 +31,7 @@ Future<void> main(List<String> arguments) async {
       try {
         await (await maintenance.open(mode: FileMode.append)).close();
       } on FileSystemException {
-        stderr.writeln('应用正在更新或卸载，请稍后重试。');
+        stderr.writeln(tr('windows.lifecycle.maintenance'));
         exit(1);
       }
     }
@@ -46,10 +51,10 @@ Future<void> main(List<String> arguments) async {
       final req = jsonDecode(await File(arguments[1]).readAsString()) as Map;
       final meta = jsonDecode(await File('${directory.path}/app-version.json').readAsString()) as Map;
       if (req['target'] != directory.path || req['version'] != meta['version']) {
-        throw StateError('更新目标不匹配');
+        throw StateError(tr('windows.lifecycle.updateTargetMismatch'));
       }
       await CoreClient(CorePaths.resolve(), const WireProtocol()).capabilities();
-      runApp(const PatchHubApp(home: Scaffold(body: Center(child: Text('正在确认更新…')))));
+      runApp(PatchHubApp(home: Scaffold(body: Center(child: Text(tr('windows.lifecycle.confirmingUpdate'))))));
       await WidgetsBinding.instance.endOfFrame;
       final work = req['work'] as String;
       await File('$work/ready.json').writeAsString(jsonEncode({'pid': pid, 'version': meta['version']}), flush: true);
@@ -92,7 +97,7 @@ Future<void> main(List<String> arguments) async {
     update: AppUpdate(
       directory: directory,
       current: version,
-      stateFile: File('${Platform.environment['APPDATA']}/PatchHub/updates/state.json'),
+      stateFile: File('$appData/PatchHub/updates/state.json'),
     ),
     lifecycle: lifecycle,
     child: home,
@@ -116,7 +121,8 @@ Future<void> main(List<String> arguments) async {
       onClose: lifecycle.onWindowClose,
       home: ListenableBuilder(
         listenable: Listenable.merge([lifecycle, ?tasks]),
-        builder: (_, _) {
+        builder: (context, _) {
+          Localizations.localeOf(context);
           Widget? overlay;
           if (lifecycle.error != null || lifecycle.closing) {
             overlay = Scaffold(
@@ -127,23 +133,23 @@ Future<void> main(List<String> arguments) async {
                     mainAxisSize: MainAxisSize.min,
                     children: lifecycle.error != null
                         ? [
-                            const Text('任务已结束，退出前请查看以下信息'),
+                            Text(tr('windows.lifecycle.reviewBeforeExit')),
                             const SizedBox(height: 12),
                             SelectableText('${lifecycle.error}'),
                             const SizedBox(height: 16),
                             Wrap(
                               spacing: 12,
                               children: [
-                                OutlinedButton(onPressed: lifecycle.returnToApp, child: const Text('返回应用')),
+                                OutlinedButton(onPressed: lifecycle.returnToApp, child: Text(tr('windows.lifecycle.returnToApp'))),
                                 if (lifecycle.readyToExit)
-                                  FilledButton(onPressed: lifecycle.finishExit, child: const Text('关闭应用')),
+                                  FilledButton(onPressed: lifecycle.finishExit, child: Text(tr('windows.lifecycle.closeApp'))),
                               ],
                             ),
                           ]
                         : [
                             const CircularProgressIndicator(),
                             const SizedBox(height: 20),
-                            const Text('正在取消任务并处理已修改文件，请等待实际结果…'),
+                            Text(tr('windows.lifecycle.cancellingTasks')),
                             if (tasks != null)
                               for (final t in tasks.active)
                                 if (t.controlError != null) SelectableText('${t.controlError}'),

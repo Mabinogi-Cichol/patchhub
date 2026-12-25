@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../host/app_lifecycle.dart';
+import '../i18n/app_i18n.dart';
 import '../host/app_update.dart';
 
 class AppUpdatePanel extends StatefulWidget {
@@ -29,7 +30,7 @@ class _AppUpdatePanelState extends State<AppUpdatePanel> {
   Future<void> apply() async {
     final update = widget.update;
     if (widget.lifecycle.tasks?.active.isNotEmpty == true) {
-      setState(() => error = '请先完成或取消当前任务，再重启更新。');
+      setState(() => error = tr('windows.appUpdate.activeTasks'));
       return;
     }
     setState(() { applying = true; error = null; });
@@ -58,9 +59,10 @@ class _AppUpdatePanelState extends State<AppUpdatePanel> {
         builder: (ctx, refresh) => ListenableBuilder(
           listenable: widget.update,
           builder: (ctx, _) {
+            Localizations.localeOf(ctx);
             final u = widget.update, state = u.result['state'];
             return AlertDialog(
-              title: const Text('应用更新'),
+              title: Text(tr('windows.appUpdate.title')),
               content: SizedBox(
                 width: 560,
                 child: SingleChildScrollView(
@@ -68,25 +70,25 @@ class _AppUpdatePanelState extends State<AppUpdatePanel> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text('当前版本 ${u.current}'),
+                      Text(tr('windows.appUpdate.current', {'value': u.current})),
                       if (u.outcome != null) ...[
                         const SizedBox(height: 12),
                         SelectableText(u.outcome!['state'] == 'completed'
-                            ? '上次更新已完成：${u.outcome!['version']}'
-                            : '上次安装结果：${appUpdateErrorText(u.outcome!['error'] ?? u.outcome!['message'])}'),
+                            ? tr('windows.appUpdate.lastComplete', {'value': u.outcome!['version']})
+                            : tr('windows.appUpdate.lastResult', {'value': appUpdateErrorText(u.outcome!['error'] ?? u.outcome!['message'])})),
                         const Divider(height: 24),
                       ],
-                      if (state == 'checking') const Text('正在检查 GitHub Release…'),
-                      if (state == 'up_to_date') const Text('当前已是最新正式版。'),
+                      if (state == 'checking') Text(tr('windows.appUpdate.checkingRelease')),
+                      if (state == 'up_to_date') Text(tr('windows.appUpdate.upToDate')),
                       if (state == 'failed' || state == 'unavailable') ...[
-                        SelectableText(state == 'failed' ? '本次更新操作失败：${appUpdateErrorText(u.result['error'])}' : '${u.result['error']}'),
+                        SelectableText(state == 'failed' ? tr('windows.appUpdate.operationFailed', {'value': appUpdateErrorText(u.result['error'])}) : '${u.result['error']}'),
                         if (state == 'failed')
                           TextButton(
                             onPressed: () {
                               refresh(() => error = null);
                               unawaited(u.check(manual: true));
                             },
-                            child: const Text('重新检查'),
+                            child: Text(tr('windows.appUpdate.recheck')),
                           ),
                       ],
                       if (error != null && state != 'failed') SelectableText(appUpdateErrorText(error)),
@@ -107,9 +109,9 @@ class _AppUpdatePanelState extends State<AppUpdatePanel> {
                                       await u.download();
                                     }
                                   },
-                            child: Text(applying ? '正在准备重启…' : state == 'ready' ? '重启并更新' : '下载更新'),
+                            child: Text(applying ? tr('windows.appUpdate.preparing') : state == 'ready' ? tr('windows.appUpdate.restartAndUpdate') : tr('windows.appUpdate.download')),
                           ),
-                          TextButton(onPressed: applying ? null : () => launchUrl(Uri.parse(u.result['page'] as String)), child: const Text('查看 Release')),
+                          TextButton(onPressed: applying ? null : () => launchUrl(Uri.parse(u.result['page'] as String)), child: Text(tr('windows.appUpdate.viewRelease'))),
                           TextButton(
                             onPressed: applying
                                 ? null
@@ -117,7 +119,7 @@ class _AppUpdatePanelState extends State<AppUpdatePanel> {
                                     await u.skip();
                                     if (dialogCtx.mounted) Navigator.pop(dialogCtx);
                                   },
-                            child: const Text('跳过此版本'),
+                            child: Text(tr('windows.appUpdate.skip')),
                           ),
                         ]),
                       ],
@@ -129,14 +131,14 @@ class _AppUpdatePanelState extends State<AppUpdatePanel> {
                         const SizedBox(height: 8),
                         Text(u.total > 0
                             ? '${(u.bytes / u.total * 100).clamp(0, 100).toStringAsFixed(0)}% · ${_downloadSize(u.bytes)} / ${_downloadSize(u.total)}'
-                            : '已下载 ${_downloadSize(u.bytes)}'),
-                        TextButton(onPressed: u.cancelDownload, child: const Text('取消下载')),
+                            : tr('windows.appUpdate.downloaded', {'value': _downloadSize(u.bytes)})),
+                        TextButton(onPressed: u.cancelDownload, child: Text(tr('windows.appUpdate.cancelDownload'))),
                       ],
                     ],
                   ),
                 ),
               ),
-              actions: [TextButton(onPressed: applying ? null : () => Navigator.pop(dialogCtx), child: const Text('关闭'))],
+              actions: [TextButton(onPressed: applying ? null : () => Navigator.pop(dialogCtx), child: Text(tr('windows.appUpdate.close')))],
             );
           },
         ),
@@ -148,13 +150,14 @@ class _AppUpdatePanelState extends State<AppUpdatePanel> {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: widget.update,
     builder: (ctx, _) {
+      Localizations.localeOf(ctx);
       final u = widget.update, state = u.result['state'];
       final label = switch (state) {
         'downloading' => '${u.downloadLabel} · ${_downloadSize(u.bytes)}',
-        'ready' => '更新已就绪 ${u.result['tag']}',
-        'failed' => '更新操作失败 · ${u.result['tag']}',
-        'checking' => '正在检查更新 · ${u.result['tag']}',
-        _ => '发现新版本 ${u.result['tag']}',
+        'ready' => tr('windows.appUpdate.ready', {'value': u.result['tag']}),
+        'failed' => tr('windows.appUpdate.failed', {'value': u.result['tag']}),
+        'checking' => tr('windows.appUpdate.checking', {'value': u.result['tag']}),
+        _ => tr('windows.appUpdate.available', {'value': u.result['tag']}),
       };
       return AppUpdateScope(
         update: u,
@@ -170,11 +173,11 @@ class _AppUpdatePanelState extends State<AppUpdatePanel> {
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
                   child: Row(children: [
-                    Expanded(child: Text(applying ? '正在准备重启…' : label)),
+                    Expanded(child: Text(applying ? tr('windows.appUpdate.preparing') : label)),
                     TextButton(
                       onPressed: applying ? null : showUpdates,
                       child: Text(switch (state) {
-                        'downloading' => '查看进度', 'ready' => '重启更新', 'failed' => '查看详情', _ => '查看更新',
+                        'downloading' => tr('windows.appUpdate.viewProgress'), 'ready' => tr('windows.appUpdate.restartUpdate'), 'failed' => tr('windows.appUpdate.viewDetails'), _ => tr('windows.appUpdate.viewUpdate'),
                       }),
                     ),
                   ]),

@@ -26,6 +26,7 @@ class _SourceModelClient extends ProcessFixtureClient {
 }
 
 void main() {
+  useChineseStrings();
   test('initialization forces due updates, deduplicates tasks, and keeps saved revision on projection error', () async {
     final client = _SourceModelClient();
     final model = AppModel(client);

@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
+import 'i18n/app_i18n.dart';
+import 'i18n/generated_strings.dart';
+
 class PatchHubApp extends StatefulWidget {
   const PatchHubApp({super.key, required this.home, this.onClose});
   final Widget home;
@@ -13,13 +16,40 @@ class PatchHubApp extends StatefulWidget {
   static void setThemeMode(BuildContext context, ThemeMode mode) =>
       context.findAncestorStateOfType<_PatchHubAppState>()!.setThemeMode(mode);
 
+  static String localePreferenceOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_LocalePreference>()!.value;
+  static void setLocalePreference(BuildContext context, String preference) =>
+      context.findAncestorStateOfType<_PatchHubAppState>()!.setLocalePreference(preference);
+
   @override
   State<PatchHubApp> createState() => _PatchHubAppState();
 }
 
-class _PatchHubAppState extends State<PatchHubApp> {
+class _PatchHubAppState extends State<PatchHubApp> with WidgetsBindingObserver {
   ThemeMode themeMode = ThemeMode.system;
   void setThemeMode(ThemeMode mode) => setState(() => themeMode = mode);
+
+  String get localePreference => AppI18n.current.preference;
+
+  void setLocalePreference(String preference) =>
+      setState(() => AppI18n.current.setPreference(preference));
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeLocales(List<Locale>? locales) {
+    if (localePreference == 'auto') setState(() {});
+  }
 
   ThemeData theme(Brightness brightness) {
     final dark = brightness == Brightness.dark;
@@ -52,7 +82,10 @@ class _PatchHubAppState extends State<PatchHubApp> {
       colorScheme: scheme,
       scaffoldBackgroundColor: dark ? const Color(0xff101010) : const Color(0xfff3f5f8),
       fontFamily: 'Segoe UI',
-      fontFamilyFallback: const ['Microsoft YaHei UI', 'Microsoft YaHei'],
+      fontFamilyFallback: const [
+        'Microsoft YaHei UI', 'Microsoft YaHei',
+        'Microsoft JhengHei UI', 'Microsoft JhengHei', 'Yu Gothic UI', 'Meiryo UI',
+      ],
       appBarTheme: AppBarTheme(
         backgroundColor: scheme.surface,
         foregroundColor: scheme.onSurface,
@@ -112,15 +145,27 @@ class _PatchHubAppState extends State<PatchHubApp> {
   }
 
   @override
-  Widget build(BuildContext context) => MaterialApp(
-    title: 'PatchHub',
-    debugShowCheckedModeBanner: false,
-    locale: const Locale('zh', 'CN'),
-    supportedLocales: const [Locale('zh', 'CN')],
-    localizationsDelegates: GlobalMaterialLocalizations.delegates,
-    theme: theme(Brightness.light),
-    darkTheme: theme(Brightness.dark),
-    themeMode: themeMode,
-    home: widget.home,
+  Widget build(BuildContext context) => _LocalePreference(
+    value: localePreference,
+    child: MaterialApp(
+      title: 'PatchHub',
+      debugShowCheckedModeBanner: false,
+      locale: toFlutterLocale(AppI18n.current.localeCode),
+      supportedLocales: kSupportedLocales.map(toFlutterLocale),
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      theme: theme(Brightness.light),
+      darkTheme: theme(Brightness.dark),
+      themeMode: themeMode,
+      home: widget.home,
+    ),
   );
+}
+
+class _LocalePreference extends InheritedWidget {
+  const _LocalePreference({required this.value, required super.child});
+
+  final String value;
+
+  @override
+  bool updateShouldNotify(_LocalePreference oldWidget) => value != oldWidget.value;
 }

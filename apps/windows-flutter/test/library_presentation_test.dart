@@ -10,6 +10,7 @@ import 'package:patchhub_windows/presentation/patch_status_tone.dart';
 import 'support/test_harness.dart';
 
 void main() {
+  useChineseStrings();
   final cases = jsonDecode(
     File('test/fixtures/presentation.json').readAsStringSync(),
   ) as List;

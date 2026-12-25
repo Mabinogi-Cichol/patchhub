@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../i18n/app_i18n.dart';
 import '../models/app_model.dart';
 import '../models/library.dart';
 import '../presentation/library_presentation.dart';
@@ -35,8 +36,8 @@ class _RecordsPageState extends State<RecordsPage> {
       final all = widget.model.transactions, pending = all.where(needsRecovery).toList();
       final confirmed = await confirmDialog(
         context,
-        title: '整理中断记录',
-        confirmLabel: '整理中断记录',
+        title: tr('windows.records.finalize'),
+        confirmLabel: tr('windows.records.finalize'),
         content: SizedBox(
           width: 600,
           child: SingleChildScrollView(
@@ -44,10 +45,10 @@ class _RecordsPageState extends State<RecordsPage> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text('这是全局操作，可能处理其它游戏的中断解压记录。这里只整理中断状态，不会恢复或删除游戏文件；历史安装记录保持只读。'),
+                Text(tr('windows.records.globalWarning')),
                 for (final r in pending) _tile(r),
-                if (pending.isEmpty) const Text('当前未发现可见的未完成操作。'),
-                ExpansionTile(title: const Text('全部全局记录（核心检查范围）'), children: [for (final r in all) _tile(r)]),
+                if (pending.isEmpty) Text(tr('windows.records.noPending')),
+                ExpansionTile(title: Text(tr('windows.records.allGlobal')), children: [for (final r in all) _tile(r)]),
               ],
             ),
           ),
@@ -83,6 +84,7 @@ class _RecordsPageState extends State<RecordsPage> {
 
   @override
   Widget build(BuildContext context) {
+    Localizations.localeOf(context);
     final records = widget.model.transactions.where((r) => r['instance_id'] == widget.row.id).toList();
     if (widget.selectedTransactionId case final id?) {
       final index = records.indexWhere((r) => r['transaction_id'] == id);
@@ -93,40 +95,40 @@ class _RecordsPageState extends State<RecordsPage> {
       key: PageStorageKey('${widget.row.id}:records'),
       padding: const EdgeInsets.all(20),
       children: [
-        if (widget.model.transactionError != null) SelectableText('操作记录读取失败：${widget.model.transactionError}'),
+        if (widget.model.transactionError != null) SelectableText(tr('windows.records.readFailed', {'error': widget.model.transactionError})),
         if (pending.isNotEmpty)
           paddedCard(
             padding: const EdgeInsets.all(16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('全局有 ${pending.length} 项中断记录；整理记录不会恢复或删除游戏文件。'),
+                Text(tr('windows.records.pendingCount', {'count': pending.length})),
                 OutlinedButton(
                   onPressed: busy || widget.model.tasks.installation?.running == true ? null : recover,
-                  child: Text(busy ? '正在整理中断记录' : '整理中断记录'),
+                  child: Text(tr(busy ? 'windows.records.finalizing' : 'windows.records.finalize')),
                 ),
               ],
             ),
           ),
         if (busy) const LinearProgressIndicator(),
-        if (error != null) SelectableText('整理失败：$error'),
+        if (error != null) SelectableText(tr('windows.records.finalizeFailed', {'error': error})),
         if (recoveryResult != null) ...[
-          Text(recoveryResult!.isEmpty ? '核心未发现需要处理的操作' : '记录整理已返回 ${recoveryResult!.length} 项实际结果'),
+          Text(recoveryResult!.isEmpty ? tr('windows.records.noResults') : tr('windows.records.resultCount', {'count': recoveryResult!.length})),
           for (final r in recoveryResult!)
             ListTile(
               title: Text(recordName(r)),
               subtitle: SelectableText('${statusLabel(r['state'])}${r['error'] == null ? '' : '\n${r['error']}'}'),
             ),
-          if (refreshFailed) const Text('记录整理结果已返回，状态刷新失败；请重新扫描确认。'),
+          if (refreshFailed) Text(tr('windows.records.refreshFailed')),
         ],
-        if (records.isEmpty) const Text('当前游戏暂无操作记录'),
+        if (records.isEmpty) Text(tr('windows.records.empty')),
         for (final r in records)
           Card(
             child: ExpansionTile(
               key: PageStorageKey('record:${r['transaction_id']}'),
               initiallyExpanded: r['transaction_id'] == widget.selectedTransactionId,
               title: Text(recordName(r)),
-              subtitle: Text('${statusLabel(r['state'])} · ${sourceTime(r['updated_at'])}${r['direct'] == true ? '' : ' · 历史记录（只读）'}'),
+              subtitle: Text('${statusLabel(r['state'])} · ${sourceTime(r['updated_at'])}${r['direct'] == true ? '' : ' · ${tr('windows.records.historyReadonly')}'}'),
               children: [
                 Padding(
                   padding: const EdgeInsets.all(16),
@@ -134,8 +136,8 @@ class _RecordsPageState extends State<RecordsPage> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        if (r['error'] != null) Text('具体原因：${r['error']}'),
-                        Text('事务：${r['transaction_id']}\n计划：${r['plan_id']}\n发行：${r['release_id']}\n选择：${r['selection_id'] ?? '无'}\n创建：${sourceTime(r['created_at'])}'),
+                        if (r['error'] != null) Text(tr('windows.records.reason', {'error': r['error']})),
+                        Text(tr('windows.records.details', {'transaction': r['transaction_id'], 'plan': r['plan_id'], 'release': r['release_id'], 'selection': r['selection_id'] ?? tr('windows.records.none'), 'created': sourceTime(r['created_at'])})),
                       ],
                     ),
                   ),

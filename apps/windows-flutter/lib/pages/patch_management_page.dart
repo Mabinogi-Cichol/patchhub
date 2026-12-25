@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
+import '../i18n/app_i18n.dart';
+
 import '../host/core_client.dart';
 import '../host/desktop_services.dart';
 import '../host/steam_artwork.dart';
@@ -29,21 +31,21 @@ class GameInformation extends StatelessWidget {
       tilePadding: EdgeInsets.zero,
       childrenPadding: const EdgeInsets.only(bottom: 16),
       expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
-      title: const Text('更多游戏信息'),
+      title: Text(tr('windows.patch.moreGameInfo')),
       children: [
         if (showIdentifiers) ...[
           Text('AppID：', style: style),
           SelectionArea(child: Text('${row.game['appid']}')),
           const SizedBox(height: 16),
-          Text('游戏 Build：', style: style),
-          SelectionArea(child: Text('${row.game['buildid'] ?? '未知'}')),
+          Text(tr('windows.patch.gameBuildLabel'), style: style),
+          SelectionArea(child: Text('${row.game['buildid'] ?? tr('windows.patch.unknown')}')),
           const SizedBox(height: 16),
         ],
-        Text('安装路径：', style: style),
+        Text(tr('windows.patch.installPath'), style: style),
         const SizedBox(height: 4),
         SelectionArea(child: Text(displayGamePath(row.game['install_path'] as String), key: const ValueKey('game-install-path'))),
         const SizedBox(height: 16),
-        Text('库位置：', style: style),
+        Text(tr('windows.patch.libraryPath'), style: style),
         const SizedBox(height: 4),
         SelectionArea(child: Text(displayGamePath(row.game['library_path'] as String), key: const ValueKey('game-library-path'))),
       ],
@@ -68,7 +70,7 @@ class _PatchStatusPanel extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text('补丁状态', style: theme.textTheme.titleMedium),
+          Text(tr('windows.patch.status'), style: theme.textTheme.titleMedium),
           const SizedBox(height: 12),
           borderedBox(
             context,
@@ -102,13 +104,13 @@ class _PatchStatusPanel extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 24),
-          Text('游戏信息', style: theme.textTheme.titleMedium),
+          Text(tr('windows.patch.gameInfo'), style: theme.textTheme.titleMedium),
           const SizedBox(height: 12),
           Text('AppID', style: caption),
           SelectableText('${row.game['appid']}'),
           const Divider(height: 24),
-          Text('游戏 Build', style: caption),
-          SelectableText('${row.game['buildid'] ?? '未知'}'),
+          Text(tr('windows.patch.gameBuild'), style: caption),
+          SelectableText('${row.game['buildid'] ?? tr('windows.patch.unknown')}'),
         ],
       ),
     );
@@ -119,7 +121,7 @@ Map<String, Object?> selectionArguments(Map<String, dynamic> patch) => {'selecti
 
 String _choiceLabel(Map<String, dynamic> c) {
   final url = c['download_url'] as String?;
-  return '${c['download_label'] ?? '来源下载'} · ${url != null ? Uri.parse(url).pathSegments.lastOrNull ?? '下载文件' : c['name']}';
+  return '${c['download_label'] ?? tr('windows.patch.sourceDownload')} · ${url != null ? Uri.parse(url).pathSegments.lastOrNull ?? tr('windows.patch.downloadFile') : c['name']}';
 }
 
 class PatchManagementPage extends StatefulWidget {
@@ -170,7 +172,7 @@ class _PatchManagementPageState extends State<PatchManagementPage> {
     try {
       await widget.desktop.openGameDirectory(widget.row.game['install_path'] as String);
     } catch (f) {
-      if (mounted) showSnack(context, '打开游戏目录失败：$f');
+      if (mounted) showSnack(context, tr('windows.patch.directoryFailed', {'error': f}));
     }
   }
 
@@ -212,7 +214,7 @@ class _PatchManagementPageState extends State<PatchManagementPage> {
       } else {
         final id = patchKey(widget.patch);
         final latest = row?.patches.where((p) => patchKey(p) == id).firstOrNull;
-        if (latest == null) throw const CoreError('selection_stale', '补丁选择已变化，请重新选择');
+        if (latest == null) throw CoreError('selection_stale', tr('windows.patch.selectionStale'));
         if (!available(latest)) return;
         arguments.addAll({
           ...selectionArguments(latest),
@@ -249,22 +251,22 @@ class _PatchManagementPageState extends State<PatchManagementPage> {
         ? null
         : ExpansionTile(
             key: PageStorageKey('${widget.row.id}:${widget.entry.selectionKey}:technical'),
-            title: const Text('文件与技术详情'),
+            title: Text(tr('windows.patch.technicalDetails')),
             expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
             childrenPadding: const EdgeInsets.all(16),
             leading: const Icon(Icons.description_outlined),
-            subtitle: const Text('补丁文件、版本依据与变更预览'),
+            subtitle: Text(tr('windows.patch.technicalSummary')),
             children: [
               SelectableText(
-                '发行标识：${patch['release_id']}\n选择标识：${patch['selection_id'] ?? '无'}\n下载地址：${patch['download_url'] ?? '无'}',
+                tr('windows.patch.releaseDetails', {'release': patch['release_id'], 'selection': patch['selection_id'] ?? tr('windows.records.none'), 'url': patch['download_url'] ?? tr('windows.records.none')}),
                 key: const PageStorageKey('release-details'),
               ),
               if (candidate != null)
                 SelectableText(
-                  '身份依据：${candidate['match_basis']}\n版本依据：${(candidate['version_evidence'] as List).join('、')}',
+                  tr('windows.patch.candidateDetails', {'match': candidate['match_basis'], 'version': (candidate['version_evidence'] as List).join('、')}),
                   key: const PageStorageKey('candidate-details'),
                 ),
-              OutlinedButton(onPressed: reading || busy ? null : readPreview, child: Text(reading ? '正在读取变更' : '查看文件变更（可选，只读）')),
+              OutlinedButton(onPressed: reading || busy ? null : readPreview, child: Text(tr(reading ? 'windows.patch.readingChanges' : 'windows.patch.viewChanges'))),
               if (preview != null) ...[
                 for (final (i, b) in (preview!['blockers'] as List).indexed) SelectableText(statusLabel(b), key: PageStorageKey('blocker:$i')),
                 for (final (i, c) in (preview!['changes'] as List).indexed)
@@ -276,9 +278,9 @@ class _PatchManagementPageState extends State<PatchManagementPage> {
 
     final details = <Widget>[
       if (widget.entries.length > 1) ...[
-        Text('补丁选择', style: fieldTitleStyle),
+        Text(tr('windows.patch.selection'), style: fieldTitleStyle),
         DesktopSelect(
-          label: '补丁选择',
+          label: tr('windows.patch.selection'),
           value: widget.entry.selectionKey,
           options: [for (final e in widget.entries) (value: e.selectionKey, label: e.title)],
           onSelected: widget.onEntry,
@@ -297,19 +299,19 @@ class _PatchManagementPageState extends State<PatchManagementPage> {
               style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
               onPressed: () => open(url),
               icon: const Icon(Icons.open_in_new, size: 18),
-              label: const Text('来源网页'),
+              label: Text(tr('windows.patch.sourcePage')),
             ),
         ],
       ),
-      SelectableText('适用条件：${candidateConditions(candidate, game: widget.row.game)}'),
+      SelectableText(tr('windows.patch.conditions', {'conditions': candidateConditions(candidate, game: widget.row.game)})),
       if (candidate != null) for (final w in candidate['warnings'] as List) Text(statusLabel(w)),
       if (patch != null) ...[
-        Text('适用性：${statusLabel(patch['compatibility'])}'),
-        if (widget.entry.choices.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Text('下载项 / 镜像', style: fieldTitleStyle)),
+        Text(tr('windows.patch.compatibility', {'status': statusLabel(patch['compatibility'])})),
+        if (widget.entry.choices.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Text(tr('windows.patch.mirrors'), style: fieldTitleStyle)),
         if (widget.entry.choices.length == 1) InputDecorator(decoration: const InputDecoration(), child: SelectableText(_choiceLabel(patch))),
         if (widget.entry.choices.length > 1)
           DesktopSelect(
-            label: '下载项 / 镜像',
+            label: tr('windows.patch.mirrors'),
             value: patchKey(patch)!,
             options: [for (final c in widget.entry.choices) (value: patchKey(c)!, label: _choiceLabel(c))],
             onSelected: widget.onMirror,
@@ -322,34 +324,34 @@ class _PatchManagementPageState extends State<PatchManagementPage> {
             context,
             key: const ValueKey('patch-download-querying'),
             radius: 10,
-            child: const Row(children: [
-              SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
-              SizedBox(width: 12),
-              Expanded(child: Text('正在查询可用下载项，请等待订阅源更新与匹配完成…')),
+            child: Row(children: [
+              const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
+              const SizedBox(width: 12),
+              Expanded(child: Text(tr('windows.patch.queryingDownloads'))),
             ]),
           )
         else ...[
-          const Text('未找到下载链接'),
-          const Text('可打开来源网页，复制 ZIP、7Z 或 EXE 下载直链后在下方安装。'),
+          Text(tr('windows.patch.noDownload')),
+          Text(tr('windows.patch.manualInstructions')),
           TextField(
             controller: manualUrl,
             enabled: !busy,
             onChanged: (_) => setState(() => error = null),
             decoration: InputDecoration(
-              labelText: '手动输入下载链接',
-              hintText: 'ZIP、7Z 或 EXE 的 HTTP(S) 下载直链',
-              errorText: manualUrl.text.trim().isNotEmpty && !manualReady ? '请输入完整的 HTTP(S) 下载链接' : null,
+              labelText: tr('windows.patch.manualLabel'),
+              hintText: tr('windows.patch.manualHint'),
+              errorText: manualUrl.text.trim().isNotEmpty && !manualReady ? tr('windows.patch.manualInvalid') : null,
             ),
           ),
         ],
         if (candidate != null)
           ExpansionTile(
             key: PageStorageKey('${widget.row.id}:${widget.entry.selectionKey}:source-details'),
-            title: const Text('来源技术详情'),
+            title: Text(tr('windows.patch.sourceDetails')),
             children: [SelectableText(jsonEncode(candidate), key: const PageStorageKey('source-json'))],
           ),
       ],
-      if (error != null) SelectableText('操作失败：$error'),
+      if (error != null) SelectableText(tr('windows.patch.operationFailed', {'error': error})),
     ];
 
     final ready = patch == null ? (!querying && manualReady) : available(patch);
@@ -358,12 +360,12 @@ class _PatchManagementPageState extends State<PatchManagementPage> {
       row: widget.row,
       querying: querying,
       description: busy
-          ? '请等待当前任务完成'
+          ? tr('windows.patch.waitTask')
           : patch == null
-          ? (querying ? '正在等待订阅源更新与补丁匹配完成' : ready ? '安装时读取下载文件' : '可从来源网页补充下载直链')
+          ? (querying ? tr('windows.patch.waitMatching') : ready ? tr('windows.patch.readAtInstall') : tr('windows.patch.supplyDownload'))
           : !ready
-          ? '当前没有可用的自动下载项，可查看其他输入方式'
-          : overwrite ? '可按当前安装路线覆盖安装' : '可按当前安装路线安装此补丁',
+          ? tr('windows.patch.noAutomatic')
+          : overwrite ? tr('windows.patch.canOverwrite') : tr('windows.patch.canInstall'),
     );
 
     return LayoutBuilder(
@@ -388,7 +390,7 @@ class _PatchManagementPageState extends State<PatchManagementPage> {
                           return Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              Text('补丁信息', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
+                              Text(tr('windows.patch.patchInfo'), style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
                               const SizedBox(height: 20),
                               Row(
                                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -437,7 +439,7 @@ class _PatchManagementPageState extends State<PatchManagementPage> {
             ),
             _PatchActionPanel(
               inset: inset,
-              installLabel: patch == null ? '下载并安装' : overwrite ? '覆盖安装补丁' : '安装补丁',
+              installLabel: tr(patch == null ? 'windows.patch.downloadInstall' : overwrite ? 'windows.patch.overwriteInstall' : 'windows.patch.install'),
               busy: busy, ready: ready, installFocus: installFocus, openDirectory: openDirectory, install: install,
             ),
           ],

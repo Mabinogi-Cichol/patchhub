@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../i18n/app_i18n.dart';
 import '../models/library.dart';
 import 'patch_status_tone.dart';
 
@@ -10,13 +11,14 @@ String displayGamePath(String path) => path.startsWith(r'\\?\UNC\')
     : path;
 
 enum GameFilter {
-  matched('有补丁', Icons.science_outlined),
-  installed('已安装补丁', Icons.task_alt),
-  all('全部游戏', Icons.grid_view_rounded),
-  attention('需处理', Icons.error_outline);
+  matched('windows.library.filter_matched', Icons.science_outlined),
+  installed('windows.library.filter_installed', Icons.task_alt),
+  all('windows.library.filter_all', Icons.grid_view_rounded),
+  attention('windows.library.filter_attention', Icons.error_outline);
 
-  const GameFilter(this.label, this.icon);
-  final String label;
+  const GameFilter(this._labelKey, this.icon);
+  final String _labelKey;
+  String get label => tr(_labelKey);
   final IconData icon;
 
   bool includes(GameRow row) => switch (this) {
@@ -45,15 +47,15 @@ List<GameRow> filterGames(List<GameRow> rows, GameFilter filter, String query) {
 }
 
 ({String label, PatchStatusTone tone}) rowStatus(GameRow row, {bool querying = false}) {
-  if (row.patchInstalled) return (label: '已安装补丁', tone: PatchStatusTone.success);
-  if (querying) return (label: '正在查询', tone: PatchStatusTone.querying);
+  if (row.patchInstalled) return (label: tr('windows.library.filter_installed'), tone: PatchStatusTone.success);
+  if (querying) return (label: tr('windows.library.querying'), tone: PatchStatusTone.querying);
   if (row.patches.any((p) => p['actions']['automatic']['available'] == true)) {
-    return (label: '有可用补丁', tone: PatchStatusTone.accent);
+    return (label: tr('windows.library.available'), tone: PatchStatusTone.accent);
   }
   if (row.patches.isNotEmpty || (row.discovery?['candidates'] as List? ?? []).isNotEmpty) {
-    return (label: '找到补丁来源', tone: row.matched ? PatchStatusTone.accent : PatchStatusTone.neutral);
+    return (label: tr('windows.library.source_found'), tone: row.matched ? PatchStatusTone.accent : PatchStatusTone.neutral);
   }
-  return (label: '暂无补丁结果', tone: PatchStatusTone.neutral);
+  return (label: tr('windows.library.no_result'), tone: PatchStatusTone.neutral);
 }
 
 String? patchKey(Map<String, dynamic>? patch) =>
@@ -129,11 +131,15 @@ List<DisplayEntry> displayEntries(GameRow row) {
 }
 
 String languageLabel(List<dynamic>? languages) => languages == null || languages.isEmpty
-    ? '语言待确认'
-    : languages.map((code) => const {
-        'zh-CN': '简体中文', 'zh-TW': '繁体中文', 'zh': '中文',
-        'en': '英文', 'en-US': '英文', 'ja': '日文', 'ja-JP': '日文',
-      }[code] ?? code).join('、');
+    ? tr('windows.library.language_unknown')
+    : languages.map((code) => switch (code) {
+        'zh-CN' => tr('windows.library.language_zh_cn'),
+        'zh-TW' => tr('windows.library.language_zh_tw'),
+        'zh' => tr('windows.library.language_zh'),
+        'en' || 'en-US' => tr('windows.library.language_en'),
+        'ja' || 'ja-JP' => tr('windows.library.language_ja'),
+        _ => code,
+      }).join(tr('windows.library.list_separator'));
 
 String _formatRequiredDlc(dynamic id, Map<String, dynamic> game) {
   final related = (game['related_dlc'] as List?) ?? const [];
@@ -146,50 +152,41 @@ String _formatRequiredDlc(dynamic id, Map<String, dynamic> game) {
       break;
     }
   }
-  return '${name != null ? '$name ($id)' : '$id'}${installed.contains(id) ? '（已安装）' : '（未检测到安装）'}';
+  return '${name != null ? '$name ($id)' : '$id'}${installed.contains(id) ? tr('windows.library.dlc_installed') : tr('windows.library.dlc_not_installed')}';
 }
 
 String candidateConditions(Map<String, dynamic>? candidate, {Map<String, dynamic>? game}) {
-  if (candidate == null) return '适用版本与 DLC 条件待确认';
+  if (candidate == null) return tr('windows.library.conditions_unknown');
   final requiresDlc = candidate['requires_dlc'] as List?;
+  final separator = tr('windows.library.list_separator');
   return [
-    const {'base': '游戏本体', 'dlc': '扩展 / DLC', 'demo': '试玩版', 'unknown': '版本类型待确认'}[candidate['variant']] ??
-        '版本类型待确认',
+    tr(switch (candidate['variant']) {
+      'base' => 'windows.library.variant_base',
+      'dlc' => 'windows.library.variant_dlc',
+      'demo' => 'windows.library.variant_demo',
+      _ => 'windows.library.variant_unknown',
+    }),
     if (requiresDlc != null && requiresDlc.isNotEmpty)
       game != null
-          ? '需要 DLC ${requiresDlc.map((id) => _formatRequiredDlc(id, game)).join('、')}'
-          : '需要 DLC ${requiresDlc.join('、')}（拥有及安装状态待确认）',
+          ? tr('windows.library.requires_dlc', {'items': requiresDlc.map((id) => _formatRequiredDlc(id, game)).join(separator)})
+          : tr('windows.library.requires_dlc_unknown', {'items': requiresDlc.join(separator)}),
     if ((candidate['excludes_dlc'] as List?)?.isNotEmpty == true)
-      '仅适用于未使用 DLC ${(candidate['excludes_dlc'] as List).join('、')} 的版本',
-    if (candidate['requires_dlc'] == null && candidate['excludes_dlc'] == null) 'DLC 条件待确认',
+      tr('windows.library.excludes_dlc', {'items': (candidate['excludes_dlc'] as List).join(separator)}),
+    if (candidate['requires_dlc'] == null && candidate['excludes_dlc'] == null) tr('windows.library.dlc_unknown'),
   ].join(' · ');
 }
 
-String statusLabel(dynamic value) => const {
-  'unknown': '状态未知', 'not_detected': '未检测到补丁', 'installed_managed': '已安装（托管）',
-  'installed_external': '已安装（外部）', 'partial_or_conflict': '部分安装或文件冲突', 'committed': '安装完成',
-  'rolled_back': '已回滚', 'needs_recovery': '需要恢复', 'planned': '已生成计划', 'applying': '正在写入',
-  'backing_up': '正在备份', 'rolling_back': '正在回滚', 'failed': '未完成', 'superseded': '已被后续操作替代',
-  'uninstalled': '已卸载', 'uninstalling': '正在卸载', 'pending': '尚未匹配', 'publisher_match': '索引源找到补丁',
-  'fallback_match': '补查源找到补丁', 'no_match': '已启用来源中未找到补丁', 'incomplete': '来源覆盖不完整',
-  'source_refreshed': '已更新', 'source_not_modified': '来源未变化', 'source_partial': '部分更新',
-  'source_offline_cached': '更新失败，保留缓存', 'source_refresh_failed': '来源更新失败',
-  'source_browser_verification_required': '站点请求验证尚未完成',
-  'source_age_verification_required': '站点要求本人年龄确认，自动更新未完成',
-  'source_browser_load_failed': '来源网页加载失败', 'source_list_missing': '未取得来源补丁列表',
-  'not_refreshed': '尚未更新', 'cached': '已缓存', 'task_cancelled': '任务已取消',
-  'download_cancelled': '已取消获取或校验，未执行安装',
-  'cancelled_incomplete': '安装已取消，但已写入的文件未恢复。可重新安装补丁；如需恢复游戏本体，请使用 Steam 验证游戏文件。',
-  'install_incomplete': '安装未完成，已写入的文件未恢复。可重新安装补丁；如需恢复游戏本体，请使用 Steam 验证游戏文件。',
-  'manual_selection_required': '按所选下载项安装', 'archive_extraction': '解压覆盖到目标目录',
-  'verified': '条件已核对', 'outside_japan_only': '仅适用于日本以外地区，请核对来源说明',
-  'dlc_unknown': 'DLC 拥有及安装状态待确认', 'dlc_conditions_unknown': 'DLC 适用条件待确认',
-  'language_unknown': '语言待确认', 'cancelled': '已取消', 'source_not_subscribed': '尚未订阅此来源',
-  'source_not_enabled': '来源已停用',
-}[value] ?? '$value';
+String statusLabel(dynamic value) {
+  for (final prefix in const ['codes.workflow', 'codes.reason', 'windows.status']) {
+    final key = '$prefix.$value';
+    final label = tr(key);
+    if (label != key) return label;
+  }
+  return '$value';
+}
 
 String sourceName(String? id, List<Map<String, dynamic>> sources) =>
-    sources.where((s) => s['id'] == id).firstOrNull?['name'] as String? ?? id ?? '未知来源';
+    sources.where((s) => s['id'] == id).firstOrNull?['name'] as String? ?? id ?? tr('windows.library.source_unknown');
 
 String formatLabel(Map<String, dynamic>? candidate, Map<String, dynamic>? patch) {
   final observed = candidate?['format_observed'], reported = candidate?['format_reported'];
@@ -199,6 +196,6 @@ String formatLabel(Map<String, dynamic>? candidate, Map<String, dynamic>? patch)
     'publisher_exe' => 'EXE',
     'publisher_7z' => '7Z',
     'publisher_zip' || 'managed_zip' => 'ZIP',
-    _ => '格式待确认',
+    _ => tr('windows.library.format_unknown'),
   };
 }

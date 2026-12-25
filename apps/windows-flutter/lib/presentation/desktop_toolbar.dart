@@ -1,3 +1,4 @@
+import '../i18n/app_i18n.dart';
 import 'package:flutter/material.dart';
 import 'package:window_manager/window_manager.dart';
 
@@ -9,6 +10,7 @@ class DesktopToolbar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    Localizations.localeOf(context);
     final brightness = Theme.of(context).brightness;
     return Material(
       color: Theme.of(context).colorScheme.surface,
@@ -42,16 +44,16 @@ class DesktopToolbar extends StatelessWidget {
             ),
             ...actions,
             const SizedBox(width: 8),
-            Tooltip(message: '最小化', child: WindowCaptionButton.minimize(brightness: brightness, onPressed: windowManager.minimize)),
+            Tooltip(message: tr('windows.library.minimize'), child: WindowCaptionButton.minimize(brightness: brightness, onPressed: windowManager.minimize)),
             Tooltip(
-              message: '最大化或还原',
+              message: tr('windows.library.maximize_restore'),
               child: WindowCaptionButton.maximize(
                 brightness: brightness,
                 onPressed: () async => await windowManager.isMaximized() ? windowManager.unmaximize() : windowManager.maximize(),
               ),
             ),
             Tooltip(
-              message: '关闭',
+              message: tr('windows.library.close'),
               child: WindowCaptionButton.close(
                 brightness: brightness,
                 onPressed: PatchHubApp.closeHandlerOf(context) ?? windowManager.close,

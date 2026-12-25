@@ -1,8 +1,12 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 
+import '../app.dart';
+import '../i18n/app_i18n.dart';
 import '../models/app_model.dart';
+import '../presentation/desktop_select.dart';
 import 'app_update_panel.dart';
 import 'cache_page.dart';
 import 'common_ui.dart';
@@ -22,6 +26,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
   @override
   Widget build(BuildContext context) {
+    Localizations.localeOf(context);
     final scheme = Theme.of(context).colorScheme;
     return Row(children: [
       SizedBox(
@@ -31,12 +36,12 @@ class _SettingsPageState extends State<SettingsPage> {
           child: ListView(
             padding: const EdgeInsets.all(12),
             children: [
-              Padding(padding: const EdgeInsets.fromLTRB(12, 16, 12, 24), child: Text('设置', style: Theme.of(context).textTheme.titleLarge)),
-              for (final (i, label, icon) in const [
-                (0, '全局来源', Icons.folder_open_outlined),
-                (1, '缓存管理', Icons.storage_outlined),
+              Padding(padding: const EdgeInsets.fromLTRB(12, 16, 12, 24), child: Text(tr('windows.settings.title'), style: Theme.of(context).textTheme.titleLarge)),
+              for (final (i, label, icon) in [
+                (0, tr('windows.settings.sources'), Icons.folder_open_outlined),
+                (1, tr('windows.settings.cache'), Icons.storage_outlined),
                 (2, 'Remote', Icons.wifi_outlined),
-                (3, '关于', Icons.info_outline),
+                (3, tr('windows.settings.about'), Icons.info_outline),
               ])
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),
@@ -84,48 +89,88 @@ class AboutPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    Localizations.localeOf(context);
+    final theme = Theme.of(context).textTheme;
+    final language = tr('windows.settings.language');
     final scope = AppUpdateScope.maybeOf(context);
-    if (scope == null) return const Center(child: Text('更新服务未初始化'));
+    return settingsList(context, 'about', tr('windows.settings.about'), tr('windows.settings.aboutDescription'), [
+      const SizedBox(height: 32),
+      Text('PatchHub', style: theme.headlineMedium),
+      const SizedBox(height: 8),
+      Text(tr('windows.settings.appDescription')),
+      const SizedBox(height: 24),
+      paddedCard(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(language, style: theme.titleMedium),
+            const SizedBox(height: 8),
+            SizedBox(
+              width: 280,
+              child: DesktopSelect(
+                label: language,
+                value: PatchHubApp.localePreferenceOf(context),
+                options: [
+                  (value: 'auto', label: tr('windows.settings.systemLanguage')),
+                  (value: 'zh-CN', label: tr('windows.settings.simplifiedChinese')),
+                  (value: 'zh-TW', label: tr('windows.settings.traditionalChinese')),
+                  (value: 'en', label: 'English'),
+                  (value: 'ja', label: tr('windows.settings.japanese')),
+                ],
+                onSelected: (preference) {
+                  try {
+                    PatchHubApp.setLocalePreference(context, preference);
+                  } on FileSystemException catch (error) {
+                    showSnack(context, tr('windows.settings.languageSaveFailed', {'error': error}));
+                  }
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+      if (scope == null)
+        Text(tr('windows.settings.updateUnavailable'))
+      else
+        _updateCard(scope),
+    ]);
+  }
+
+  Widget _updateCard(AppUpdateScope scope) {
     final u = scope.update;
     return ListenableBuilder(
       listenable: u,
       builder: (ctx, _) {
         final state = u.result['state'], theme = Theme.of(ctx).textTheme;
+        final tag = {'tag': u.result['tag']};
         final status = switch (state) {
-          'checking' => '正在检查更新…',
-          'up_to_date' => '当前已是最新正式版',
-          'available' => '有新版本 ${u.result['tag']} 可用${u.skipped ? '（已跳过）' : ''}',
+          'checking' => tr('windows.settings.checkingForUpdates'),
+          'up_to_date' => tr('windows.settings.upToDate'),
+          'available' => tr(u.skipped ? 'windows.settings.updateSkipped' : 'windows.settings.updateAvailable', tag),
           'downloading' => u.downloadLabel,
-          'ready' => '更新已就绪 ${u.result['tag']}',
-          'failed' || 'unavailable' => '更新操作失败：${u.result['error']}',
-          _ => '尚未检查更新',
+          'ready' => tr('windows.settings.updateReady', tag),
+          'failed' || 'unavailable' => tr('windows.settings.updateFailed', {'error': u.result['error']}),
+          _ => tr('windows.settings.updateNotChecked'),
         };
-        return settingsList(ctx, 'about', '关于', '应用信息与版本更新', [
-          const SizedBox(height: 32),
-          Text('PatchHub', style: theme.headlineMedium),
-          const SizedBox(height: 8),
-          const Text('为 Steam 游戏查找与安装补丁'),
-          const SizedBox(height: 24),
-          paddedCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Wrap(spacing: 24, runSpacing: 16, crossAxisAlignment: WrapCrossAlignment.center, children: [
-                  Text('当前版本 ${u.current}', style: theme.titleLarge),
-                  refreshActionButton(
-                    onPressed: u.busy || state == 'ready' ? null : () => unawaited(u.check(manual: true)),
-                    label: state == 'checking' ? '正在检查…' : '检查更新',
-                  ),
-                ]),
-                const Divider(height: 32),
-                Semantics(liveRegion: true, child: SelectableText(status)),
-                const SizedBox(height: 8),
-                Text('上次成功检查：${sourceTime(u.data['last_success_at'])}'),
-                if (u.hasUpdate || u.outcome != null) TextButton(onPressed: scope.showDetails, child: const Text('查看更新')),
-              ],
-            ),
+        return paddedCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(spacing: 24, runSpacing: 16, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                Text(tr('windows.settings.currentVersion', {'version': u.current}), style: theme.titleLarge),
+                refreshActionButton(
+                  onPressed: u.busy || state == 'ready' ? null : () => unawaited(u.check(manual: true)),
+                  label: tr(state == 'checking' ? 'windows.settings.checking' : 'windows.settings.checkForUpdates'),
+                ),
+              ]),
+              const Divider(height: 32),
+              Semantics(liveRegion: true, child: SelectableText(status)),
+              const SizedBox(height: 8),
+              Text(tr('windows.settings.lastSuccessfulCheck', {'time': sourceTime(u.data['last_success_at'])})),
+              if (u.hasUpdate || u.outcome != null) TextButton(onPressed: scope.showDetails, child: Text(tr('windows.settings.viewUpdate'))),
+            ],
           ),
-        ]);
+        );
       },
     );
   }

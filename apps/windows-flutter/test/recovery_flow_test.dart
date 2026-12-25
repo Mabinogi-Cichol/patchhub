@@ -7,6 +7,7 @@ import 'package:patchhub_windows/pages/records_page.dart';
 import 'support/test_harness.dart';
 
 void main() {
+  useChineseStrings();
   testWidgets('recovery confirms all games and keeps failed per-item result after refresh error', (tester) async {
     final txs = [
       makeTx(id: 'tx-a', instanceId: 'g1', state: 'applying', canFinalize: true),

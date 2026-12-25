@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../i18n/app_i18n.dart';
+
 import 'core_client.dart';
 import 'download_rate.dart';
 import 'source_browser.dart';
@@ -245,7 +247,7 @@ class CoreTask {
       if (rejected != null) {
         error = rejected;
       } else if (!receivedTerminal) {
-        error = CoreError('core_process_failed', '未收到任务终态；exit=$exitCode\n$diagnostics');
+        error = CoreError('core_process_failed', tr('windows.desktop.taskNoTerminalState', {'exitCode': exitCode, 'diagnostics': diagnostics}));
       } else if (exitCode != 0) {
         diagnostics += '\ncore_process_failed_after_terminal: exit=$exitCode';
       }

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import '../i18n/app_i18n.dart';
 import 'core_client.dart';
 import 'core_task.dart';
 
@@ -55,8 +56,8 @@ class AppTasks extends ChangeNotifier {
         if (t.error != null && !const {'cancelled', 'task_cancelled', 'download_cancelled'}.contains(t.error!.code))
           '${t.method}：${t.error}',
         if (t.result is Map && t.result['state'] == 'failed')
-          '安装未完成：${t.result['error'] ?? t.result['cause']}；请查看操作记录${t.result['direct'] == true && t.result['has_replacements'] == true ? '，直接安装可能留下不完整文件' : ''}',
-        if (t.result is Map && t.result['state'] == 'needs_recovery') '安装仍需恢复：${t.result['transaction_id']}',
+          tr('windows.sourceTasks.installIncomplete', {'error': '${t.result['error'] ?? t.result['cause']}', 'warning': t.result['direct'] == true && t.result['has_replacements'] == true ? tr('windows.sourceTasks.directWarning') : ''}),
+        if (t.result is Map && t.result['state'] == 'needs_recovery') tr('windows.sourceTasks.needsRecovery', {'id': '${t.result['transaction_id']}'}),
       ],
     ];
   }

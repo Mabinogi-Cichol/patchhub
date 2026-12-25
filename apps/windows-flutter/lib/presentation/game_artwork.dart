@@ -1,3 +1,4 @@
+import '../i18n/app_i18n.dart';
 import 'dart:io';
 import 'dart:math' as math;
 
@@ -14,6 +15,7 @@ class GameArtwork extends StatelessWidget {
   Widget build(BuildContext context) => FutureBuilder<SteamArtwork>(
     future: artwork,
     builder: (ctx, snap) {
+      Localizations.localeOf(ctx);
       final art = snap.connectionState == ConnectionState.done ? snap.data : null;
       final path = switch (kind) {
         ArtworkKind.hero => art?.hero,
@@ -22,7 +24,7 @@ class GameArtwork extends StatelessWidget {
       };
       final scheme = Theme.of(ctx).colorScheme;
       Widget placeholder([String? diagnostic]) => Tooltip(
-        message: diagnostic ?? (art?.diagnostics.isNotEmpty == true ? art!.diagnostics.join('\n') : '暂无 Steam 艺术作品'),
+        message: diagnostic ?? (art?.diagnostics.isNotEmpty == true ? art!.diagnostics.join('\n') : tr('windows.library.artwork_empty')),
         child: ColoredBox(
           color: scheme.surfaceContainer,
           child: Center(
@@ -50,7 +52,7 @@ class GameArtwork extends StatelessWidget {
             fit: BoxFit.cover,
             alignment: kind == ArtworkKind.hero ? Alignment.centerRight : Alignment.center,
             excludeFromSemantics: true,
-            errorBuilder: (_, error, _) => placeholder('图片无法显示：$path\n$error'),
+            errorBuilder: (_, error, _) => placeholder(tr('windows.library.image_error', {'path': path, 'error': error})),
           );
         },
       );

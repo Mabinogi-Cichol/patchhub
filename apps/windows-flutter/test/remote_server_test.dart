@@ -5,6 +5,7 @@ import 'package:patchhub_windows/models/app_model.dart';
 import 'support/test_harness.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   test('RemoteServer validates address, prevents concurrent start, and forwards control commands', () async {
     final sent = <Map<String, Object?>>[];
     final model = AppModel(

@@ -7,6 +7,7 @@ import 'package:patchhub_windows/host/app_update.dart';
 import 'support/test_harness.dart';
 
 void main() {
+  useChineseStrings();
   test('ready package survives checks, concurrent checks coalesce, and download clears stale progress', () async {
     final root = tempTestDir('app-update-');
     var calls = 0;

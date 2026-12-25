@@ -67,6 +67,7 @@ Future<void> _unmount(WidgetTester tester, AppModel model) async {
 }
 
 void main() {
+  useChineseStrings();
   testWidgets('shows scan progress, empty library, and read error banner', (tester) async {
     final model = _WallModel()
       ..snapshot = null

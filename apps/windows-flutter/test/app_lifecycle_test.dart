@@ -6,12 +6,15 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:patchhub_windows/app.dart';
 import 'package:patchhub_windows/host/app_lifecycle.dart';
 import 'package:patchhub_windows/host/source_tasks.dart';
+import 'package:patchhub_windows/i18n/app_i18n.dart';
 import 'package:patchhub_windows/presentation/desktop_toolbar.dart';
 
 import 'support/process_fixture_client.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() => AppI18n.current = AppI18n()..setPreference('zh-CN'));
+  tearDown(() => AppI18n.current = AppI18n());
   const channel = MethodChannel('window_manager');
   void mockWm(Future<Object?>? Function(MethodCall) handler) =>
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, handler);

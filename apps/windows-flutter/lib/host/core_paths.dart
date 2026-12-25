@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import '../i18n/app_i18n.dart';
+
 class CorePaths {
   CorePaths({required this.binary, required this.stateDirectory});
 
@@ -13,12 +15,12 @@ class CorePaths {
         ? '$executableDirectory/patchhub-core.exe'
         : '$root/target/debug/patchhub-core.exe';
     if (!File(binary).existsSync()) {
-      throw FileSystemException('未找到核心程序，请先构建 Rust CLI', binary);
+      throw FileSystemException(tr('windows.corePaths.binaryMissing'), binary);
     }
     const override = String.fromEnvironment('PATCHHUB_STATE_DIR');
     final appData = Platform.environment['APPDATA'];
     if (override.isEmpty && appData == null) {
-      throw StateError('无法获取应用数据目录 APPDATA');
+      throw StateError(tr('windows.corePaths.appDataMissing'));
     }
     return CorePaths(
       binary: binary,

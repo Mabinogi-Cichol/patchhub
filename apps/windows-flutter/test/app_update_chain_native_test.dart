@@ -11,6 +11,7 @@ import 'package:patchhub_windows/host/app_update.dart';
 import 'package:patchhub_windows/host/core_client.dart';
 import 'package:patchhub_windows/host/core_paths.dart';
 import 'package:patchhub_windows/host/source_tasks.dart';
+import 'package:patchhub_windows/i18n/app_i18n.dart';
 import 'package:patchhub_windows/pages/app_update_panel.dart';
 
 class _FixtureHttp extends HttpOverrides {
@@ -65,6 +66,8 @@ class _FixtureResponse extends Stream<List<int>> implements HttpClientResponse {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() => AppI18n.current = AppI18n()..setPreference('zh-CN'));
+  tearDown(() => AppI18n.current = AppI18n());
   final path = Platform.environment['PATCHHUB_UPDATE_FIXTURE'];
   testWidgets('confirmed update downloads, validates and hands off to the real Windows updater', (tester) async {
     if (path == null) return;

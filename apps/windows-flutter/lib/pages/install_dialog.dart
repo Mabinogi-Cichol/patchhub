@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../i18n/app_i18n.dart';
 import '../host/core_task.dart';
 import '../host/steam_artwork.dart';
 import '../models/app_model.dart';
@@ -19,12 +20,12 @@ String byteCount(int b) => b >= 1000000000
     ? '${(b / 1000).toStringAsFixed(1)} KB'
     : '$b B';
 
-String installStage(dynamic stage, dynamic substage) => const {
-  'connecting': '正在连接', 'downloading': '正在下载', 'validating': '正在校验',
-  'reading_archive': '正在读取归档目录', 'extracting': '正在提取', 'planning': '正在准备解压',
-  'applying': '正在写入', 'rolling_back': '正在恢复已修改文件', 'cleanup': '正在清理',
-  'backing_up': '正在备份', 'writing': '正在写入', 'committing': '正在提交',
-}[substage ?? stage] ?? '正在启动安装';
+String installStage(dynamic stage, dynamic substage) => tr({
+  'connecting': 'windows.install.connecting', 'downloading': 'windows.install.downloading', 'validating': 'windows.install.validating',
+  'reading_archive': 'windows.install.readingArchive', 'extracting': 'windows.install.extracting', 'planning': 'windows.install.planning',
+  'applying': 'windows.install.writing', 'rolling_back': 'windows.install.rollingBack', 'cleanup': 'windows.install.cleanup',
+  'backing_up': 'windows.install.backingUp', 'writing': 'windows.install.writing', 'committing': 'windows.install.committing',
+}[substage ?? stage] ?? 'windows.install.starting');
 
 Future<String?> showInstallDialog(
   BuildContext context, {
@@ -97,22 +98,22 @@ class _InstallDialogState extends State<InstallDialog> {
     final needsRecovery = outcome?['state'] == 'needs_recovery' || outcome?['recovery']?['required'] == true;
     final reasonCode = outcome?['cause']?['code'] ?? outcome?['error'] ?? outcome?['cause']?['kind'];
     final reason = switch (reasonCode) {
-      'cancelled_incomplete' => '已取消安装',
-      'install_incomplete' => '安装未完成',
+      'cancelled_incomplete' => tr('windows.install.cancelled'),
+      'install_incomplete' => tr('windows.install.incomplete'),
       _ => statusLabel(reasonCode),
     };
     final title = task.running
-        ? '安装进度'
+        ? tr('windows.install.progress')
         : needsRecovery
-        ? '历史安装未完成'
+        ? tr('windows.install.historyIncomplete')
         : task.error != null
-        ? (const {'cancelled', 'task_cancelled', 'download_cancelled'}.contains(task.error!.code) ? '已取消安装' : '安装未完成')
+        ? tr(const {'cancelled', 'task_cancelled', 'download_cancelled'}.contains(task.error!.code) ? 'windows.install.cancelled' : 'windows.install.incomplete')
         : outcome?['cause']?['code'] == 'cancelled_incomplete'
-        ? '已取消，安装未完成'
+        ? tr('windows.install.cancelledIncomplete')
         : switch (outcome?['disposition']) {
-            'completed' => outcome?['direct'] == true ? '文件已解压到目标目录' : '安装完成',
-            'cancelled' => '已取消安装',
-            _ => '安装失败',
+            'completed' => tr(outcome?['direct'] == true ? 'windows.install.extracted' : 'windows.install.completed'),
+            'cancelled' => tr('windows.install.cancelled'),
+            _ => tr('windows.install.failed'),
           };
     final p = task.progress;
     final totalBytes = p?['total_bytes'] as int?, totalFiles = p?['total_files'] as int?;
@@ -124,11 +125,11 @@ class _InstallDialogState extends State<InstallDialog> {
     void escape() => task.running ? task.cancel() : Navigator.of(context).pop();
     final theme = Theme.of(context), scheme = theme.colorScheme;
     final hint = task.cancelRequested
-        ? '正在处理已修改文件，请等待实际结果'
+        ? tr('windows.install.processingModified')
         : switch (p?['substage'] ?? p?['stage']) {
-            'downloading' => '下载完成后将继续校验与安装',
-            'validating' => '校验完成后将继续安装',
-            'rolling_back' => '正在恢复已修改文件，请等待处理完成',
+            'downloading' => tr('windows.install.afterDownload'),
+            'validating' => tr('windows.install.afterValidation'),
+            'rolling_back' => tr('windows.install.waitRollback'),
             _ => null,
           };
     final details = Column(
@@ -137,51 +138,51 @@ class _InstallDialogState extends State<InstallDialog> {
       children: [
         Text(widget.game, style: theme.textTheme.titleLarge?.copyWith(fontSize: 20, fontWeight: FontWeight.w600)),
         const SizedBox(height: 8),
-        Text('补丁：${widget.patch}'),
+        Text(tr('windows.install.patch', {'patch': widget.patch})),
         const SizedBox(height: 28),
         if (task.running) ...[
-          Text(task.cancelRequested ? '正在取消安装' : installStage(p?['stage'], p?['substage'])),
+          Text(task.cancelRequested ? tr('windows.install.cancelling') : installStage(p?['stage'], p?['substage'])),
           const SizedBox(height: 14),
           Row(children: [
             Expanded(
               child: LinearProgressIndicator(
                 value: fraction, minHeight: 10, borderRadius: BorderRadius.circular(5),
-                backgroundColor: scheme.onSurface.withValues(alpha: 0.18), stopIndicatorRadius: 0, trackGap: 0, semanticsLabel: '安装进度',
+                backgroundColor: scheme.onSurface.withValues(alpha: 0.18), stopIndicatorRadius: 0, trackGap: 0, semanticsLabel: tr('windows.install.progress'),
               ),
             ),
             if (fraction != null) ...[const SizedBox(width: 12), Text('${(fraction * 100).round()}%')],
           ]),
           const SizedBox(height: 8),
           if (downloading || totalBytes != null || doneBytes > 0)
-            Text(totalBytes != null ? '${byteCount(doneBytes)} / ${byteCount(totalBytes)}' : '已处理 ${byteCount(doneBytes)}'),
+            Text(totalBytes != null ? '${byteCount(doneBytes)} / ${byteCount(totalBytes)}' : tr('windows.install.processedBytes', {'bytes': byteCount(doneBytes)})),
           if (downloading) ...[
             const SizedBox(height: 12),
-            Text(task.downloadRate.bytesPerSecond != null ? '下载速度：${byteCount(task.downloadRate.bytesPerSecond!.round())}/s' : '下载速度：计算中…'),
+            Text(task.downloadRate.bytesPerSecond != null ? tr('windows.install.speed', {'speed': byteCount(task.downloadRate.bytesPerSecond!.round())}) : tr('windows.install.calculatingSpeed')),
           ] else ...[
-            Text(totalFiles != null ? '$doneFiles / $totalFiles 个文件' : '已处理 $doneFiles 个文件'),
+            Text(totalFiles != null ? tr('windows.install.fileCount', {'done': doneFiles, 'total': totalFiles}) : tr('windows.install.processedFiles', {'count': doneFiles})),
             if (p?['current_file'] != null) SelectableText(p!['current_file'] as String),
           ],
           if (hint != null) ...[const SizedBox(height: 12), Text(hint, style: TextStyle(color: scheme.onSurfaceVariant))],
         ] else ...[
-          if (task.error != null) SelectableText('具体原因：${task.error}'),
+          if (task.error != null) SelectableText(tr('windows.records.reason', {'error': task.error})),
           if (outcome != null) ...[
-            Text('文件状态：${statusLabel(outcome['state'])}'),
-            if (reasonCode != null) SelectableText('原因：$reason'),
+            Text(tr('windows.install.fileStatus', {'status': statusLabel(outcome['state'])})),
+            if (reasonCode != null) SelectableText(tr('windows.install.reason', {'reason': reason})),
             if (outcome['error'] != null && outcome['error'] != reasonCode) SelectableText(statusLabel(outcome['error'])),
             if (outcome['cause']?['detail'] != null) SelectableText('${outcome['cause']['detail']}'),
             if (outcome['direct'] == true && outcome['state'] == 'failed')
-              const Text('直接提取未完成；如已写入文件，这些文件不会自动恢复。可重新安装补丁或使用 Steam 验证游戏文件。'),
+              Text(tr('windows.install.directIncomplete')),
             if (outcome['recovery']?['detail'] != null) SelectableText('${outcome['recovery']['detail']}'),
-            for (final f in outcome['cleanup']['failures'] as List) SelectableText('清理未完成：${f['code']}\n${f['detail'] ?? ''}'),
-            if (needsRecovery) const Text('历史记录仅供查看，不会恢复旧备份；可重新安装补丁。'),
-            ExpansionTile(title: const Text('操作与清理详情'), children: [SelectableText(jsonEncode(outcome))]),
+            for (final f in outcome['cleanup']['failures'] as List) SelectableText(tr('windows.install.cleanupIncomplete', {'code': f['code'], 'detail': f['detail'] ?? ''})),
+            if (needsRecovery) Text(tr('windows.install.historyReadonly')),
+            ExpansionTile(title: Text(tr('windows.install.operationDetails')), children: [SelectableText(jsonEncode(outcome))]),
           ],
-          if (refreshing) const Padding(padding: EdgeInsets.only(top: 12), child: Text('正在刷新游戏与记录状态…')),
-          if (refreshSkipped) const Text('应用正在关闭；返回应用后会重新读取游戏与记录状态。'),
-          if (refreshError != null) SelectableText('${outcome?['disposition'] == 'completed' ? '安装已完成' : '任务已结束'}，状态刷新失败：$refreshError'),
+          if (refreshing) Padding(padding: const EdgeInsets.only(top: 12), child: Text(tr('windows.install.refreshing'))),
+          if (refreshSkipped) Text(tr('windows.install.refreshSkipped')),
+          if (refreshError != null) SelectableText(tr(outcome?['disposition'] == 'completed' ? 'windows.install.completedRefreshFailed' : 'windows.install.endedRefreshFailed', {'error': refreshError})),
         ],
-        if (task.controlError != null) SelectableText('取消请求传输失败：${task.controlError}'),
-        if (task.diagnostics.isNotEmpty) ExpansionTile(title: const Text('核心诊断'), children: [SelectableText(task.diagnostics)]),
+        if (task.controlError != null) SelectableText(tr('windows.install.cancelFailed', {'error': task.controlError})),
+        if (task.diagnostics.isNotEmpty) ExpansionTile(title: Text(tr('windows.install.diagnostics')), children: [SelectableText(task.diagnostics)]),
       ],
     );
 
@@ -212,7 +213,7 @@ class _InstallDialogState extends State<InstallDialog> {
                         child: Semantics(namesRoute: true, header: true, child: Text(title, style: theme.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w600))),
                       ),
                       IconButton(
-                        tooltip: task.running ? '取消安装' : '关闭结果',
+                        tooltip: tr(task.running ? 'windows.install.cancel' : 'windows.install.close'),
                         onPressed: task.running && task.cancelRequested ? null : escape,
                         icon: const Icon(Icons.close, size: 20),
                       ),
@@ -258,12 +259,12 @@ class _InstallDialogState extends State<InstallDialog> {
                                   textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
                                 ),
                                 onPressed: task.cancelRequested ? null : task.cancel,
-                                child: Text(task.cancelRequested ? '正在取消…' : '取消安装'),
+                                child: Text(tr(task.cancelRequested ? 'windows.install.cancellingShort' : 'windows.install.cancel')),
                               ),
                             ]
                           : [
-                              TextButton(onPressed: () => Navigator.of(context).pop('records'), child: const Text('查看操作记录')),
-                              FilledButton(onPressed: () => Navigator.of(context).pop(), child: const Text('关闭结果')),
+                              TextButton(onPressed: () => Navigator.of(context).pop('records'), child: Text(tr('windows.install.viewRecords'))),
+                              FilledButton(onPressed: () => Navigator.of(context).pop(), child: Text(tr('windows.install.close'))),
                             ],
                     ),
                   ),

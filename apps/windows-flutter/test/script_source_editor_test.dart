@@ -10,6 +10,7 @@ import 'package:patchhub_windows/pages/source_pages.dart';
 import 'support/test_harness.dart';
 
 void main() {
+  useChineseStrings();
   testWidgets('copy AI prompt button loads prompt and copies it to clipboard', (tester) async {
     String? copied;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(

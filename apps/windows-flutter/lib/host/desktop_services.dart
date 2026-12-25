@@ -2,23 +2,25 @@ import 'dart:io';
 
 import 'package:url_launcher/url_launcher.dart';
 
+import '../i18n/app_i18n.dart';
+
 class DesktopServices {
   const DesktopServices();
   Future<void> openGameDirectory(String path) async {
     if (!await Directory(path).exists()) {
-      throw FileSystemException('游戏目录不存在或无法访问', path);
+      throw FileSystemException(tr('windows.desktop.directoryMissing'), path);
     }
     if (!await launchUrl(Uri.directory(path, windows: true))) {
-      throw FileSystemException('无法打开游戏目录', path);
+      throw FileSystemException(tr('windows.desktop.directoryOpenFailed'), path);
     }
   }
 
   Future<void> openSource(Uri uri) async {
     if (uri.scheme != 'https') {
-      throw ArgumentError.value(uri, 'uri', '来源网页必须使用 HTTPS');
+      throw ArgumentError.value(uri, 'uri', tr('windows.desktop.sourceHttpsRequired'));
     }
     if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
-      throw StateError('无法打开来源网页：$uri');
+      throw StateError(tr('windows.desktop.sourceOpenFailed', {'uri': uri}));
     }
   }
 }

@@ -9,6 +9,7 @@ import 'package:patchhub_windows/presentation/desktop_select.dart';
 import 'support/test_harness.dart';
 
 void main() {
+  useChineseStrings();
   for (final (size, scale) in const [
     (Size(850, 560), 1.0),
     (Size(850, 560), 1.5),

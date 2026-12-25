@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../i18n/app_i18n.dart';
+
 ListView settingsList(BuildContext context, String id, String title, String description, List<Widget> children) =>
     ListView(
       key: PageStorageKey('settings-$id'),
@@ -29,7 +31,7 @@ Future<bool> confirmDialog(
         title: Text(title),
         content: content,
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr('windows.common.cancel'))),
           FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(confirmLabel)),
         ],
       ),

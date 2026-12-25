@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../host/remote_server.dart';
+import '../i18n/app_i18n.dart';
 import 'common_ui.dart';
 
 class RemotePage extends StatefulWidget {
@@ -46,24 +47,24 @@ class _RemotePageState extends State<RemotePage> {
     try {
       await (enabled ? widget.server.start(selected!) : widget.server.stop());
     } catch (f) {
-      _snack('Remote 操作失败：$f');
+      _snack(tr('windows.remote.operationFailed', {'error': f}));
     }
   }
 
   Future<void> openRemote(String url) async {
     try {
-      if (!await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication)) _snack('无法打开 Remote 网页');
+      if (!await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication)) _snack(tr('windows.remote.openFailed'));
     } catch (f) {
-      _snack('无法打开 Remote 网页：$f');
+      _snack(tr('windows.remote.openFailedDetail', {'error': f}));
     }
   }
 
   Future<void> copyKey(String key) async {
     try {
       await Clipboard.setData(ClipboardData(text: key));
-      _snack('已复制密钥');
+      _snack(tr('windows.remote.keyCopied'));
     } catch (f) {
-      _snack('复制密钥失败：$f');
+      _snack(tr('windows.remote.copyFailed', {'error': f}));
     }
   }
 
@@ -71,29 +72,30 @@ class _RemotePageState extends State<RemotePage> {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: widget.server,
     builder: (ctx, _) {
+      Localizations.localeOf(ctx);
       final server = widget.server, theme = Theme.of(ctx);
-      return settingsList(ctx, 'remote', 'Remote', '在同一局域网的浏览器中管理这台设备的全局来源及导入 Lua。', [
+      return settingsList(ctx, 'remote', 'Remote', tr('windows.remote.description'), [
         const SizedBox(height: 24),
         if (addresses != null && addresses!.isNotEmpty)
           DropdownButtonFormField<String>(
             initialValue: selected,
             isExpanded: true,
-            decoration: const InputDecoration(labelText: '局域网 IPv4 地址'),
+            decoration: InputDecoration(labelText: tr('windows.remote.address')),
             items: [for (final a in addresses!) DropdownMenuItem(value: a.address, child: Text('${a.address} · ${a.name}', overflow: TextOverflow.ellipsis))],
             onChanged: server.enabled || server.changing ? null : (v) => setState(() => selected = v),
           ),
-        if (addresses?.isEmpty == true) const Text('未找到可用的局域网 IPv4 地址。'),
-        if (addressError != null) SelectableText('地址读取失败：$addressError'),
+        if (addresses?.isEmpty == true) Text(tr('windows.remote.noAddresses')),
+        if (addressError != null) SelectableText(tr('windows.remote.addressError', {'error': addressError})),
         if (!server.enabled)
-          leftAligned(TextButton.icon(onPressed: server.changing ? null : loadAddresses, icon: const Icon(Icons.refresh), label: const Text('刷新地址'))),
+          leftAligned(TextButton.icon(onPressed: server.changing ? null : loadAddresses, icon: const Icon(Icons.refresh), label: Text(tr('windows.remote.refreshAddresses')))),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
-          title: const Text('启用 Remote'),
-          subtitle: Text(server.changing ? '正在启动…' : server.enabled ? '正在监听，离开此页后仍可访问' : '已关闭'),
+          title: Text(tr('windows.remote.enable')),
+          subtitle: Text(server.changing ? tr('windows.remote.starting') : server.enabled ? tr('windows.remote.listening') : tr('windows.remote.off')),
           value: server.enabled,
           onChanged: server.changing || (!server.enabled && selected == null) ? null : toggle,
         ),
-        if (server.error != null) SelectableText('启动失败：${server.error}'),
+        if (server.error != null) SelectableText(tr('windows.remote.startFailed', {'error': server.error})),
         if (server.enabled) ...[
           const SizedBox(height: 12),
           paddedCard(
@@ -103,11 +105,11 @@ class _RemotePageState extends State<RemotePage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('访问地址', style: theme.textTheme.labelLarge),
+                Text(tr('windows.remote.accessAddress'), style: theme.textTheme.labelLarge),
                 const SizedBox(height: 4),
                 SelectableText(server.url!, style: theme.textTheme.titleMedium),
                 const SizedBox(height: 16),
-                Text('本次访问密钥', style: theme.textTheme.labelLarge),
+                Text(tr('windows.remote.accessKey'), style: theme.textTheme.labelLarge),
                 SelectableText(
                   server.accessKey!,
                   style: theme.textTheme.headlineMedium?.copyWith(
@@ -117,18 +119,18 @@ class _RemotePageState extends State<RemotePage> {
                 ),
                 const SizedBox(height: 16),
                 Row(children: [
-                  Expanded(child: FilledButton.icon(onPressed: () => openRemote(server.url!), icon: const Icon(Icons.open_in_new), label: const Text('打开网页'))),
+                  Expanded(child: FilledButton.icon(onPressed: () => openRemote(server.url!), icon: const Icon(Icons.open_in_new), label: Text(tr('windows.remote.openPage')))),
                   const SizedBox(width: 12),
-                  Expanded(child: FilledButton.tonalIcon(onPressed: () => copyKey(server.accessKey!), icon: const Icon(Icons.copy_outlined), label: const Text('复制密钥'))),
+                  Expanded(child: FilledButton.tonalIcon(onPressed: () => copyKey(server.accessKey!), icon: const Icon(Icons.copy_outlined), label: Text(tr('windows.remote.copyKey')))),
                 ]),
               ],
             ),
           ),
           const SizedBox(height: 16),
-          const Text('在另一台设备打开上述地址并输入密钥。关闭后密钥失效，再次开启会生成新密钥。'),
+          Text(tr('windows.remote.accessHelp')),
         ],
         const SizedBox(height: 20),
-        const Text('仅在可信局域网中启用。HTTP 会以明文传输密钥及来源内容；Windows 防火墙询问时需允许专用网络访问。'),
+        Text(tr('windows.remote.networkWarning')),
       ]);
     },
   );

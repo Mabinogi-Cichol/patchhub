@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../host/core_task.dart';
 import '../host/desktop_services.dart';
+import '../i18n/app_i18n.dart';
 import '../models/app_model.dart';
 import '../models/library.dart';
 import '../presentation/library_presentation.dart';
@@ -9,7 +10,7 @@ import 'common_ui.dart';
 import 'script_source_editor.dart';
 
 String sourceTime(dynamic seconds) => seconds == null
-    ? '尚无记录'
+    ? tr('windows.sourcePages.noRecord')
     : DateTime.fromMillisecondsSinceEpoch((seconds as int) * 1000).toLocal().toString().split('.').first;
 
 class TaskSummary extends StatelessWidget {
@@ -18,6 +19,7 @@ class TaskSummary extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    Localizations.localeOf(context);
     final query = const {'match_games', 'rematch_game'}.contains(task.method);
     if (query && !task.running) return const SizedBox.shrink();
     final progress = task.progress, total = progress?['total'] as int?, completed = progress?['completed'] as int?;
@@ -26,14 +28,14 @@ class TaskSummary extends StatelessWidget {
       children: [
         if (task.running) ...[
           LinearProgressIndicator(value: total != null && total > 0 ? (completed! / total).clamp(0, 1) : null),
-          Text(task.cancelRequested ? '正在取消，请等待实际结果' : '${progress?['phase'] ?? '正在启动'}${total != null && total > 0 ? ' · $completed / $total' : ''}'),
-          TextButton(onPressed: task.cancelRequested ? null : task.cancel, child: const Text('取消任务')),
+          Text(task.cancelRequested ? tr('windows.sourcePages.cancellingWait') : '${progress?['phase'] ?? tr('windows.sourcePages.starting')}${total != null && total > 0 ? ' · $completed / $total' : ''}'),
+          TextButton(onPressed: task.cancelRequested ? null : task.cancel, child: Text(tr('windows.sourcePages.cancelTask'))),
         ] else if (task.error != null)
-          SelectableText('任务结果：${statusLabel(task.error!.code)}${task.error!.detail == null ? '' : '\n${task.error!.detail}'}')
+          SelectableText(tr('windows.sourcePages.taskResult', {'status': statusLabel(task.error!.code), 'detail': task.error!.detail == null ? '' : '\n${task.error!.detail}'}))
         else
-          const Text('任务已完成'),
-        if (!query && task.controlError != null) SelectableText('取消通道错误：${task.controlError}'),
-        if (!query && task.diagnostics.isNotEmpty) ExpansionTile(title: const Text('任务诊断'), children: [SelectableText(task.diagnostics)]),
+          Text(tr('windows.sourcePages.taskCompleted')),
+        if (!query && task.controlError != null) SelectableText(tr('windows.sourcePages.cancelError', {'error': task.controlError})),
+        if (!query && task.diagnostics.isNotEmpty) ExpansionTile(title: Text(tr('windows.sourcePages.diagnostics')), children: [SelectableText(task.diagnostics)]),
       ],
     );
   }
@@ -73,9 +75,9 @@ class _GlobalSourcesPageState extends State<GlobalSourcesPage> {
   Future<void> removeSource(String sourceId, String name) async {
     if (!await confirmDialog(
       context,
-      title: '删除来源：$name',
-      content: const Text('删除后该来源不再参与更新和匹配。缓存文件保留在本机，但不会再生效。'),
-      confirmLabel: '删除',
+      title: tr('windows.sourcePages.deleteNamed', {'name': name}),
+      content: Text(tr('windows.sourcePages.deleteNotice')),
+      confirmLabel: tr('windows.sourcePages.delete'),
     )) {
       return;
     }
@@ -108,8 +110,8 @@ class _GlobalSourcesPageState extends State<GlobalSourcesPage> {
       showSnack(
         context,
         savedResult?['task_error'] != null
-            ? '脚本已保存，初次订阅更新启动失败：${savedResult!['task_error']}'
-            : started ? '脚本已导入，正在进行初次订阅更新。' : '脚本已保存，尚未执行。请更新来源或重新匹配游戏。',
+            ? tr('windows.sourcePages.firstUpdateFailed', {'error': savedResult!['task_error']})
+            : started ? tr('windows.sourcePages.firstUpdateStarted') : tr('windows.sourcePages.scriptSaved'),
       );
     }
   }
@@ -132,39 +134,42 @@ class _GlobalSourcesPageState extends State<GlobalSourcesPage> {
   }
 
   @override
-  Widget build(BuildContext context) => ListView(
+  Widget build(BuildContext context) {
+    Localizations.localeOf(context);
+    return ListView(
     key: const PageStorageKey('global-sources'),
     padding: const EdgeInsets.all(24),
     children: [
-      Text('全局来源', style: Theme.of(context).textTheme.headlineSmall),
-      const Text('管理所有游戏使用的来源；单个游戏的订阅请进入“游戏订阅”。'),
-      if (widget.model.sourceError != null) SelectableText('来源读取或状态刷新失败：${widget.model.sourceError}'),
+      Text(tr('windows.settings.sources'), style: Theme.of(context).textTheme.headlineSmall),
+      Text(tr('windows.sourcePages.description')),
+      if (widget.model.sourceError != null) SelectableText(tr('windows.sourcePages.loadFailed', {'error': widget.model.sourceError})),
       if (widget.model.stateRefreshError != null) SelectableText('${widget.model.stateRefreshError}'),
       const SizedBox(height: 12),
       leftAligned(OutlinedButton.icon(
         onPressed: saving || widget.model.tasks.closing ? null : () => editScript(),
         icon: const Icon(Icons.code),
-        label: const Text('导入脚本来源'),
+        label: Text(tr('windows.sourceEditor.importScript')),
       )),
       leftAligned(TextButton.icon(
         onPressed: widget.model.tasks.closing ? null : () => widget.model.startSource('match_games', {}),
         icon: const Icon(Icons.manage_search),
-        label: const Text('重新匹配整个游戏库'),
+        label: Text(tr('windows.sourcePages.rematchLibrary')),
       )),
       for (final task in widget.model.tasks.sources.values.where((t) => t.method != 'update_source' && t.running))
         paddedCard(padding: const EdgeInsets.all(12), child: TaskSummary(task: task)),
       for (final fallback in [false, true]) ...[
         const SizedBox(height: 16),
         if (fallback) ...[
-          Text('补查源', style: Theme.of(context).textTheme.titleMedium),
-          const Text('按游戏实时查询，不建全量索引，也不参与定时更新。'),
+          Text(tr('windows.sourceEditor.fallback'), style: Theme.of(context).textTheme.titleMedium),
+          Text(tr('windows.sourcePages.fallbackDescription')),
         ] else
           _publisherHeader(context),
         const SizedBox(height: 12),
         for (final s in widget.model.sources.where((s) => _isFallback(s) == fallback)) sourceCard(s, fallback),
       ],
     ],
-  );
+    );
+  }
 
   Widget _publisherHeader(BuildContext context) {
     final pendingIds = [
@@ -173,7 +178,7 @@ class _GlobalSourcesPageState extends State<GlobalSourcesPage> {
           s['id'] as String,
     ];
     return Row(children: [
-      Expanded(child: Text('索引源', style: Theme.of(context).textTheme.titleMedium)),
+      Expanded(child: Text(tr('windows.sourceEditor.index'), style: Theme.of(context).textTheme.titleMedium)),
       refreshActionButton(
         key: const PageStorageKey('sources:update-all'),
         onPressed: saving || widget.model.tasks.closing || pendingIds.isEmpty
@@ -183,14 +188,14 @@ class _GlobalSourcesPageState extends State<GlobalSourcesPage> {
                   _updateSource(id);
                 }
               },
-        label: '全部更新',
+        label: tr('windows.sourcePages.updateAll'),
       ),
     ]);
   }
 
   Widget sourceCard(Map<String, dynamic> source, bool fallback) {
     final id = source['id'] as String, task = widget.model.tasks.sources['update_source:$id'], running = task?.running == true;
-    String hosts(String k) => ((source[k] as List?) ?? const []).isEmpty ? '无' : (source[k] as List).join(' · ');
+    String hosts(String k) => ((source[k] as List?) ?? const []).isEmpty ? tr('windows.sourceEditor.none') : (source[k] as List).join(' · ');
     return Card(
       child: borderlessExpansionTile(
         tilePadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -205,7 +210,7 @@ class _GlobalSourcesPageState extends State<GlobalSourcesPage> {
             if (!fallback) ...[
               IconButton(
                 key: PageStorageKey('source:$id:quick-refresh'),
-                tooltip: '更新来源索引',
+                tooltip: tr('windows.sourcePages.updateIndex'),
                 onPressed: running || saving || widget.model.tasks.closing
                     ? null
                     : () => _updateSource(id),
@@ -214,7 +219,7 @@ class _GlobalSourcesPageState extends State<GlobalSourcesPage> {
               const SizedBox(width: 4),
             ],
             Tooltip(
-              message: '启用此来源',
+              message: tr('windows.sourcePages.enable'),
               child: Switch(
                 value: source['enabled'] as bool,
                 onChanged: saving ? null : (v) => save(id, 'set_source_enabled', {'source_id': id, 'enabled': v}),
@@ -225,9 +230,9 @@ class _GlobalSourcesPageState extends State<GlobalSourcesPage> {
           ],
         ),
         subtitle: Text(
-          '${source['enabled'] == true ? '已启用' : '已停用'} · '
-          '${running ? (task!.cancelRequested ? '正在取消' : '正在更新') : task?.error != null ? '${task!.error}' : statusLabel(source['status'])}\n'
-          '最近检查：${sourceTime(source['checked_at'])}',
+          '${tr(source['enabled'] == true ? 'windows.sourcePages.enabled' : 'windows.sourcePages.disabled')} · '
+          '${running ? tr(task!.cancelRequested ? 'windows.sourcePages.cancelling' : 'windows.sourcePages.updating') : task?.error != null ? '${task!.error}' : statusLabel(source['status'])}\n'
+          '${tr('windows.sourcePages.checked', {'time': sourceTime(source['checked_at'])})}',
         ),
         children: [
           Padding(
@@ -238,18 +243,18 @@ class _GlobalSourcesPageState extends State<GlobalSourcesPage> {
                 const Divider(height: 24),
                 if (source['script'] is Map) ...[
                   if (source['origin'] == 'builtin') ...[
-                    const Text('内置来源随版本更新，脚本只读。'),
-                    leftAligned(TextButton(key: PageStorageKey('source:$id:view-script'), onPressed: saving ? null : () => editScript(id, true), child: const Text('查看脚本'))),
+                    Text(tr('windows.sourcePages.builtInNote')),
+                    leftAligned(TextButton(key: PageStorageKey('source:$id:view-script'), onPressed: saving ? null : () => editScript(id, true), child: Text(tr('windows.sourcePages.viewScript')))),
                   ] else
                     Wrap(spacing: 8, children: [
-                      TextButton(onPressed: saving ? null : () => editScript(id), child: const Text('编辑脚本')),
-                      TextButton(key: PageStorageKey('source:$id:remove'), onPressed: saving || running ? null : () => removeSource(id, source['name'] as String), child: const Text('删除来源')),
+                      TextButton(onPressed: saving ? null : () => editScript(id), child: Text(tr('windows.sourcePages.editScript'))),
+                      TextButton(key: PageStorageKey('source:$id:remove'), onPressed: saving || running ? null : () => removeSource(id, source['name'] as String), child: Text(tr('windows.sourcePages.deleteSource'))),
                     ]),
                 ],
-                if (errors[id] != null) SelectableText('操作失败：${errors[id]}', key: PageStorageKey('source:$id:save-error')),
+                if (errors[id] != null) SelectableText(tr('windows.sourcePages.failed', {'error': errors[id]}), key: PageStorageKey('source:$id:save-error')),
                 if (running) TaskSummary(task: task!),
                 if (!fallback) ...[
-                  const Text('自动更新'),
+                  Text(tr('windows.sourcePages.automaticUpdates')),
                   const SizedBox(height: 8),
                   Wrap(
                     spacing: 12, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center,
@@ -257,12 +262,12 @@ class _GlobalSourcesPageState extends State<GlobalSourcesPage> {
                       SizedBox(
                         width: 200,
                         child: Semantics(
-                          label: '自动更新间隔（小时）',
+                          label: tr('windows.sourcePages.updateIntervalHours'),
                           child: TextFormField(
                             key: PageStorageKey('$id:interval:${source['interval_hours']}'),
                             initialValue: '${source['interval_hours']}',
                             keyboardType: TextInputType.number,
-                            decoration: const InputDecoration(suffixText: '小时', hintText: '更新间隔'),
+                            decoration: InputDecoration(suffixText: tr('windows.sourcePages.hours'), hintText: tr('windows.sourcePages.updateInterval')),
                             enabled: !saving,
                             onChanged: (v) => intervals[id] = v,
                           ),
@@ -274,14 +279,14 @@ class _GlobalSourcesPageState extends State<GlobalSourcesPage> {
                             : () {
                                 final v = int.tryParse(intervals[id] ?? '${source['interval_hours']}');
                                 if (v == null || v < 0) {
-                                  setState(() => errors[id] = '请输入0或正整数');
+                                  setState(() => errors[id] = tr('windows.sourcePages.intervalValidation'));
                                   return;
                                 }
                                 save(id, 'set_source_update_interval', {'source_id': id, 'interval_hours': v});
                               },
-                        child: const Text('保存间隔'),
+                        child: Text(tr('windows.sourcePages.saveInterval')),
                       ),
-                      Text('0 表示关闭自动更新', style: Theme.of(context).textTheme.bodySmall),
+                      Text(tr('windows.sourcePages.intervalZero'), style: Theme.of(context).textTheme.bodySmall),
                     ],
                   ),
                   const SizedBox(height: 16),
@@ -290,24 +295,24 @@ class _GlobalSourcesPageState extends State<GlobalSourcesPage> {
                   key: PageStorageKey('$id:name:${source['name']}'),
                   initialValue: source['name'] as String,
                   enabled: !saving,
-                  decoration: InputDecoration(labelText: '来源名称', errorText: names[id]?.trim().isEmpty == true ? '请输入来源名称' : null),
+                  decoration: InputDecoration(labelText: tr('windows.sourcePages.sourceName'), errorText: names[id]?.trim().isEmpty == true ? tr('windows.sourcePages.sourceNameRequired') : null),
                   onChanged: (v) => setState(() => names[id] = v),
                 ),
                 leftAligned(TextButton(
                   onPressed: saving || (names[id] ?? '').trim().isEmpty || names[id]?.trim() == source['name']
                       ? null
                       : () => save(id, 'set_source_name', {'source_id': id, 'name': names[id]}),
-                  child: const Text('保存名称'),
+                  child: Text(tr('windows.sourcePages.saveName')),
                 )),
                 const SizedBox(height: 16),
                 Wrap(
                   spacing: 16, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    Text('索引：${source['entry_count']} 条 · ${source['complete'] == true ? '覆盖完整' : '覆盖不完整'}'),
+                    Text(tr('windows.sourcePages.indexSummary', {'count': source['entry_count'], 'coverage': tr(source['complete'] == true ? 'windows.sourcePages.coverageFull' : 'windows.sourcePages.coveragePartial')})),
                     if (!fallback)
                       refreshActionButton(
                         onPressed: running || saving ? null : () => _updateSource(id),
-                        label: '更新来源索引',
+                        label: tr('windows.sourcePages.updateIndex'),
                       ),
                   ],
                 ),
@@ -316,12 +321,17 @@ class _GlobalSourcesPageState extends State<GlobalSourcesPage> {
                   tilePadding: EdgeInsets.zero, childrenPadding: const EdgeInsets.only(bottom: 8),
                   expandedAlignment: Alignment.centerLeft, expandedCrossAxisAlignment: CrossAxisAlignment.start,
                   key: PageStorageKey('source:$id:details'),
-                  title: const Text('调度与地址详情'),
+                  title: Text(tr('windows.sourcePages.scheduleDetails')),
                   children: [
                     SelectableText(
-                      '最近成功：${sourceTime(source['cached_at'])}\n下次到期：${sourceTime(source['next_due_at'])}\n'
-                      '来源版本：${source['revision']}\n设置版本：${widget.model.settingsRevision ?? '未知'}\n'
-                      '允许访问域名：${hosts('page_hosts')}\n允许下载域名：${hosts('download_hosts')}',
+                      tr('windows.sourcePages.scheduleSummary', {
+                        'last': sourceTime(source['cached_at']),
+                        'next': sourceTime(source['next_due_at']),
+                        'source': source['revision'],
+                        'settings': widget.model.settingsRevision ?? tr('windows.sourcePages.unknown'),
+                        'pageHosts': hosts('page_hosts'),
+                        'downloadHosts': hosts('download_hosts'),
+                      }),
                       key: PageStorageKey('source:$id:details-text'),
                     ),
                     for (final page in source['pages'] as List) TextButton(onPressed: () => open(page as String), child: Text(page)),
@@ -378,25 +388,26 @@ class _GameSourcesPageState extends State<GameSourcesPage> {
 
   @override
   Widget build(BuildContext context) {
+    Localizations.localeOf(context);
     final task = widget.model.tasks.sources['rematch_game:instance:${widget.row.id}'];
     return ListView(
       key: PageStorageKey('${widget.row.id}:subscriptions'),
       padding: const EdgeInsets.all(20),
       children: [
-        const Text('仅控制当前游戏使用的来源；全局停用的来源不会参与匹配。'),
-        if (error != null) ...[SelectableText('订阅读取或保存失败：$error'), TextButton(onPressed: load, child: const Text('重新读取订阅'))],
+        Text(tr('windows.sourcePages.subscriptionDescription')),
+        if (error != null) ...[SelectableText(tr('windows.sourcePages.subscriptionFailed', {'error': error})), TextButton(onPressed: load, child: Text(tr('windows.sourcePages.reloadSubscriptions')))],
         if (sources == null && error == null) const LinearProgressIndicator(),
         for (final s in sources ?? const <Map<String, dynamic>>[])
           SwitchListTile(
             title: Text(s['name'] as String),
-            subtitle: Text(s['enabled'] == true ? '全局已启用' : '全局已停用'),
+            subtitle: Text(s['enabled'] == true ? tr('windows.sourcePages.globallyEnabled') : tr('windows.sourcePages.globallyDisabled')),
             value: s['subscribed'] as bool,
             onChanged: saving ? null : (v) => toggle(s['id'] as String, v),
           ),
         const SizedBox(height: 24),
         OutlinedButton(
           onPressed: saving || task?.running == true ? null : () => widget.model.rematch(widget.row),
-          child: const Text('重新匹配当前游戏'),
+          child: Text(tr('windows.sourcePages.rematchGame')),
         ),
         if (task?.running == true) TaskSummary(task: task!),
       ],

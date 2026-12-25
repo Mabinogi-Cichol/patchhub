@@ -7,6 +7,7 @@ import 'package:patchhub_windows/pages/settings_page.dart';
 import 'support/test_harness.dart';
 
 void main() {
+  useChineseStrings();
   testWidgets('Remote settings retain the application listener across navigation', (tester) async {
     final model = AppModel(
       StubCoreClient(),

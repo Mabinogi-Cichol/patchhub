@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../i18n/app_i18n.dart';
 import 'common_ui.dart';
 
 class ScriptSourceEditor extends StatefulWidget {
@@ -21,10 +22,10 @@ class _ScriptSourceEditorState extends State<ScriptSourceEditor> {
 
   String? get target => (widget.document?['source_id'] ?? original['id']) as String?;
   String get displayName => (widget.document?['name'] ?? target ?? '').toString();
-  String get roleLabel => original['role'] == 'fallback_indexer' ? '补查源' : '索引源';
+  String get roleLabel => original['role'] == 'fallback_indexer' ? tr('windows.sourceEditor.fallback') : tr('windows.sourceEditor.index');
   String hostList(String k) {
     final v = (original[k] as List<dynamic>? ?? const []).map((i) => i.toString()).where((i) => i.isNotEmpty).toList();
-    return v.isEmpty ? '无' : v.join(' · ');
+    return v.isEmpty ? tr('windows.sourceEditor.none') : v.join(' · ');
   }
 
   @override
@@ -41,7 +42,7 @@ class _ScriptSourceEditorState extends State<ScriptSourceEditor> {
       await Clipboard.setData(ClipboardData(text: await loader()));
       if (mounted) setState(() => copiedPrompt = true);
     } catch (f) {
-      if (mounted) setState(() => error = '复制 AI 提示词失败：$f');
+      if (mounted) setState(() => error = tr('windows.sourceEditor.copyPromptFailed', {'error': f}));
     } finally {
       if (mounted) setState(() => loadingPrompt = false);
     }
@@ -64,18 +65,19 @@ class _ScriptSourceEditorState extends State<ScriptSourceEditor> {
       await Clipboard.setData(ClipboardData(text: codeController.text));
       if (mounted) setState(() => copiedCode = true);
     } catch (f) {
-      if (mounted) setState(() => error = '复制失败：$f');
+      if (mounted) setState(() => error = tr('windows.sourceEditor.copyFailed', {'error': f}));
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    Localizations.localeOf(context);
     final isCreate = target == null && !widget.readOnly;
     final scheme = Theme.of(context).colorScheme;
     return PopScope(
       canPop: !saving,
       child: AlertDialog(
-        title: Text(widget.readOnly ? '查看脚本：$target' : target == null ? '导入脚本来源' : '编辑脚本：$target'),
+        title: Text(widget.readOnly ? tr('windows.sourceEditor.viewNamed', {'source': target}) : target == null ? tr('windows.sourceEditor.importScript') : tr('windows.sourceEditor.editNamed', {'source': target})),
         content: SizedBox(
           width: 760,
           child: SingleChildScrollView(
@@ -83,10 +85,10 @@ class _ScriptSourceEditorState extends State<ScriptSourceEditor> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(widget.readOnly
-                    ? '内置来源随版本更新，只读查看。'
+                    ? tr('windows.sourceEditor.builtInReadOnly')
                     : isCreate
-                    ? '仅导入你信任的 Lua 脚本。可先复制 AI 提示词发给 AI 工具生成脚本，再粘贴完整 Lua 源码保存。'
-                    : '仅导入你信任的 Lua 脚本。替换代码会保留当前来源 ID、名称及订阅设置。'),
+                    ? tr('windows.sourceEditor.importNotice')
+                    : tr('windows.sourceEditor.editNotice')),
                 const SizedBox(height: 12),
                 if (isCreate && widget.onLoadPrompt != null) ...[
                   Align(
@@ -95,10 +97,10 @@ class _ScriptSourceEditorState extends State<ScriptSourceEditor> {
                       key: const ValueKey('script-copy-prompt'),
                       onPressed: saving || loadingPrompt ? null : copyPrompt,
                       icon: const Icon(Icons.copy_all, size: 18),
-                      label: Text(loadingPrompt ? '正在读取提示词…' : '复制 AI 提示词'),
+                      label: Text(loadingPrompt ? tr('windows.sourceEditor.loadingPrompt') : tr('windows.sourceEditor.copyPrompt')),
                     ),
                   ),
-                  if (copiedPrompt) ...[const SizedBox(height: 6), const Text('AI 提示词已复制，请粘贴发送给你的 AI 助手。')],
+                  if (copiedPrompt) ...[const SizedBox(height: 6), Text(tr('windows.sourceEditor.promptCopied'))],
                   const SizedBox(height: 12),
                 ],
                 if (target != null)
@@ -109,7 +111,7 @@ class _ScriptSourceEditorState extends State<ScriptSourceEditor> {
                       padding: const EdgeInsets.all(12),
                       radius: 8,
                       child: SelectableText(
-                        '来源 ID：$target\n显示名称：$displayName\n来源类型：$roleLabel\n允许访问域名：${hostList('page_hosts')}\n允许下载域名：${hostList('download_hosts')}',
+                        tr('windows.sourceEditor.metadata', {'id': target, 'name': displayName, 'role': roleLabel, 'pageHosts': hostList('page_hosts'), 'downloadHosts': hostList('download_hosts')}),
                         key: const ValueKey('script-summary'),
                       ),
                     ),
@@ -123,24 +125,24 @@ class _ScriptSourceEditorState extends State<ScriptSourceEditor> {
                   maxLines: 20,
                   style: const TextStyle(fontFamily: 'monospace'),
                   decoration: InputDecoration(
-                    labelText: 'Lua 源码',
-                    hintText: isCreate ? '粘贴包含 meta 表的完整 Lua 脚本…' : null,
+                    labelText: tr('windows.sourceEditor.luaSource'),
+                    hintText: isCreate ? tr('windows.sourceEditor.luaHint') : null,
                     border: const OutlineInputBorder(),
                   ),
                 ),
                 if (error != null) ...[const SizedBox(height: 10), SelectableText(error!, style: TextStyle(color: scheme.error))],
-                if (copiedCode) ...[const SizedBox(height: 8), const Text('Lua 源码已复制')],
+                if (copiedCode) ...[const SizedBox(height: 8), Text(tr('windows.sourceEditor.codeCopied'))],
               ],
             ),
           ),
         ),
         actions: [
-          if (widget.readOnly) TextButton(onPressed: copyCode, child: const Text('复制 Lua 源码')),
-          TextButton(onPressed: saving ? null : () => Navigator.of(context).pop(), child: Text(widget.readOnly ? '关闭' : '取消')),
+          if (widget.readOnly) TextButton(onPressed: copyCode, child: Text(tr('windows.sourceEditor.copyCode'))),
+          TextButton(onPressed: saving ? null : () => Navigator.of(context).pop(), child: Text(widget.readOnly ? tr('windows.sourceEditor.close') : tr('windows.sourceEditor.cancel'))),
           if (!widget.readOnly)
             FilledButton(
               onPressed: saving ? null : save,
-              child: Text(saving ? '正在保存…' : target == null ? '保存并导入' : '保存并替换 $target'),
+              child: Text(saving ? tr('windows.sourceEditor.saving') : target == null ? tr('windows.sourceEditor.saveImport') : tr('windows.sourceEditor.saveReplace', {'source': target})),
             ),
         ],
       ),

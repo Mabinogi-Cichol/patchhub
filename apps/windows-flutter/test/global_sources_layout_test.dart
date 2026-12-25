@@ -8,6 +8,7 @@ import 'support/process_fixture_client.dart';
 import 'support/test_harness.dart';
 
 void main() {
+  useChineseStrings();
   testWidgets('source name validation, failed draft preservation, quick refresh and update-all', (tester) async {
     var failName = true;
     final sources = [

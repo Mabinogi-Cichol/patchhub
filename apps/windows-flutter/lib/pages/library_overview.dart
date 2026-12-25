@@ -57,6 +57,7 @@ class _LibraryOverviewState extends State<_LibraryOverview> {
 
   @override
   Widget build(BuildContext context) {
+    Localizations.localeOf(context);
     final theme = Theme.of(context), scheme = theme.colorScheme;
     final scanning = widget.model.scanning, hasSnapshot = widget.model.snapshot != null, noMatches = widget.rows.isNotEmpty;
     final appCounts = countGamesByAppId(widget.rows);
@@ -66,7 +67,7 @@ class _LibraryOverviewState extends State<_LibraryOverview> {
         final gutter = c.maxWidth < 650 ? 16.0 : 32.0, innerWidth = c.maxWidth - 2 * gutter;
         final heading = Semantics(
           header: true,
-          child: Text('游戏库', style: theme.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+          child: Text(tr('windows.library.title'), style: theme.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
         );
         final actions = Wrap(
           spacing: 12,
@@ -78,11 +79,11 @@ class _LibraryOverviewState extends State<_LibraryOverview> {
               child: TextField(
                 focusNode: searchFocus,
                 controller: widget.search,
-                decoration: const InputDecoration(hintText: '搜索名称或 AppID', prefixIcon: Icon(Icons.search, size: 20)),
+                decoration: InputDecoration(hintText: tr('windows.library.search'), prefixIcon: Icon(Icons.search, size: 20)),
                 onChanged: widget.onSearchChanged,
               ),
             ),
-            refreshActionButton(onPressed: scanning ? null : widget.model.refresh, loading: scanning, label: scanning ? '正在扫描' : '重新扫描游戏库'),
+            refreshActionButton(onPressed: scanning ? null : widget.model.refresh, loading: scanning, label: scanning ? tr('windows.library.scanning') : tr('windows.library.rescan')),
           ],
         );
         return Column(
@@ -132,7 +133,7 @@ class _LibraryOverviewState extends State<_LibraryOverview> {
                             Icon(Icons.videogame_asset_off_outlined, size: 36, color: scheme.onSurfaceVariant),
                             const SizedBox(height: 12),
                             Text(
-                              noMatches ? '没有符合条件的游戏' : hasSnapshot ? '未发现已安装游戏' : scanning ? '正在扫描游戏库' : widget.model.error != null ? '游戏库暂不可用' : '尚未扫描',
+                              noMatches ? tr('windows.library.no_matches') : hasSnapshot ? tr('windows.library.no_installed') : scanning ? tr('windows.library.scanning_library') : widget.model.error != null ? tr('windows.library.unavailable') : tr('windows.library.not_scanned'),
                               style: theme.textTheme.titleMedium,
                             ),
                             if (noMatches && widget.search.text.isNotEmpty)
@@ -142,10 +143,10 @@ class _LibraryOverviewState extends State<_LibraryOverview> {
                                   widget.onSearchChanged('');
                                   searchFocus.requestFocus();
                                 },
-                                child: const Text('清除搜索'),
+                                child: Text(tr('windows.library.clear_search')),
                               ),
                             if (noMatches && widget.filter != GameFilter.all)
-                              TextButton(onPressed: () => widget.onFilterChanged(GameFilter.all), child: const Text('查看全部游戏')),
+                              TextButton(onPressed: () => widget.onFilterChanged(GameFilter.all), child: Text(tr('windows.library.show_all'))),
                           ],
                         ),
                       ),

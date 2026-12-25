@@ -23,6 +23,7 @@ class _InstallModel extends AppModel {
 }
 
 void main() {
+  useChineseStrings();
   testWidgets('modal install keeps window controls reachable and Escape cancels once', (tester) async {
     const channel = MethodChannel('window_manager');
     final calls = <String>[];

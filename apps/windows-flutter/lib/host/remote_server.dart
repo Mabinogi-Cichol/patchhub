@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import '../i18n/app_i18n.dart';
 import '../models/app_model.dart';
 import 'core_client.dart';
 
@@ -140,7 +141,7 @@ class RemoteServer extends ChangeNotifier {
   Future<void> _doStart(String address, int? port) async {
     final ip = InternetAddress.tryParse(address);
     if (ip == null || ip.type != InternetAddressType.IPv4 || ip.isMulticast || ip.address == '0.0.0.0') {
-      throw const CoreError('invalid_address', '请选择本机 IPv4 地址');
+      throw CoreError('invalid_address', tr('windows.remote.invalidAddress'));
     }
     final assetsDir = transport != null ? '' : await _resolveAssetsDir();
     final res = await _send({
@@ -183,7 +184,7 @@ class RemoteServer extends ChangeNotifier {
     try {
       await _send({'cmd': 'recover_uploads', 'state_dir': stateDir});
     } catch (f) {
-      debugPrint('无法清理上次退出留下的 Remote 暂存文件：$f');
+      debugPrint(tr('windows.remote.cleanupFailed', {'error': f}));
     }
   }
 

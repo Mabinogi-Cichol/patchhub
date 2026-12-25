@@ -10,12 +10,18 @@ import 'package:patchhub_windows/host/core_client.dart';
 import 'package:patchhub_windows/host/core_paths.dart';
 import 'package:patchhub_windows/host/desktop_services.dart';
 import 'package:patchhub_windows/host/source_browser.dart';
+import 'package:patchhub_windows/i18n/app_i18n.dart';
 import 'package:patchhub_windows/models/app_model.dart';
 import 'package:patchhub_windows/models/library.dart';
 import 'package:patchhub_windows/pages/patch_management_page.dart';
 import 'package:patchhub_windows/presentation/library_presentation.dart';
 
 typedef CallHandler = FutureOr<Object?> Function(String method, Map<String, Object?> args);
+
+void useChineseStrings() {
+  setUp(() => AppI18n.current = AppI18n()..setPreference('zh-CN'));
+  tearDown(() => AppI18n.current = AppI18n());
+}
 
 class FixtureCorePaths extends CorePaths {
   FixtureCorePaths({required super.binary, required super.stateDirectory, required this.roots});
